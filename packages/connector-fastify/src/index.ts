@@ -39,6 +39,7 @@ function toConnectorRequest(req: FastifyRequest, userId: string | undefined): Co
     headers,
     cookies: parseCookieHeader(headers.cookie),
     ...(userId ? { userId } : {}),
+    ...(req.ip ? { ip: req.ip } : {}),
     isNavigation: isNavigationRequest(req.method, headers),
   };
 }

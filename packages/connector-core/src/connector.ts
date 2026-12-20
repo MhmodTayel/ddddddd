@@ -102,6 +102,7 @@ export interface ConnectorOptions {
 const SHADOW_FRONT_API: FrontApiPort = {
   consume: async () => "ok",
   cancel: async () => true,
+  tryPass: async () => ({ kind: "error", reason: "network" }), // never reached: decide() skips try-pass in shadow
 };
 
 /**
@@ -215,6 +216,7 @@ export class FlowGateConnector {
         integrationKeys: this.o.integrationKeys,
         pepper: this.o.pepper,
         nowSec: Math.floor(Date.now() / 1000),
+        shadow,
         frontApi: shadow ? SHADOW_FRONT_API : this.frontApi,
         onEvent: (e) => this.emit(e),
       };

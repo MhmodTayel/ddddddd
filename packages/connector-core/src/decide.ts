@@ -7,10 +7,12 @@ import {
   HEADERS,
   QUERY_TOKEN,
   queueUrl,
+  type TryPassRequest,
 } from "@flowgate/protocol";
 import {
   formatSessionCookie,
   hashIdentity,
+  hashIpPrefix,
   parseSessionCookie,
   type SessionCookieFields,
   verifyAdmission,
@@ -112,21 +114,28 @@ function readSession(env: Env, rid: string, room: ConnectorRoomConfig): Session 
   return undefined;
 }
 
-/** Issue a session for room `rid`: cookie, or the `x-flowgate-session` header for native/header sessions. */
+/**
+ * Issue a session for room `rid`: cookie, or the `x-flowgate-session` header for native/header sessions.
+ * `over` replaces the room's validity/mode (the short `rt=timeout` session of a fail-open try-pass).
+ */
 function issueSession(
   env: Env,
   rid: string,
   room: ConnectorRoomConfig,
   src: { qid: string; rt: AdmissionReason; idh?: string },
   via: "cookie" | "header",
+  over: { validityMin: number; mode: "f" | "s" } = {
+    validityMin: room.sessionValidityMin,
+    mode: room.sessionMode,
+  },
 ): { setCookies: string[]; responseHeaders: ResponseHeaders } {
   const value = formatSessionCookie(
     {
       rid,
       qid: src.qid,
       iat: env.ctx.nowSec,
-      sv: room.sessionValidityMin,
-      sm: room.sessionMode,
+      sv: over.validityMin,
+      sm: over.mode,
       rt: src.rt,
       ...(src.idh ? { idh: src.idh } : {}),
     },
@@ -138,7 +147,7 @@ function issueSession(
   }
   const cookie = serializeSetCookie(cookieName(rid), value, {
     domain: room.cookieDomain,
-    maxAgeSec: room.sessionValidityMin * 60,
+    maxAgeSec: over.validityMin * 60,
   });
   return { setCookies: [cookie], responseHeaders: {} };
 }
@@ -276,15 +285,12 @@ async function doQueue(
     throw new UnknownRoomError(rid);
   }
   if (!room.enabled) return detail(pass(), rid, "room_disabled");
-  if (room.mode === "safety_net") {
-    // TODO(wave3): try-pass safety-net behaviour. Until then treated as `scheduled`.
-    ctx.onEvent?.({ type: "safety_net_not_implemented", rid });
-  }
 
   // 2. own session (cookie or x-flowgate-session)
   const own = readSession(env, rid, room);
   if (own) {
-    if (room.sessionMode === "s") {
+    // A short rt=timeout session is never slid into a full-length one.
+    if (room.sessionMode === "s" && own.fields.rt !== "timeout") {
       const d = pass(issueSession(env, rid, room, { ...own.fields, rt: own.fields.rt }, own.via));
       return detail(d, rid, "session");
     }
@@ -340,8 +346,93 @@ async function doQueue(
     reason = `token_rejected:${out.reason}`;
   }
 
-  // 5/6. queue
+  // 5. safety net: dormant rooms pass visitors without a session through try-pass
+  if (room.mode === "safety_net" && room.safetyNet) {
+    const d = await safetyNetTryPass(env, rid, room, room.safetyNet, layoutId, locale);
+    if (d) return d;
+  }
+
+  // 6. queue
   return detail(toQueue(env, rid, layoutId, locale), rid, reason);
+}
+
+// ---------- safety net (doc 30 §4.7, §4.8, §5.4) ----------
+/** `rt=timeout` sessions carry no queue item; a fixed qid keeps the conformance vectors deterministic. */
+const TIMEOUT_QID = "timeout";
+
+type SafetyNet = NonNullable<ConnectorRoomConfig["safetyNet"]>;
+
+const hashIp = (env: Env): string => {
+  try {
+    return env.req.ip ? hashIpPrefix(env.ctx.pepper, env.req.ip) : "unknown";
+  } catch {
+    return "unknown";
+  }
+};
+
+/** The try-pass admission token is never exposed to the visitor; check authenticity and scope anyway. */
+function verifyTryPassToken(env: Env, rid: string, token: string): AdmissionClaims | null {
+  try {
+    const c = verifyAdmission(token, { keys: env.ctx.admissionKeys, nowSec: env.ctx.nowSec });
+    return c.rid === rid && c.rt === "safetynet" ? c : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Safety-net room, visitor without a valid session. Returns null when try-pass does not apply (the
+ * caller queues): identity-required rooms cannot pass an unidentified visitor.
+ */
+async function safetyNetTryPass(
+  env: Env,
+  rid: string,
+  room: ConnectorRoomConfig,
+  sn: SafetyNet,
+  layoutId?: string,
+  locale?: "ar" | "en",
+): Promise<DecisionDetail | null> {
+  const { ctx, req } = env;
+  if (room.identityRequired && !req.userId) return null;
+  // Shadow mode never calls the Front API: report what enforce mode would do.
+  if (ctx.shadow) return detail(pass(), rid, "would_try_pass");
+
+  const idh = req.userId ? hashIdentity(ctx.pepper, req.userId) : undefined;
+  const body: TryPassRequest = {
+    clientIpHash: hashIp(env),
+    ua: (req.headers["user-agent"] ?? "").slice(0, 256),
+    url: env.cleanUrl,
+    ...(idh ? { idh } : {}),
+  };
+  const via = env.native ? "header" : "cookie";
+  const out = await ctx.frontApi.tryPass(rid, body, sn.tryPassTimeoutMs);
+  let failure: string;
+  if (out.kind === "pass") {
+    const claims = verifyTryPassToken(env, rid, out.admissionToken);
+    if (claims) {
+      const issued = issueSession(env, rid, room, { qid: claims.qid, rt: claims.rt, idh }, via);
+      return detail(pass(issued), rid, "try_pass_pass");
+    }
+    failure = "bad_token";
+  } else if (out.kind === "queue") {
+    // The connector builds the queue URL itself (it knows the rule's layout and locale).
+    return detail(toQueue(env, rid, layoutId, locale), rid, "try_pass_queue");
+  } else {
+    failure = out.status ? `${out.reason}:${out.status}` : out.reason;
+    if (out.status === 401 || out.status === 403) {
+      ctx.onEvent?.({ type: "front_api_config_error", op: "try-pass", status: out.status, rid });
+    }
+  }
+  // The only fail-open path (dormant safety net): the room's timeoutPolicy decides.
+  ctx.onEvent?.({ type: "try_pass_failed", rid, reason: failure, policy: sn.timeoutPolicy });
+  if (sn.timeoutPolicy === "closed") {
+    return detail({ type: "fail-closed" }, rid, "try_pass_timeout_closed");
+  }
+  const issued = issueSession(env, rid, room, { qid: TIMEOUT_QID, rt: "timeout", idh }, via, {
+    validityMin: sn.timeoutSessionMin,
+    mode: "f",
+  });
+  return detail(pass(issued), rid, "try_pass_timeout_open");
 }
 
 async function doCancel(env: Env, rid: string): Promise<DecisionDetail> {
@@ -351,7 +442,8 @@ async function doCancel(env: Env, rid: string): Promise<DecisionDetail> {
     return detail({ type: "ignore" }, rid, "unknown_room");
   }
   const s = readSession(env, rid, room);
-  if (s) {
+  // Safety-net sessions (rt safetynet/timeout) have no queue item to complete.
+  if (s && s.fields.rt !== "safetynet" && s.fields.rt !== "timeout") {
     const ok = await env.ctx.frontApi.cancel(rid, s.fields.qid);
     if (!ok) env.ctx.onEvent?.({ type: "cancel_failed", rid, qid: s.fields.qid });
   }

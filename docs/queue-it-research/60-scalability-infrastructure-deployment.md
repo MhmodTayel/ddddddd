@@ -172,6 +172,10 @@ only for rooms that exist (unknown ids are counted under `rid="_unknown"`).
 | `flowgate_controller_leading` | gauge (0/1) | `rid` | Controller |
 | `flowgate_controller_lease_changes_total` | counter | `rid` | Controller |
 | `flowgate_checkpoint_failures_total` | counter | — | Controller |
+| `flowgate_safetynet_active` | gauge (0/1) | `rid` | Controller (safety-net rooms only: 1 = queue active, 0 = dormant) |
+| `flowgate_safetynet_inflow` | gauge | `rid` | Controller (safety-net rooms: try-pass calls over the last 60 s, the activation signal) |
+| `flowgate_safetynet_transitions_total` | counter | `rid`, `to` (`active`, `dormant`) | Controller |
+| `flowgate_try_pass_total` | counter | `rid`, `decision` (`pass`, `queue`) | Front API |
 
 Alerts (PrometheusRule in the Helm chart) implement the SLOs above: tick lag > 3 s for 30 s; effective
 outflow off target by > 15 % for 2 min; enqueue p99 > 300 ms for 5 min; any `flowgate_fail_closed_total`

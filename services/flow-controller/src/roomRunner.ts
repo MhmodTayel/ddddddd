@@ -8,6 +8,7 @@ import {
   type RoomStateSnapshot,
   restore,
   roomKeys,
+  safetyNetTick,
   tick,
 } from "@flowgate/redis-scripts";
 import type { Redis } from "ioredis";
@@ -34,6 +35,8 @@ export interface RunnerOptions {
   waitReplicas: number;
   restoreSeqMargin: number;
   checkpointIntervalMs: number;
+  /** Length of a safety-net "minute" (inflow window and `deactivateAfterMin` unit). */
+  safetyNetMinuteMs: number;
   /** PostgreSQL `nextval('controller_epoch_seq')`. */
   nextEpoch: () => Promise<number>;
 }
@@ -257,7 +260,7 @@ export class RoomRunner {
       const cp = await this.o.store.latest(this.rid);
       const cap = (cfg.outflowPerMin / 60) * cfg.bucketBurstSec;
       await createRoom(redis, this.rid, {
-        phase: "idle",
+        phase: cfg.mode === "safety_net" ? "dormant" : "idle",
         bucket: { tokens: cap, cap, ratePerMs: cfg.outflowPerMin / 60_000 },
       });
       if (cp) {
@@ -277,7 +280,10 @@ export class RoomRunner {
         );
         if (cp.phase === "post") this.pendingCmd = { cmd: "post", by: "controller", at: 0 };
       } else {
-        log.info({ rid: this.rid }, "created room in phase idle");
+        log.info(
+          { rid: this.rid },
+          `created room in phase ${cfg.mode === "safety_net" ? "dormant" : "idle"}`,
+        );
       }
       this.resetCounters();
     }
@@ -337,6 +343,8 @@ export class RoomRunner {
     let cmd: OperatorCommand | null = null;
     try {
       cmd = await this.popCommand();
+      const net = await this.safetyNetStep(cfg, epoch);
+      if (net === "stop") return;
       const adv = this.accAdvanceDtMs;
       const sum = this.tracker.summary(this.prev?.updatedAt ?? 0);
       const t = computeTick({
@@ -403,6 +411,9 @@ export class RoomRunner {
         tickLagMs: lagMs,
         tickDurationMs: Date.now() - startedMs,
         phase: res.state.phase,
+        ...(net
+          ? { safetyNetActive: res.state.phase === "dormant" ? 0 : 1, safetyNetInflow: net.inflow }
+          : {}),
       });
       metrics.observeTick(Date.now() - startedMs);
     } catch (err) {
@@ -410,6 +421,60 @@ export class RoomRunner {
       metrics.tickErrors++;
       if (cmd) this.pendingCmd = cmd;
       log.error({ rid: this.rid, err }, "tick failed; retrying next tick");
+    }
+  }
+
+  /**
+   * Safety-net rooms (mode safety_net): one fenced Lua call per tick, before the tick, sums the pods'
+   * inflow and applies activate/deactivate with hysteresis (state persisted in the room hash).
+   * Failures other than fencing are logged and skipped: the room simply keeps its phase this tick.
+   */
+  private async safetyNetStep(
+    cfg: RoomConfigSnapshot,
+    epoch: number,
+  ): Promise<{ inflow: number } | "stop" | null> {
+    const sn = cfg.safetyNet;
+    if (cfg.mode !== "safety_net" || !sn) return null;
+    const { log, metrics } = this.o;
+    const minuteMs = this.o.safetyNetMinuteMs;
+    try {
+      const r = await metrics.timeScript(this.o.instance, "safetynet", () =>
+        safetyNetTick(this.o.redis, {
+          rid: this.rid,
+          controllerId: this.o.controllerId,
+          epoch,
+          activatePerMin: sn.activatePerMin,
+          deactivatePerMin: sn.deactivatePerMin,
+          deactivateAfterMin: sn.deactivateAfterMin,
+          windowSec: Math.max(1, Math.round(minuteMs / 1000)),
+          minuteMs,
+        }),
+      );
+      if (!r.ok) {
+        if (r.code === "FENCED") {
+          this.loseLeadership("FENCED on safetynet");
+          return "stop";
+        }
+        if (r.code === "ROOM_NOT_FOUND") {
+          this.ready = false;
+          log.error({ rid: this.rid }, "room state missing during safety-net step");
+          return "stop";
+        }
+        log.warn({ rid: this.rid, code: r.code }, "safety-net step rejected");
+        return null;
+      }
+      if (r.transition) {
+        const to = r.transition === "activated" ? "active" : "dormant";
+        metrics.countSafetyNetTransition(this.rid, to);
+        log.info(
+          { rid: this.rid, event: `safetynet_${r.transition}`, inflow: r.inflow, phase: r.phase },
+          `safety net ${r.transition}`,
+        );
+      }
+      return { inflow: r.inflow };
+    } catch (err) {
+      log.warn({ rid: this.rid, err }, "safety-net step failed; keeping the phase this tick");
+      return null;
     }
   }
 

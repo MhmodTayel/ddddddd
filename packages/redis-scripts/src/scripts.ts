@@ -12,6 +12,9 @@ export const SCRIPT_NAMES = [
   "restore",
   "ticket-status",
   "publish-state",
+  "try-pass",
+  "inflow-flush",
+  "safetynet",
 ] as const;
 export type ScriptName = (typeof SCRIPT_NAMES)[number];
 
@@ -26,6 +29,9 @@ const NUM_KEYS: Record<ScriptName, number> = {
   restore: 2,
   "ticket-status": 5,
   "publish-state": 2,
+  "try-pass": 1,
+  "inflow-flush": 1,
+  safetynet: 5,
 };
 
 type Command = (...args: (string | number)[]) => Promise<unknown>;

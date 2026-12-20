@@ -7,6 +7,7 @@
   "scripts": {
     "smoke": "tsx src/smoke.ts",
     "browser": "tsx src/browser.ts",
+    "safetynet": "tsx src/safetynet.ts",
     "test": "echo 'run pnpm --filter @flowgate/e2e smoke (needs the local stack)'",
     "typecheck": "tsc -p tsconfig.json",
     "bundle-smoke": "tsx src/bundle-smoke.ts",

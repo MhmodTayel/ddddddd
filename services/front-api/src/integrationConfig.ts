@@ -5,6 +5,8 @@ export interface IntegrationConfigRow {
   readKeyHash: string;
   version: number;
   jws: string;
+  /** Queue page base URL from the published snapshot (try-pass builds `queueUrl` from it). */
+  queueBaseUrl: string | null;
   /** Room ids in the latest published snapshot (finding #37). */
   rooms: ReadonlySet<string>;
 }
@@ -29,12 +31,13 @@ export class IntegrationConfigStore {
       read_key_hash: string;
       version: number;
       jws: string;
+      queue_base_url: string | null;
       rooms: string[];
     }>(
-      `SELECT i.read_key_hash, v.version, v.jws, v.rooms
+      `SELECT i.read_key_hash, v.version, v.jws, v.queue_base_url, v.rooms
          FROM integration i
          JOIN LATERAL (
-           SELECT version, jws,
+           SELECT version, jws, snapshot->>'queueBaseUrl' AS queue_base_url,
                   ARRAY(SELECT jsonb_object_keys(COALESCE(snapshot->'rooms', '{}'::jsonb))) AS rooms
              FROM integration_config_version
             WHERE integration_id = i.id ORDER BY version DESC LIMIT 1
@@ -48,6 +51,7 @@ export class IntegrationConfigStore {
           readKeyHash: r.read_key_hash,
           version: r.version,
           jws: r.jws,
+          queueBaseUrl: r.queue_base_url,
           rooms: new Set(r.rooms),
         }
       : null;
@@ -59,6 +63,10 @@ export class IntegrationConfigStore {
   /** True when the integration's latest published snapshot includes the room. */
   async allowsRoom(iid: string, rid: string): Promise<boolean> {
     return (await this.get(iid))?.rooms.has(rid) ?? false;
+  }
+
+  async queueBaseUrl(iid: string): Promise<string | null> {
+    return (await this.get(iid))?.queueBaseUrl ?? null;
   }
 
   /** Constant-time comparison of sha256(readKey) with the stored hash. */

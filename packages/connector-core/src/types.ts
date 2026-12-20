@@ -1,5 +1,5 @@
 import type { KeyObject } from "node:crypto";
-import { HEADERS, type IntegrationConfigSnapshot } from "@flowgate/protocol";
+import { HEADERS, type IntegrationConfigSnapshot, type TryPassRequest } from "@flowgate/protocol";
 import type { ConnectorSecret } from "@flowgate/protocol/node";
 import type { CompiledRules } from "./matcher.ts";
 
@@ -16,6 +16,8 @@ export interface ConnectorRequest {
   cookies: Record<string, string>;
   /** Resolved by the host app (logged-in user). */
   userId?: string;
+  /** Client IP as resolved by the host framework (trust-proxy aware). Only used to hash `iph` for try-pass. */
+  ip?: string;
   /** GET + Accept text/html + no x-flowgate-ajax header (see `isNavigationRequest`). */
   isNavigation: boolean;
 }
@@ -29,7 +31,16 @@ export interface ConnectorRequest {
 export type ConsumeResult = "ok" | "already_used" | "unavailable" | "forbidden" | "unauthorized";
 
 /** Front API operation names used in `front_api_config_error`. */
-export type FrontApiOp = "consume" | "cancel";
+export type FrontApiOp = "consume" | "cancel" | "try-pass";
+
+/**
+ * Result of `POST /v1/rooms/{rid}/try-pass`. Anything that is not a well-formed 200 answer (timeout,
+ * network error, 4xx/5xx, bad body) is `error`: the room's `timeoutPolicy` then decides.
+ */
+export type TryPassOutcome =
+  | { kind: "pass"; admissionToken: string }
+  | { kind: "queue"; queueUrl: string }
+  | { kind: "error"; reason: "timeout" | "network" | "http" | "bad_response"; status?: number };
 
 /** Server-to-server calls to the Front API. Implementations must never throw. */
 export interface FrontApiPort {
@@ -37,6 +48,8 @@ export interface FrontApiPort {
   consume(jti: string, rid: string): Promise<ConsumeResult>;
   /** `POST /v1/rooms/{rid}/tickets/{qid}/cancel` with `{reason: "completed"}`. True on success. */
   cancel(rid: string, qid: string): Promise<boolean>;
+  /** `POST /v1/rooms/{rid}/try-pass` (safety-net rooms), aborted after `timeoutMs`. Never throws. */
+  tryPass(rid: string, body: TryPassRequest, timeoutMs: number): Promise<TryPassOutcome>;
 }
 
 export type ConnectorEvent =
@@ -46,7 +59,8 @@ export type ConnectorEvent =
   | { type: "cancel_failed"; rid: string; qid: string }
   | { type: "front_api_config_error"; op: FrontApiOp; status: 401 | 403; rid: string }
   | { type: "unknown_room"; rid: string }
-  | { type: "safety_net_not_implemented"; rid: string };
+  /** try-pass failed (timeout, network, 4xx/5xx); `policy` is what the room's timeoutPolicy did. */
+  | { type: "try_pass_failed"; rid: string; reason: string; policy: "open" | "closed" };
 
 export interface ConnectorContext {
   snapshot: IntegrationConfigSnapshot;
@@ -57,6 +71,8 @@ export interface ConnectorContext {
   integrationKeys: readonly ConnectorSecret[];
   pepper: Uint8Array | string;
   nowSec: number;
+  /** Shadow mode: never call try-pass; report `would_try_pass` instead. */
+  shadow?: boolean;
   frontApi: FrontApiPort;
   onEvent?: (e: ConnectorEvent) => void;
 }
@@ -80,13 +96,16 @@ export type Decision =
       body: { code: "QUEUE_REQUIRED"; rid: string; enqueueUrl: string };
     }
   | { type: "cancel"; setCookies: string[]; responseHeaders: ResponseHeaders }
+  /** Active-room failure that must not admit (try-pass unavailable + timeoutPolicy "closed"): HTTP 503. */
+  | { type: "fail-closed" }
   | { type: "ignore" };
 
 /**
  * A decision plus the facts needed to observe it (shadow mode, metrics). `reason` is a stable,
  * low-cardinality label: `no_rule`, `ignore_rule`, `bad_url`, `unknown_room`, `room_disabled`,
  * `session`, `session_linked`, `token_accepted`, `no_session`, `token_rejected:<why>`,
- * `cancel`, `cancel_no_session`.
+ * `cancel`, `cancel_no_session`, and for safety-net rooms `try_pass_pass`, `try_pass_queue`,
+ * `try_pass_timeout_open`, `try_pass_timeout_closed`, `would_try_pass`.
  */
 export interface DecisionDetail {
   decision: Decision;

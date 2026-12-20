@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
-import type { RoomConfigSnapshot } from "@flowgate/protocol";
+import type { RoomConfigSnapshot, SafetyNetConfig } from "@flowgate/protocol";
 import { newKeyringEntry, parseKeyring } from "@flowgate/protocol/node";
 import { RedisPool } from "@flowgate/redis-pool";
 import { deleteRoom, registerScripts, roomKeys } from "@flowgate/redis-scripts";
@@ -52,6 +52,8 @@ export interface SeedOptions {
   tickMs?: number;
   startInMs?: number | null;
   validitySec?: number;
+  /** Makes it a `safety_net` room (starts dormant, no schedule). */
+  safetyNet?: SafetyNetConfig;
 }
 
 /** Inserts a published room in PostgreSQL and its config snapshot in Redis. */
@@ -69,11 +71,11 @@ export async function seedRoom(redis: Redis, pool: pg.Pool, o: SeedOptions = {})
     rid,
     version: 1,
     enabled: true,
-    mode: "scheduled",
+    mode: o.safetyNet ? "safety_net" : "scheduled",
     title: { en: "Test", ar: "اختبار" },
     venue: null,
     defaultLocale: "ar",
-    prequeueStartAt: new Date(Date.now() - 1000).toISOString(),
+    prequeueStartAt: o.safetyNet ? null : new Date(Date.now() - 1000).toISOString(),
     startAt: o.startInMs == null ? null : new Date(Date.now() + o.startInMs).toISOString(),
     endAt: null,
     outflowPerMin,
@@ -97,7 +99,7 @@ export async function seedRoom(redis: Redis, pool: pg.Pool, o: SeedOptions = {})
     noShow: { enabled: true, alpha: 0.5, beta: 0.5 },
     layoutRef: null,
     message: { en: "hello", ar: "مرحبا" },
-    safetyNet: null,
+    safetyNet: o.safetyNet ?? null,
     accessRules: [],
     attestedPowDiff: null,
     publishedAt: new Date().toISOString(),

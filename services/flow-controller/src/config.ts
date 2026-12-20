@@ -19,6 +19,11 @@ export interface ControllerConfig {
   discoveryIntervalMs: number;
   configRefreshMs: number;
   checkpointIntervalMs: number;
+  /**
+   * Length of a safety-net "minute" in ms (`CONTROLLER_SAFETYNET_MINUTE_MS`, default 60000): the inflow
+   * window and the unit of `deactivateAfterMin`. Only tests/e2e shrink it.
+   */
+  safetyNetMinuteMs?: number;
 }
 
 const int = (v: string | undefined, d: number): number => {
@@ -63,5 +68,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ControllerConf
     discoveryIntervalMs: 5000,
     configRefreshMs: 5000,
     checkpointIntervalMs: 1000,
+    safetyNetMinuteMs: int(env.CONTROLLER_SAFETYNET_MINUTE_MS, 60_000),
   };
 }

@@ -110,6 +110,7 @@ export class Controller {
       waitReplicas: this.o.waitReplicas,
       restoreSeqMargin: this.o.restoreSeqMargin,
       checkpointIntervalMs: this.o.checkpointIntervalMs,
+      safetyNetMinuteMs: this.o.safetyNetMinuteMs ?? 60_000,
       nextEpoch: async () => {
         const r = await this.o.pool.query<{ n: string }>(
           "SELECT nextval('controller_epoch_seq')::text AS n",

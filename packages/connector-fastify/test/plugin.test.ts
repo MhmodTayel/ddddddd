@@ -79,6 +79,9 @@ interface Fake {
   consumeCalls: Array<{ jti: string; verified: boolean }>;
   consumeStatus: number;
   cancelled: string[];
+  /** try-pass: status/body to answer, `hang` to never answer; verified = HMAC signature ok. */
+  tryPass: { status: number; body: unknown; hang: boolean };
+  tryPassCalls: Array<{ rid: string; body: Record<string, string>; verified: boolean }>;
   config: { body: string; etag: string };
 }
 
@@ -90,6 +93,8 @@ async function fakeFrontApi(): Promise<Fake> {
     consumeCalls: [] as Fake["consumeCalls"],
     consumeStatus: 204,
     cancelled: [] as string[],
+    tryPass: { status: 200, body: { decision: "queue", queueUrl: "https://x" }, hang: false },
+    tryPassCalls: [] as Fake["tryPassCalls"],
     config: { body: "", etag: '"v1"' },
   };
   app.removeAllContentTypeParsers();
@@ -111,6 +116,24 @@ async function fakeFrontApi(): Promise<Fake> {
     );
     fake.consumeCalls.push({ jti: (req.params as { jti: string }).jti, verified: v.ok });
     return reply.code(fake.consumeStatus).send();
+  });
+  app.post("/v1/rooms/:rid/try-pass", async (req, reply) => {
+    const v = verifyConnectorRequest(
+      {
+        method: "POST",
+        pathWithQuery: req.url,
+        body: req.body as string,
+        headers: req.headers as Record<string, string>,
+      },
+      new Map([["tz", keys]]),
+    );
+    fake.tryPassCalls.push({
+      rid: (req.params as { rid: string }).rid,
+      body: JSON.parse(req.body as string),
+      verified: v.ok,
+    });
+    if (fake.tryPass.hang) return new Promise(() => undefined);
+    return reply.code(fake.tryPass.status).send(fake.tryPass.body);
   });
   app.post("/v1/rooms/:rid/tickets/:qid/cancel", async (req, reply) => {
     fake.cancelled.push((req.params as { qid: string }).qid);
@@ -396,6 +419,74 @@ describe("connector-fastify", () => {
       op: "consume",
       status: 403,
       rid: "r1",
+    });
+  });
+
+  describe("safety-net rooms", () => {
+    const net = (policy: "open" | "closed" = "open") =>
+      snapshot({
+        mode: "safety_net",
+        safetyNet: { timeoutPolicy: policy, timeoutSessionMin: 3, tryPassTimeoutMs: 300 },
+      });
+    const passToken = () =>
+      token({ rt: "safetynet", qid: "sn-1", tgt: `${BASE}/book/1?x=1`, jti: "jti-sn" });
+
+    it("try-pass PASS: signed call, session cookie (rt=safetynet), request continues", async () => {
+      fake.tryPass.body = { decision: "pass", admissionToken: passToken(), expiresIn: 60 };
+      const app = await sampleApp(net());
+      const res = await get(app, "/book/1?x=1", { ...NAV, "user-agent": "vitest-ua" });
+      expect(res.statusCode).toBe(200);
+      expect(String(res.headers["set-cookie"])).toMatch(
+        new RegExp(`${cookieName("r1")}=v1\\.ik1\\.r1\\.sn-1\\.\\d+\\.20\\.f\\.safetynet\\.`),
+      );
+      expect(fake.tryPassCalls).toHaveLength(1);
+      expect(fake.tryPassCalls[0]).toMatchObject({
+        rid: "r1",
+        verified: true,
+        body: { url: `${BASE}/book/1?x=1`, ua: "vitest-ua" },
+      });
+      expect(fake.tryPassCalls[0]?.body.clientIpHash).toMatch(/^[A-Za-z0-9_-]+$/);
+      // session reuse: no second call
+      const cookie = String(res.headers["set-cookie"]).split(";")[0] as string;
+      const again = await get(app, "/book/1?x=1", { ...NAV, cookie });
+      expect(again.statusCode).toBe(200);
+      expect(fake.tryPassCalls).toHaveLength(1);
+    });
+
+    it("try-pass QUEUE redirects to the queue", async () => {
+      const app = await sampleApp(net());
+      const res = await get(app, "/book/1", NAV);
+      expect(res.statusCode).toBe(302);
+      expect(res.headers.location).toContain("https://queue.test/r/r1");
+    });
+
+    it("timeout + open → short rt=timeout session; closed → 503", async () => {
+      fake.tryPass.hang = true;
+      const open = await sampleApp(net("open"));
+      const res = await get(open, "/book/1", NAV);
+      expect(res.statusCode).toBe(200);
+      expect(String(res.headers["set-cookie"])).toContain(".3.f.timeout.");
+      expect(String(res.headers["set-cookie"])).toContain("Max-Age=180");
+      expect(events).toContainEqual({
+        type: "try_pass_failed",
+        rid: "r1",
+        reason: "timeout",
+        policy: "open",
+      });
+      const closed = await sampleApp(net("closed"));
+      const res2 = await get(closed, "/book/1", NAV);
+      expect(res2.statusCode).toBe(503);
+      expect(res2.json()).toEqual({ code: "CONNECTOR_ERROR" });
+    });
+
+    it("shadow mode never calls try-pass", async () => {
+      const app = await sampleApp(net(), { mode: "shadow" });
+      const res = await get(app, "/book/1", NAV);
+      expect(res.statusCode).toBe(200);
+      expect(fake.tryPassCalls).toEqual([]);
+      expect(app.flowgate.counters()).toContainEqual(
+        expect.objectContaining({ reason: "would_try_pass", mode: "shadow" }),
+      );
     });
   });
 });
