@@ -5,7 +5,7 @@ import type {
 } from "@flowgate/protocol";
 import { JWS_TYP } from "@flowgate/protocol";
 import { type Keyring, signJws } from "@flowgate/protocol/node";
-import { CONFIG_CHANNEL, roomKeys } from "@flowgate/redis-scripts";
+import { CONFIG_CHANNEL, configPush } from "@flowgate/redis-scripts";
 import type { Redis } from "ioredis";
 import type { Pool } from "pg";
 import { countActiveInviteLists, rebuildInvitesSet } from "./invites.ts";
@@ -32,13 +32,21 @@ export interface PublishRoomResult {
   redisError?: string;
 }
 
-/** Writes the config key and announces it. Idempotent. */
+/**
+ * Writes the config key (compare-and-set on `version`, review H14: an older or equal snapshot never
+ * overwrites a newer one) and announces it. Idempotent. Returns whether Redis was written.
+ */
 export async function pushSnapshotToRedis(
   redis: Redis,
   snapshot: RoomConfigSnapshot,
-): Promise<void> {
-  await redis.set(roomKeys(snapshot.rid).config, JSON.stringify(snapshot));
+): Promise<boolean> {
+  const wrote = await configPush(redis, {
+    rid: snapshot.rid,
+    version: snapshot.version,
+    json: JSON.stringify(snapshot),
+  });
   await redis.publish(CONFIG_CHANNEL, snapshot.rid);
+  return wrote;
 }
 
 async function tryPush(pool: Pool, redis: Redis, snapshot: RoomConfigSnapshot) {

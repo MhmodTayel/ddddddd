@@ -269,11 +269,15 @@ describe("room PATCH / If-Match / publish / dirty", () => {
     const id = await mkRoom();
     let failing = true;
     let sets = 0;
+    // The config push is the `config-push` script (review H14), registered through defineCommand.
     const flaky = {
-      set: async () => {
-        sets++;
-        if (failing) throw new Error("redis down");
-        return "OK";
+      defineCommand(name: string) {
+        (this as Record<string, unknown>)[name] = async () => {
+          if (name !== "fg_config_push") return ["OK"];
+          sets++;
+          if (failing) throw new Error("redis down");
+          return ["OK", "1"];
+        };
       },
       publish: async () => 1,
     } as unknown as Redis;

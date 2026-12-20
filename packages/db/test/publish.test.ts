@@ -19,6 +19,7 @@ import {
   listPublishedRooms,
   publishIntegration,
   publishRoom,
+  pushSnapshotToRedis,
   republishRoom,
   runWithAuditContext,
   setIntegrationReadKeyHash,
@@ -56,6 +57,18 @@ const mkRoom = async (over: Partial<NewRoom> = {}) => {
 };
 
 describe("publishRoom", () => {
+  it("an older snapshot pushed after a newer one does not overwrite it (review H14)", async () => {
+    const rid = await mkRoom();
+    const r1 = await publishRoom(pool, redis, rid, "alice");
+    const r2 = await publishRoom(pool, redis, rid, "alice");
+    expect(await pushSnapshotToRedis(redis, r1.snapshot)).toBe(false); // older
+    expect(await pushSnapshotToRedis(redis, r2.snapshot)).toBe(false); // equal
+    const cfg = JSON.parse((await redis.get(roomKeys(rid).config)) as string);
+    expect(cfg.version).toBe(2);
+    const rep = await republishRoom(pool, redis, rid); // latest version: no-op, still ok
+    expect(rep.redisPushed).toBe(true);
+  });
+
   it("increments version, stores snapshot+hash, pushes Redis, notifies, audits", async () => {
     const rid = await mkRoom();
     const got: string[] = [];
@@ -115,7 +128,9 @@ describe("publishRoom", () => {
   it("Redis failure after commit is reported and republishRoom repairs it", async () => {
     const rid = await mkRoom();
     const broken = {
-      set: () => Promise.reject(new Error("redis down")),
+      defineCommand: () => {
+        throw new Error("redis down");
+      },
       publish: () => Promise.reject(new Error("redis down")),
     } as unknown as Redis;
     const r = await publishRoom(pool, broken, rid, "ops");

@@ -82,7 +82,7 @@ Save the ticket JWS (and `qid`) in the **iOS Keychain** (`kSecAttrAccessibleAfte
 `GET /v1/rooms/{rid}/state` returns a compact JWS (`typ: flowgate-state+jws`) that the CDN caches for 1 s. Every client sees the same document, so the screen is computed on the device:
 
 1. Verify: header `alg` must be `EdDSA`, `typ` must be exactly `flowgate-state+jws`, `kid` must be in the JWKS (`GET /.well-known/flowgate-jwks.json`, cache it; on an unknown `kid` refetch it once), the Ed25519 signature must verify, and the payload `rid` must be your room.
-2. Ignore a state whose `v` is lower than one you already processed (a stale CDN edge).
+2. Staleness guard (review H5): keep a watermark `v` and the `issuedAt` of the newest state you have seen. Ignore a state whose `v` is lower than the watermark (a stale CDN edge), **unless its `issuedAt` is newer than the newest state seen**: after a disaster-recovery restore `v` can be lower, so accept that state and reset the watermark to its `v`. Keep showing the last accepted state when you drop one.
 3. Resolve your sort key `k`: FIFO tickets carry `k` in the ticket claims. Pre-queue tickets carry `ke`; decrypt it (AES-256-GCM, §4) with `state.revealKey` once that is non-null (from the start of the queue). Before that you only know you are in the pre-queue.
 4. Derive the screen (same as the web page; vectors `eligibility.json`):
 
@@ -99,7 +99,7 @@ Save the ticket JWS (and `qid`) in the **iOS Keychain** (`kSecAttrAccessibleAfte
    `usersAhead`: cohort keys (`k < 2^52`): `max(0, floor(k / 2^52 × cohortN) − admittedCohort)`; FIFO keys: `max(0, cohortN − admittedCohort) + max(0, (k − 2^52) − 1 − admittedSeq)`; then `min(…, usersAheadCap)` if the cap is set.
    `etaSec = ceil(usersAhead / rate × 60)` with `rate = rateObservedPerMin` if > 0, else `rateTargetPerMin`; no ETA if the rate is 0.
    All keys are integers below 2^53: use 64-bit integers (Swift `Int`/`UInt64`, Kotlin `Long`), never `Float`.
-5. Poll interval: **`pollAfterSec` from the state, ±20 % random jitter, never below 1 s**: `delay = max(1, pollAfterSec) × 1000 × (0.8 + 0.4 × random)` ms. After an error (network, 5xx, bad signature): exponential backoff `min(30, 2^n)` seconds (n = consecutive failures, at least 1) with the same jitter. Never poll faster, never poll in parallel. Pause polling in the background if your platform suspends the app; on return, poll once immediately.
+5. Poll interval (review H16, ADR-0006): **`min(pollAfterSec, max(1, etaSec / 2))`, then ±20 % random jitter, never below 1 s**: `delay = min(max(1, pollAfterSec), max(1, etaSec / 2)) × 1000 × (0.8 + 0.4 × random)` ms, where `etaSec` is your own computed ETA (above); with no ETA (unknown, pre-queue) use `pollAfterSec` alone. After an error (network, 5xx, bad signature): exponential backoff `min(30, 2^n)` seconds (n = consecutive failures, at least 1) with the same jitter. Never poll faster, never poll in parallel. Pause polling in the background if your platform suspends the app; on return, poll once immediately.
 6. Optional: `GET /v1/rooms/{rid}/tickets/{qid}` (header `x-flowgate-ticket: <ticket>`) returns `eligibleUntil` (epoch ms, server time) for the booking countdown. Call it **once** when you first become eligible (limit: 1 per 30 s per ticket; `429 TOO_MANY_REQUESTS` with `Retry-After`). If it fails, count down `bookingWindowSec` from the moment you saw "your turn".
 
 ### 2.6 Redeem and retry the API call
@@ -249,7 +249,7 @@ Retry only `UNAVAILABLE`, `INTERNAL`, `TOO_MANY_REQUESTS`, 502/504 and network e
 
 - Do **not** open the queue page in a WebView or register a deep link / custom URL scheme for the token. The token never leaves the app.
 - Do **not** compute positions from anything but the signed state; do not trust a state you did not verify; do not accept `alg: none` or another `typ`.
-- Do **not** poll `state` faster than `pollAfterSec − 20 %`, in parallel, or from background tasks. Never poll `tickets/{qid}` more than once per 30 s.
+- Do **not** poll `state` faster than `min(pollAfterSec, max(1, etaSec / 2)) − 20 %` (and never below 1 s), in parallel, or from background tasks. Never poll `tickets/{qid}` more than once per 30 s.
 - Do **not** retry non-transient errors in a loop, and do not fall through to the protected API when FlowGate returns `UNAVAILABLE`: it is failing closed on purpose.
 - Do **not** store the ticket, admission token or session in `UserDefaults`/`SharedPreferences`, logs, analytics, crash reports or iCloud/Auto Backup. Keychain/Keystore only.
 - Do **not** reuse a challenge, a PoW solution, an admission token or an App Attest assertion for a second request. (Reusing challenge + solution + idempotency key for the *same* enqueue retry is the one exception.)
