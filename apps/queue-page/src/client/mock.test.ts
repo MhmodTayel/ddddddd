@@ -1,6 +1,6 @@
 import { computePosition } from "@flowgate/protocol";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_MOCK, MockQueueClient } from "./mock.ts";
+import { DEFAULT_MOCK, MockQueueClient, mockConfigFromParams } from "./mock.ts";
 
 describe("MockQueueClient", () => {
   it("runs pre-queue → draw → waiting → your turn on a virtual clock", async () => {
@@ -61,5 +61,29 @@ describe("MockQueueClient", () => {
     const c = new MockQueueClient({ ...DEFAULT_MOCK, scenario: "captcha" });
     await expect(c.enqueue("r", {} as never)).rejects.toMatchObject({ code: "CAPTCHA_REQUIRED" });
     await expect(c.enqueue("r", { captchaToken: "x" } as never)).resolves.toBeTruthy();
+  });
+});
+
+describe("MockQueueClient wave 2", () => {
+  it("serves the contract RoomInfo, incl. showUsersAhead and captcha", async () => {
+    const q = (s: string) => new MockQueueClient(mockConfigFromParams(new URLSearchParams(s)));
+    expect((await q("").getRoomInfo()).showUsersAhead).toBe(true);
+    expect((await q("hideahead=1").getRoomInfo()).showUsersAhead).toBe(false);
+    expect((await q("scenario=captcha").getRoomInfo()).captcha?.provider).toBe("turnstile");
+  });
+
+  it("reports existing places and the server booking deadline (with clock skew)", async () => {
+    let now = 1_800_000_000_000;
+    const cfg = mockConfigFromParams(new URLSearchParams("existing=1&skew=5&t=0&ahead=60&rate=600"));
+    const c = new MockQueueClient(cfg, () => now);
+    const e = await c.enqueue("mock-room", {} as never);
+    expect(e.existing).toBe(true);
+    const t = { jws: e.ticket, claims: e.claims };
+    expect((await c.getTicketStatus("mock-room", t)).eligibleUntil).toBeNull();
+    now += 20_000; // eligible at vt = drawSec + 6 s
+    const st = await c.getTicketStatus("mock-room", t);
+    expect(st.eligible).toBe(true);
+    // server clock is 5 s ahead of `now`; eligible since vt=8 → 12 s ago on the server clock.
+    expect(st.eligibleUntil).toBe(now + 5_000 - 12_000 + cfg.bookingWindowSec * 1000);
   });
 });

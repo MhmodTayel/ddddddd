@@ -56,7 +56,7 @@ export function UiProvider(props: {
     const left = vm.kind === "your_turn" ? splitDuration(vm.msLeft) : null;
     const starts = ctrl.state?.startsAt ? new Date(ctrl.state.startsAt) : null;
     return {
-      usersAhead: ahead === null ? "" : fmt(ahead),
+      usersAhead: ahead === null || !ctrl.info.showUsersAhead ? "" : fmt(ahead),
       eta: eta === null ? "" : eta === 0 ? t.queue.etaSoon : t.queue.minutes(eta, fmt(eta)),
       eventName: pickLocalized(ctrl.info.title, lang, layout.defaultLocale) ?? "",
       startsAt: starts
@@ -68,7 +68,7 @@ export function UiProvider(props: {
       timeLeft: left ? `${pad2(lang, left.m + left.h * 60)}:${pad2(lang, left.s)}` : "",
       queueId: ctrl.queueId ?? "",
     };
-  }, [ctrl.vm, ctrl.state?.startsAt, ctrl.info.title, ctrl.queueId, lang, layout.defaultLocale, t]);
+  }, [ctrl.vm, ctrl.state?.startsAt, ctrl.info.title, ctrl.info.showUsersAhead, ctrl.queueId, lang, layout.defaultLocale, t]);
 
   const copy = useCallback(
     (key: CopyKey, extra?: CopyVars) =>

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_FLAGS,
   deriveViewModel,
+  effectiveShow,
   etaMinutes,
   type LocalFlags,
   progressPct,
@@ -344,5 +345,34 @@ describe("helpers", () => {
   it("updateFlags ignores an unknown key", () => {
     const f = flags();
     expect(updateFlags(f, state(), null, NOW)).toBe(f);
+  });
+});
+
+describe("booking deadline and showUsersAhead", () => {
+  const elig = () => {
+    const base = { ticket, k: kAhead(10), nowMs: NOW };
+    return { ...base, state: state({ admittedCohort: 100, theta: COHORT_SPACE }) };
+  };
+  it("uses the server's eligibleUntil when known, else eligibleAt + window", () => {
+    const e = elig();
+    const local = deriveViewModel({ ...e, flags: flags({ eligibleAtMs: NOW - 1000 }) });
+    expect(local.kind).toBe("your_turn");
+    if (local.kind === "your_turn") expect(local.msLeft).toBe(599_000);
+    const server = deriveViewModel({
+      ...e,
+      flags: flags({ eligibleAtMs: NOW - 1000, eligibleUntilMs: NOW + 42_000 }),
+    });
+    if (server.kind === "your_turn") expect(server.msLeft).toBe(42_000);
+    else throw new Error(server.kind);
+    const gone = deriveViewModel({
+      ...e,
+      flags: flags({ eligibleAtMs: NOW - 1000, eligibleUntilMs: NOW - 1 }),
+    });
+    expect(gone.kind).toBe("expired");
+  });
+  it("effectiveShow hides only the people-ahead number", () => {
+    const show = { usersAhead: true, eta: true, progress: true, rate: false, lastUpdated: true };
+    expect(effectiveShow(show, true)).toBe(show);
+    expect(effectiveShow(show, false)).toEqual({ ...show, usersAhead: false });
   });
 });

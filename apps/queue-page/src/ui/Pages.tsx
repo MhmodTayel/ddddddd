@@ -9,6 +9,18 @@ import { StatusView } from "./StatusView.tsx";
 const HtmlPage = lazy(() => import("./HtmlPage.tsx"));
 const BlocksPage = lazy(() => import("./BlocksPage.tsx"));
 
+/** Keeps the Latin product name in its own bidi run inside Arabic text. */
+function LatinName({ text }: { text: string }) {
+  const parts = text.split("Flowgate");
+  return (
+    <>
+      {parts.flatMap((p, i) =>
+        i === 0 ? [p] : [<bdi key={`n${i}`}>Flowgate</bdi>, p],
+      )}
+    </>
+  );
+}
+
 export function Shell({ children }: { children: ReactNode }) {
   const { layout, t, mock } = useUi();
   const bg = hasBackground(layout);
@@ -25,7 +37,7 @@ export function Shell({ children }: { children: ReactNode }) {
       {children}
       {layout.branding.showPoweredBy || mock ? (
         <footer className="px-5 pb-6 text-center text-xs text-muted">
-          {layout.branding.showPoweredBy ? t.poweredBy : null}
+          {layout.branding.showPoweredBy ? <LatinName text={t.poweredBy} /> : null}
           {layout.branding.showPoweredBy && mock ? " · " : null}
           {mock ? t.footer.mock : null}
         </footer>
@@ -38,7 +50,7 @@ export function ThemePage() {
   const { ctrl, copy, lang, t, fmt } = useUi();
   const vm = ctrl.vm;
   const title = copy("event.name");
-  const venue = ctrl.info.venue[lang];
+  const venue = ctrl.info.venue?.[lang] ?? "";
   void fmt;
   return (
     <Shell>

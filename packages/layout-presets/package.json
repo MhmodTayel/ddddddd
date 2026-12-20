@@ -1,0 +1,21 @@
+{
+  "name": "@flowgate/layout-presets",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json",
+    "assets": "node scripts/generate-assets.mjs",
+    "gallery": "node scripts/gallery.mjs"
+  },
+  "dependencies": {
+    "@flowgate/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}

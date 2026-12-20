@@ -113,6 +113,13 @@ export const en = {
     captchaTitle: "One quick check",
     captchaBody: "Please confirm that you are human to join the queue.",
     verify: "I'm human (demo)",
+    progress: "Browser check",
+    captchaUnavailable: "The verification could not be loaded. Please reload the page.",
+  },
+
+  welcomeBack: {
+    title: "Welcome back",
+    body: "Your place in the queue is kept.",
   },
 
   footer: {

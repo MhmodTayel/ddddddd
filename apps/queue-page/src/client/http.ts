@@ -7,8 +7,10 @@ import {
   parseJws,
   type RedeemResponse,
   type RoomStateDoc,
+  type TicketStatusResponse,
 } from "@flowgate/protocol";
 import { startPolling } from "./poller.ts";
+import { solveInWorker } from "./pow-client.ts";
 import {
   type EnqueueResult,
   QueueApiError,
@@ -75,7 +77,6 @@ export class HttpQueueClient implements QueueClient {
   }
 
   getRoomInfo(rid: string): Promise<RoomInfo> {
-    // TODO(contract): not in doc 40 yet; proposed GET /v1/rooms/{rid}/info.
     return this.request<RoomInfo>(`/v1/rooms/${enc(rid)}/info`);
   }
 
@@ -100,11 +101,18 @@ export class HttpQueueClient implements QueueClient {
     return this.request(`/v1/rooms/${enc(rid)}/challenge`, { method: "POST", body: "{}" });
   }
 
-  async solveChallenge(challenge: ChallengeResponse): Promise<string> {
+  async solveChallenge(
+    challenge: ChallengeResponse,
+    onProgress?: (pct: number) => void,
+  ): Promise<string> {
     const claims = parseJws<ChallengeClaims>(challenge.challenge, [JWS_TYP.challenge]).payload;
-    const { solvePow } = await web();
-    // TODO(wave3): move to a Web Worker; scrypt N=1024 is ~ms per try but blocks the main thread.
-    return solvePow(claims.nonce, claims.diff);
+    return solveInWorker(claims.nonce, claims.diff, onProgress);
+  }
+
+  getTicketStatus(rid: string, ticket: QueueTicket): Promise<TicketStatusResponse> {
+    return this.request(`/v1/rooms/${enc(rid)}/tickets/${enc(ticket.claims.qid)}`, {
+      headers: { "x-flowgate-ticket": ticket.jws },
+    });
   }
 
   async enqueue(rid: string, req: EnqueueRequest): Promise<EnqueueResult> {

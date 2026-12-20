@@ -1,0 +1,145 @@
+{
+  "stadium-night-bg": {
+    "file": "stadium-night-bg.webp",
+    "sha256": "b4eee334f134efa47c30e7cf40ca642ec74372d121553d22c44f446b2ca32767",
+    "width": 1600,
+    "height": 900,
+    "bytes": 31950,
+    "alt": {
+      "en": "",
+      "ar": ""
+    }
+  },
+  "stadium-night-logo": {
+    "file": "stadium-night-logo.webp",
+    "sha256": "647ac5a491e5462a38bf4692768814d024951534692c5763860fd09ff9fb5af3",
+    "width": 480,
+    "height": 120,
+    "bytes": 3372,
+    "alt": {
+      "en": "Arena logo (placeholder)",
+      "ar": "شعار الساحة (نموذج)"
+    }
+  },
+  "concert-bg": {
+    "file": "concert-bg.webp",
+    "sha256": "21fa631928a43d7d55a86b60b1cca1639fb4875cacb7990636f29987ef7bbc81",
+    "width": 1600,
+    "height": 900,
+    "bytes": 21942,
+    "alt": {
+      "en": "",
+      "ar": ""
+    }
+  },
+  "concert-logo": {
+    "file": "concert-logo.webp",
+    "sha256": "f31ba2932af186b603c9e186ef0a2942c6871fca687205003f8ec8c45f24300b",
+    "width": 480,
+    "height": 120,
+    "bytes": 2976,
+    "alt": {
+      "en": "Live logo (placeholder)",
+      "ar": "شعار الحفل (نموذج)"
+    }
+  },
+  "minimal-logo": {
+    "file": "minimal-logo.webp",
+    "sha256": "1d439c9c5839ea318bcbeaf6bcf7ce8f8306cb52ed72c168e4c204e6b97f95f3",
+    "width": 480,
+    "height": 120,
+    "bytes": 3492,
+    "alt": {
+      "en": "Brand logo (placeholder)",
+      "ar": "شعار العلامة (نموذج)"
+    }
+  },
+  "hero-banner": {
+    "file": "hero-banner.webp",
+    "sha256": "386de8dc48f609a65f98b5dc138cf36f6d147c02e1a2d7a82250c74afb6fc70a",
+    "width": 1600,
+    "height": 640,
+    "bytes": 17096,
+    "alt": {
+      "en": "Abstract sunrise over geometric hills",
+      "ar": "تكوين هندسي مجرد لشروق الشمس فوق التلال"
+    }
+  },
+  "hero-banner-logo": {
+    "file": "hero-banner-logo.webp",
+    "sha256": "90092c2d8729c5e76b66b7bc4ad8a5a0920f135e3645893e7b7ab23ce4a58ef6",
+    "width": 480,
+    "height": 120,
+    "bytes": 4242,
+    "alt": {
+      "en": "Summit logo (placeholder)",
+      "ar": "شعار القمة (نموذج)"
+    }
+  },
+  "info-sidebar-logo": {
+    "file": "info-sidebar-logo.webp",
+    "sha256": "93eca0a1d92f321c883950f0d58d319c18e652be919c47bac3d06d1800d61a69",
+    "width": 480,
+    "height": 120,
+    "bytes": 4476,
+    "alt": {
+      "en": "Venue logo (placeholder)",
+      "ar": "شعار المكان (نموذج)"
+    }
+  },
+  "partners-logo": {
+    "file": "partners-logo.webp",
+    "sha256": "4dbcbd1d3f7911eb0fe872324411d19a1f3fc007279ca0deebe802fee51cd8d8",
+    "width": 480,
+    "height": 120,
+    "bytes": 4632,
+    "alt": {
+      "en": "Festival logo (placeholder)",
+      "ar": "شعار المهرجان (نموذج)"
+    }
+  },
+  "partner-a": {
+    "file": "partner-a.webp",
+    "sha256": "73bbf59de3316da9338ec7a36336d7c3353f6ae31a09340eac89e90335a144bb",
+    "width": 280,
+    "height": 80,
+    "bytes": 2758,
+    "alt": {
+      "en": "Partner A",
+      "ar": "الشريك أ"
+    }
+  },
+  "partner-b": {
+    "file": "partner-b.webp",
+    "sha256": "168d8922555cfb24631fd0d102bffae1e54becede67ccca7dccea8e67b0180e4",
+    "width": 280,
+    "height": 80,
+    "bytes": 2792,
+    "alt": {
+      "en": "Partner B",
+      "ar": "الشريك ب"
+    }
+  },
+  "partner-c": {
+    "file": "partner-c.webp",
+    "sha256": "c1bf5ce5e1b088fa40db7d771b11374ed6e97fd4c963eacea990716e6c268973",
+    "width": 280,
+    "height": 80,
+    "bytes": 3100,
+    "alt": {
+      "en": "Partner C",
+      "ar": "الشريك ج"
+    }
+  },
+  "html-starter-logo": {
+    "file": "html-starter-logo.webp",
+    "sha256": "ef0f1b9e591e34a13b45dbc9d73ecf93f79c995839a446e499386fd889136381",
+    "width": 480,
+    "height": 120,
+    "bytes": 5170,
+    "alt": {
+      "en": "Your brand logo (placeholder)",
+      "ar": "شعار علامتك (نموذج)"
+    }
+  }
+}

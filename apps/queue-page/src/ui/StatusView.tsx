@@ -14,7 +14,7 @@ import {
 } from "@heroui/react";
 import type { ReactNode } from "react";
 import type { QueueViewModel } from "../domain/viewModel.ts";
-import { etaMinutes, splitDuration } from "../domain/viewModel.ts";
+import { effectiveShow, etaMinutes, splitDuration } from "../domain/viewModel.ts";
 import { pad2 } from "../i18n/index.ts";
 import { Countdown } from "./Countdown.tsx";
 import { useUi } from "./context.tsx";
@@ -217,8 +217,9 @@ function Waiting({ show, includeLeave }: { show: StatusShow; includeLeave: boole
       ? null
       : Math.max(0, Math.round((ctrl.nowMs - ctrl.lastUpdateMs) / 1000));
   const body = copy("waiting.body");
-  const announce =
-    vm.usersAhead === 0
+  const announce = !ctrl.info.showUsersAhead
+    ? ""
+    : vm.usersAhead === 0
       ? t.queue.announceSoon
       : vm.usersAhead === 1
         ? t.queue.announceOne
@@ -423,7 +424,7 @@ function Offline() {
           <Alert.Description>{fatal ? t.offline.fatalBody : t.offline.body}</Alert.Description>
         </Alert.Content>
       </Alert>
-      {vm.lastUsersAhead !== null ? (
+      {vm.lastUsersAhead !== null && ctrl.info.showUsersAhead ? (
         <p className="text-center text-sm text-muted">{t.offline.last(fmt(vm.lastUsersAhead))}</p>
       ) : null}
       {fatal ? (
@@ -446,7 +447,19 @@ function Challenge() {
   const captcha = vm.status === "captcha";
   return (
     <div className="flex flex-col items-center gap-4 py-4 text-center" aria-busy={!captcha}>
-      {captcha ? null : <Spinner size="lg" color="accent" />}
+      {captcha ? null : ctrl.powProgress === null ? (
+        <Spinner size="lg" color="accent" />
+      ) : (
+        <ProgressBar
+          value={ctrl.powProgress}
+          aria-label={t.challenge.progress}
+          className="w-full max-w-xs"
+        >
+          <ProgressBar.Track>
+            <ProgressBar.Fill />
+          </ProgressBar.Track>
+        </ProgressBar>
+      )}
       <div>
         <h2 className="text-xl font-semibold">
           {captcha ? t.challenge.captchaTitle : t.challenge.title}
@@ -455,19 +468,23 @@ function Challenge() {
           {captcha ? t.challenge.captchaBody : t.challenge.body}
         </p>
       </div>
-      {captcha ? <Turnstile onToken={ctrl.actions.submitCaptcha} /> : null}
+      {captcha ? (
+        <Turnstile captcha={ctrl.info.captcha} onToken={ctrl.actions.submitCaptcha} />
+      ) : null}
     </div>
   );
 }
 
 /** The live queue widget. Phase changes cross-fade (A5) because `key` remounts the body. */
 export function StatusView({
-  show = SHOW_ALL,
+  show: showProp = SHOW_ALL,
   includeLeave = true,
   includeMessage = true,
 }: StatusViewProps) {
-  const { ctrl } = useUi();
+  const { ctrl, t } = useUi();
   const vm = ctrl.vm;
+  // RoomInfo.showUsersAhead=false: never show the number of people ahead (progress + ETA only).
+  const show = effectiveShow(showProp, ctrl.info.showUsersAhead);
   const body = (() => {
     switch (vm.kind) {
       case "prequeue":
@@ -490,6 +507,13 @@ export function StatusView({
         return <Challenge />;
     }
   })();
+  const welcome =
+    ctrl.welcomeBack &&
+    (vm.kind === "waiting" ||
+      vm.kind === "prequeue" ||
+      vm.kind === "paused" ||
+      vm.kind === "drawing" ||
+      vm.kind === "your_turn");
   const showMessage =
     includeMessage &&
     vm.message &&
@@ -498,6 +522,15 @@ export function StatusView({
     vm.kind !== "your_turn";
   return (
     <div className="space-y-4" data-state={vm.kind}>
+      {welcome ? (
+        <Alert status="success" className="fg-phase">
+          <Alert.Indicator />
+          <Alert.Content>
+            <Alert.Title>{t.welcomeBack.title}</Alert.Title>
+            <Alert.Description>{t.welcomeBack.body}</Alert.Description>
+          </Alert.Content>
+        </Alert>
+      ) : null}
       {showMessage ? <OrganiserNotice /> : null}
       <div key={vm.kind} className="fg-phase">
         <Frame vm={vm}>{body}</Frame>

@@ -10,6 +10,7 @@ import { UiProvider } from "../ui/context.tsx";
 import { useSystemDark } from "../ui/hooks.ts";
 import { Page } from "../ui/Pages.tsx";
 import type { QueueController } from "./controller.ts";
+import { parseRoute } from "./route.ts";
 import { isUiState, parsePreviewMessage, previewController } from "./preview.ts";
 import { useQueue } from "./useQueue.ts";
 
@@ -80,10 +81,10 @@ if (mock) allowLocalAssets(`${location.origin}/samples/`);
 
 function LiveRoot() {
   const [lang, setLang] = useLang();
-  const rid =
-    params.get("rid") ??
-    (mock ? "mock-room" : (location.pathname.split("/").filter(Boolean).pop() ?? ""));
-  const target = params.get("target") ?? location.origin;
+  const { rid, target } = parseRoute(location.pathname, params, {
+    mock,
+    origin: location.origin,
+  });
   const ctrl = useQueue(client, rid, target);
   return <Root ctrl={ctrl} lang={lang} setLang={setLang} mock={mock} />;
 }

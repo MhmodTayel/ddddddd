@@ -21,6 +21,11 @@ export interface LocalFlags {
   eligibilityExpired: boolean;
   /** Client-side `now` (ms) at which this device first saw `eligible`, in server time. */
   eligibleAtMs: number | null;
+  /**
+   * The server's booking deadline (`TicketStatusResponse.eligibleUntil`), converted to the
+   * page's server-aligned clock. `null` → fall back to `eligibleAtMs + bookingWindowSec`.
+   */
+  eligibleUntilMs: number | null;
   /** The booking window length (room policy), seconds. */
   bookingWindowSec: number;
   /** Largest `usersAhead` seen after the draw: the denominator of the progress ring. */
@@ -37,6 +42,7 @@ export const DEFAULT_FLAGS: LocalFlags = {
   fatalError: null,
   eligibilityExpired: false,
   eligibleAtMs: null,
+  eligibleUntilMs: null,
   bookingWindowSec: DEFAULT_BOOKING_WINDOW_SEC,
   initialAhead: null,
   cancelled: false,
@@ -100,6 +106,12 @@ function startsAtMs(state: RoomStateDoc | null): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
+/** End of the booking window, server-aligned ms: the server's deadline, else our own estimate. */
+export function bookingDeadlineMs(flags: LocalFlags, nowMs: number): number {
+  if (flags.eligibleUntilMs !== null) return flags.eligibleUntilMs;
+  return (flags.eligibleAtMs ?? nowMs) + flags.bookingWindowSec * 1000;
+}
+
 /**
  * Pure view-model: `(ticket, state, now, flags) → one UI state`. Priority:
  * ended/cancelled > expired > challenge (no ticket) > offline > eligible (your turn) > paused >
@@ -131,7 +143,7 @@ export function deriveViewModel(input: ViewModelInput): QueueViewModel {
   const eligible = position?.eligible === true;
   const windowMs = flags.bookingWindowSec * 1000;
 
-  if (eligible && flags.eligibleAtMs !== null && nowMs >= flags.eligibleAtMs + windowMs) {
+  if (eligible && bookingDeadlineMs(flags, nowMs) <= nowMs && flags.eligibleAtMs !== null) {
     return { ...base, kind: "expired" };
   }
   if (!eligible && ticket.exp * 1000 <= nowMs) return { ...base, kind: "expired" };
@@ -151,8 +163,7 @@ export function deriveViewModel(input: ViewModelInput): QueueViewModel {
   }
 
   if (eligible) {
-    const since = flags.eligibleAtMs ?? nowMs;
-    const msLeft = Math.max(0, since + windowMs - nowMs);
+    const msLeft = Math.max(0, bookingDeadlineMs(flags, nowMs) - nowMs);
     const windowLeftPct = windowMs > 0 ? Math.round((msLeft / windowMs) * 1000) / 10 : 0;
     return { ...base, kind: "your_turn", msLeft, windowLeftPct };
   }
@@ -222,4 +233,12 @@ export function updateFlags(
     next = { ...next, eligibleAtMs: serverNowMs };
   }
   return next;
+}
+
+/** `RoomInfo.showUsersAhead === false` removes the people-ahead number (progress + ETA stay). */
+export function effectiveShow<T extends { usersAhead: boolean }>(
+  show: T,
+  showUsersAhead: boolean,
+): T {
+  return showUsersAhead ? show : { ...show, usersAhead: false };
 }

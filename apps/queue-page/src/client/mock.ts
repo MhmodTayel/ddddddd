@@ -5,6 +5,7 @@ import {
   type RedeemResponse,
   type RoomStateDoc,
   type TicketClaims,
+  type TicketStatusResponse,
 } from "@flowgate/protocol";
 import { blocksSample, htmlSample } from "../layout/samples/index.ts";
 import { startPolling } from "./poller.ts";
@@ -37,6 +38,20 @@ export interface MockConfig {
   scenario: MockScenario;
   pollAfterSec: number;
   layout: "default" | "blocks" | "html";
+  /** `?preset=<id>`: a ready-made theme from `@flowgate/layout-presets`. */
+  preset: string | null;
+  /** The "server" clock runs this many seconds ahead of the page clock (tests offset correction). */
+  skewSec: number;
+  /** `enqueue` answers `existing: true` (a returning visitor). */
+  existing: boolean;
+  /** The room asks for a Turnstile token in `RoomInfo.captcha`. */
+  captchaInfo: boolean;
+  /** `?hideahead=1`: `RoomInfo.showUsersAhead = false`. */
+  showUsersAhead: boolean;
+  /** Make `getTicketStatus` fail (tests the fallback). */
+  statusFails: boolean;
+  /** Real seconds the simulated PoW takes. */
+  powSec: number;
 }
 
 export const DEFAULT_MOCK: MockConfig = {
@@ -51,6 +66,13 @@ export const DEFAULT_MOCK: MockConfig = {
   scenario: "normal",
   pollAfterSec: 2,
   layout: "default",
+  preset: null,
+  skewSec: 0,
+  existing: false,
+  captchaInfo: false,
+  statusFails: false,
+  showUsersAhead: true,
+  powSec: 0.4,
 };
 
 export function mockConfigFromParams(params: URLSearchParams): MockConfig {
@@ -73,10 +95,24 @@ export function mockConfigFromParams(params: URLSearchParams): MockConfig {
         ? scenario
         : "normal",
     layout: layout === "blocks" || layout === "html" ? layout : "default",
+    preset: /^[a-z0-9-]{1,40}$/.test(params.get("preset") ?? "") ? params.get("preset") : null,
+    skewSec: num("skew", 0),
+    existing: params.get("existing") === "1",
+    captchaInfo: params.get("scenario") === "captcha",
+    statusFails: params.get("statusfail") === "1",
+    showUsersAhead: params.get("hideahead") !== "1",
+    powSec: Math.max(0, num("pow", DEFAULT_MOCK.powSec)),
   };
 }
 
 const MOCK_INFO: RoomInfo = {
+  rid: "mock-room",
+  startsAt: null,
+  defaultLocale: "en",
+  identityPolicy: "none",
+  captcha: null,
+  showUsersAhead: true,
+  configVersion: 1,
   title: { en: "Egypt vs Morocco", ar: "مصر ضد المغرب" },
   venue: {
     en: "Cairo International Stadium · Fri 9 Jan, 21:00",
@@ -105,18 +141,32 @@ export class MockQueueClient implements QueueClient {
   }
 
   /** The visitor's mock sort key: exactly `ahead` people are in front right after the draw. */
+  /** The mock "server" clock (Redis TIME), optionally skewed against the page clock. */
+  private serverNow(): number {
+    return this.now() + this.config.skewSec * 1000;
+  }
+
   private get mockK(): number {
     const { ahead, cohortN } = this.config;
     return Math.floor((ahead / cohortN) * COHORT_SPACE) + 1;
   }
 
   async getRoomInfo(): Promise<RoomInfo> {
-    return { ...MOCK_INFO, bookingWindowSec: this.config.bookingWindowSec };
+    return {
+      ...MOCK_INFO,
+      bookingWindowSec: this.config.bookingWindowSec,
+      showUsersAhead: this.config.showUsersAhead,
+      captcha: this.config.captchaInfo ? { provider: "turnstile", siteKey: "mock-site-key" } : null,
+    };
   }
 
   async getLayout(): Promise<unknown> {
     const origin =
       typeof location === "undefined" ? "https://assets.mock.example" : location.origin;
+    if (this.config.preset) {
+      const { presetLayout } = await import("../layout/presets.ts");
+      return presetLayout(this.config.preset, origin);
+    }
     if (this.config.layout === "blocks") return blocksSample(origin);
     if (this.config.layout === "html") return htmlSample(origin);
     return null;
@@ -131,7 +181,7 @@ export class MockQueueClient implements QueueClient {
     if (c.scenario === "offline" && vt >= c.eventAtSec) {
       throw new QueueApiError("NETWORK", "mock: network down");
     }
-    const startsAt = new Date(this.now() - (vt / c.speed) * 1000).toISOString();
+    const startsAt = new Date(this.serverNow() - (vt / c.speed) * 1000).toISOString();
     let phase: RoomStateDoc["phase"] = vt < 0 ? "pre" : "queue";
     if (c.scenario === "ended" && vt >= c.eventAtSec) phase = "post";
     // paused: the admission counter freezes at the moment of the pause.
@@ -164,19 +214,45 @@ export class MockQueueClient implements QueueClient {
               ar: "يستأنف البيع الساعة ٢١:٣٠ بتوقيت القاهرة.",
             }
           : null,
-      layoutRef: this.config.layout === "default" ? null : `mock-${this.config.layout}@1`,
-      issuedAt: this.now(),
+      layoutRef: this.layoutRef(),
+      issuedAt: this.serverNow(),
     };
+  }
+
+  private layoutRef(): string | null {
+    if (this.config.preset) return `mock-preset-${this.config.preset}@1`;
+    return this.config.layout === "default" ? null : `mock-${this.config.layout}@1`;
   }
 
   async challenge(): Promise<ChallengeResponse> {
     return { challenge: "mock.challenge.jws", algo: "scrypt-lz" };
   }
 
-  async solveChallenge(): Promise<string> {
-    // No PoW in the mock (and no crypto): small delay so the "checking" state is visible.
-    await new Promise((r) => setTimeout(r, 400));
+  async solveChallenge(_c?: ChallengeResponse, onProgress?: (pct: number) => void): Promise<string> {
+    // No PoW in the mock (and no crypto): a short delay with fake progress so the state is visible.
+    const total = this.config.powSec * 1000;
+    const steps = 8;
+    for (let i = 1; i <= steps; i++) {
+      await new Promise((r) => setTimeout(r, total / steps));
+      onProgress?.(Math.round((i / (steps + 1)) * 100));
+    }
     return "mock-solution";
+  }
+
+  async getTicketStatus(_rid?: string, _t?: QueueTicket): Promise<TicketStatusResponse> {
+    if (this.config.statusFails) throw new QueueApiError("RATE_LIMITED", "mock: status failed");
+    const c = this.config;
+    const vt = this.virtualSec();
+    // Virtual time at which the visitor becomes eligible, mapped back to the server clock.
+    const eligibleVt = c.drawSec + (c.ahead / c.ratePerMin) * 60;
+    const eligible = vt >= eligibleVt;
+    const eligibleAt = this.serverNow() - ((vt - eligibleVt) / c.speed) * 1000;
+    return {
+      status: "waiting",
+      eligible,
+      usersAhead: eligible ? 0 : null,
+      eligibleUntil: eligible ? Math.round(eligibleAt + c.bookingWindowSec * 1000) : null,
+    };
   }
 
   async enqueue(rid: string, req: EnqueueRequest): Promise<EnqueueResult> {
@@ -195,7 +271,14 @@ export class MockQueueClient implements QueueClient {
       ph: vt < 0 ? "pre" : "q",
     };
     const jws = `${b64url('{"alg":"EdDSA","kid":"mock","typ":"flowgate-ticket+jws"}')}.${b64url(JSON.stringify(claims))}.mock`;
-    return { ticket: jws, qid: claims.qid, phase: claims.ph, stateUrl: "mock", claims };
+    return {
+      ticket: jws,
+      qid: claims.qid,
+      phase: claims.ph,
+      stateUrl: "mock",
+      existing: this.config.existing,
+      claims,
+    };
   }
 
   async resolveSortKey(_ticket: QueueTicket, state: RoomStateDoc): Promise<number | null> {

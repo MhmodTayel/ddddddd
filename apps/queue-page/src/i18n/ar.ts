@@ -8,12 +8,12 @@ function arMinutes(n: number, f: string): string {
 }
 
 export const ar: Copy = {
-  pageTitle: "فلوجيت · غرفة انتظار تذكرتي",
+  pageTitle: "Flowgate · غرفة انتظار تذكرتي",
   forTazkarti: "لتذكرتي",
   poweredBy: "بدعم من Flowgate",
   switchLang: "English",
   switchLangLabel: "التبديل إلى الإنجليزية",
-  brandAria: "فلوجيت لتذكرتي",
+  brandAria: "Flowgate لتذكرتي",
 
   pre: {
     chip: "قبل الطابور",
@@ -121,6 +121,13 @@ export const ar: Copy = {
     captchaTitle: "تحقق سريع",
     captchaBody: "يرجى تأكيد أنك لست روبوتًا للانضمام إلى الطابور.",
     verify: "أنا إنسان (تجريبي)",
+    progress: "فحص المتصفح",
+    captchaUnavailable: "تعذّر تحميل التحقق. يرجى إعادة تحميل الصفحة.",
+  },
+
+  welcomeBack: {
+    title: "أهلًا بعودتك",
+    body: "مكانك في الطابور محفوظ.",
   },
 
   footer: {

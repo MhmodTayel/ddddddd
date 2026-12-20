@@ -104,6 +104,16 @@ importers:
         specifier: 8.15.5
         version: 8.15.5
 
+  packages/layout-presets:
+    dependencies:
+      '@flowgate/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+    devDependencies:
+      playwright:
+        specifier: 1.63.0
+        version: 1.63.0
+
   packages/protocol:
     dependencies:
       '@noble/hashes':
