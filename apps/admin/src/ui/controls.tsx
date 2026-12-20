@@ -176,6 +176,7 @@ export function SelectField<K extends string>({
   isDisabled,
   className,
   help,
+  error,
 }: {
   label: string;
   value: K;
@@ -184,6 +185,7 @@ export function SelectField<K extends string>({
   isDisabled?: boolean;
   className?: string;
   help?: string;
+  error?: string | undefined;
 }) {
   return (
     <Select
@@ -192,6 +194,7 @@ export function SelectField<K extends string>({
         if (k !== null) onChange(String(k) as K);
       }}
       isDisabled={isDisabled}
+      isInvalid={!!error}
       className={className}
       fullWidth
       placeholder={t.common.select}
@@ -202,6 +205,7 @@ export function SelectField<K extends string>({
         <Select.Indicator />
       </Select.Trigger>
       {help ? <Description>{help}</Description> : null}
+      <FieldError>{error}</FieldError>
       <Select.Popover>
         <ListBox>
           {options.map((o) => (

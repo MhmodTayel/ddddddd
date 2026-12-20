@@ -23,7 +23,7 @@ export function seedRooms(base = Date.now()): SeedRoom[] {
       ar: "استاد القاهرة الدولي",
     },
     outflowPerMin: 5000,
-    captcha: { mode: "risk", siteKey: "0x4AAAAAAA-demo-site-key" },
+    captcha: { mode: "always", siteKey: "0x4AAAAAAA-demo-site-key" },
     expectedPeak: 1_800_000,
     layoutId: "layout-derby-night",
     allowedLayoutIds: ["layout-derby-night", "layout-concert-hall"],

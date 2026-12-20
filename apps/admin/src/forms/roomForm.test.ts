@@ -68,6 +68,13 @@ describe("validateRoomDraft", () => {
     expect(m["targetAllowlist[1]"]).toBeUndefined();
     expect(m.afterRedirectUrl).toBeTruthy();
   });
+  it("refuses CAPTCHA risk mode until a risk engine exists (review H4)", () => {
+    const d = valid();
+    d.captcha = { mode: "risk", siteKey: "0x4AAA" };
+    expect(issuesByPath(validateRoomDraft(d))["captcha.mode"]).toBeTruthy();
+    d.captcha = { mode: "always", siteKey: "0x4AAA" };
+    expect(issuesByPath(validateRoomDraft(d))["captcha.mode"]).toBeUndefined();
+  });
   it("rejects half-filled venue/message and a default layout outside the allowed list", () => {
     const d = valid();
     d.venue = { en: "Cairo", ar: "" };

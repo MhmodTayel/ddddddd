@@ -1015,6 +1015,8 @@ export const en = {
     bucketCapacity:
       "The redeem bucket would hold less than one token: burst seconds × outflow per minute must be at least 60.",
     siteKey: "A CAPTCHA site key is required when CAPTCHA is on.",
+    captchaRisk:
+      '"Only risky visitors" is not available yet (no risk engine). Choose Off or Always.',
     https: "Must be an https:// URL prefix.",
     httpsUrl: "Must be an https:// URL.",
     allowlistRequired: "Add at least one allowed target URL prefix.",

@@ -187,6 +187,8 @@ export function validateRoomDraft(d: RoomDraft, opts: { isNew?: boolean } = {}):
   intRange(out, "pollAfterSec", d.pollAfterSec, 1, 60, L.poll);
   if (d.pow.enabled) intRange(out, "pow.diff", d.pow.diff, 1, 28, L.pow);
   if (!bucketHoldsAToken(d)) out.push(err("bucket.capacity", "capacity", V.bucketCapacity));
+  // Review H4: risk mode has no engine yet; the API refuses it (422 captcha.riskUnavailable).
+  if (d.captcha.mode === "risk") out.push(err("captcha.mode", "riskUnavailable", V.captchaRisk));
   if (d.captcha.mode !== "off" && !(d.captcha.siteKey ?? "").trim()) {
     out.push(err("captcha.siteKey", "required", V.siteKey));
   }

@@ -53,6 +53,14 @@
  * | GET    /rooms/:id/report.csv                    | reports.read         | → text/csv (room_stats_minute rows)   |
  * | GET    /backend-health                          | rooms.read           | → BackendHealth[]                     |
  *
+ * Hardening rules (independent review, 2026-12-20):
+ * - `captcha.mode = "risk"` is refused (422 `captcha.riskUnavailable`) until a risk engine exists;
+ *   new drafts default to "off". A legacy published "risk" acts as "always" with a site key, else
+ *   "off" (review H4).
+ * - Visitor lookup: `usersAhead` is null for cohort items while the room phase is idle/pre (the
+ *   draw stays secret until T0, ADR-0007); every lookup, GET included, writes a `visitor.lookup`
+ *   audit row (review H10).
+ *
  * Wave 7 rules:
  * - Access rules carry `revision`; `PUT /access-rules/:id` and `DELETE /access-rules/:id` REQUIRE
  *   `If-Match: "<revision>"` (428 / 409 like rooms), review #107.

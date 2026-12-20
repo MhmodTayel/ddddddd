@@ -378,8 +378,12 @@ export function ProtectionTab(props: TabProps) {
         <SelectField
           label={t.fields.captcha}
           value={f.captcha.mode}
-          options={opts(t.fields.captchaModes)}
+          // Review H4: "risk" is offered only to show a legacy value; validation refuses it.
+          options={opts(t.fields.captchaModes).filter(
+            (o) => o.id !== "risk" || f.captcha.mode === "risk",
+          )}
           onChange={(mode) => set({ captcha: { ...f.captcha, mode } })}
+          error={err["captcha.mode"]}
           isDisabled={ro}
         />
         <TextInput
