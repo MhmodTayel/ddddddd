@@ -4,7 +4,6 @@ import { targetAllowed } from "../src/app.ts";
 import { TurnstileVerifier } from "../src/captcha.ts";
 import { loadConfig } from "../src/config.ts";
 import { JwksIdentityVerifier } from "../src/identity.ts";
-import { Outbox } from "../src/outbox.ts";
 import { KeyedRateLimiter } from "../src/rateLimit.ts";
 import { makeConfig } from "./helpers.ts";
 import { fakeJwks, generateKey, type JwtAlg, signJwtWith } from "./jwt.ts";
@@ -201,37 +200,6 @@ describe("KeyedRateLimiter", () => {
     expect(l.hit("a")).toBe(0);
     now = 31_000;
     expect(l.hit("b")).toBe(0);
-  });
-});
-
-describe("Outbox", () => {
-  const row = (qid: string) => ({
-    rid: "r",
-    qid,
-    status: "redeemed" as const,
-    redirects: 1,
-    at: 1,
-  });
-  const log = { warn() {} };
-  it("retries a failed batch and drops when the buffer is full", async () => {
-    let fail = true;
-    const calls: unknown[][] = [];
-    const pool = {
-      query: async (_sql: string, p: unknown[]) => {
-        if (fail) throw new Error("down");
-        calls.push(p);
-        return { rows: [] };
-      },
-    };
-    const ob = new Outbox(pool as never, log, { maxBuffer: 3 });
-    for (const q of ["a", "b", "c", "d"]) ob.push(row(q));
-    expect(ob.dropped).toBe(1);
-    await ob.flush();
-    expect(ob.pending).toBe(3);
-    fail = false;
-    await ob.flush();
-    expect(ob.pending).toBe(0);
-    expect(calls[0]?.[1]).toEqual(["a", "b", "c"]);
   });
 });
 

@@ -15,7 +15,7 @@ if k < FIFO_BASE then
   end
 end
 
-local st = redis.call("HMGET", KEYS[1], "phase", "theta", "cohortN", "admittedCohort", "admittedSeq", "lastResumeAt")
+local st = redis.call("HMGET", KEYS[1], "phase", "theta", "cohortN", "admittedCohort", "admittedSeq", "lastResumeAt", "pausedTotalMs")
 local phase = st[1]
 if not phase then
   return { "ROOM_NOT_FOUND" }
@@ -25,6 +25,7 @@ local cohortN = tonumber(st[3]) or 0
 local admittedCohort = tonumber(st[4]) or 0
 local admittedSeq = tonumber(st[5]) or 0
 local lastResumeAt = tonumber(st[6]) or 0
+local pausedNow = tonumber(st[7]) or 0
 
 local t = redis.call("TIME")
 local nowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
@@ -43,15 +44,28 @@ if k >= FIFO_BASE or (phase ~= "pre" and phase ~= "idle") then
   ahead = string.format("%.0f", a)
 end
 
-local eligible = (phase == "queue" or phase == "paused") and k <= theta
+-- Review H15: a dormant (safety-net) room still honours visitors who were eligible when it went dormant.
+local eligible = (phase == "queue" or phase == "paused" or phase == "dormant") and k <= theta
 local eligibleUntil = ""
 if eligible and phase ~= "paused" then
   local entry = redis.call("ZRANGEBYSCORE", KEYS[5], kStr, "+inf", "WITHSCORES", "LIMIT", 0, 1)
-  local tEligible = 0
+  -- Review H6: same rule as redeem.lua. Member "<tickMs>:<pausedTotalMs>": the window ends
+  -- tEligible + validity + (pause time since then). Legacy member: max(tEligible, lastResumeAt) + validity.
+  local tE, pausedAt = nil, nil
   if #entry > 0 then
-    tEligible = tonumber(entry[1])
+    tE, pausedAt = string.match(entry[1], "^(%d+):(%d+)$")
   end
-  eligibleUntil = string.format("%.0f", math.max(tEligible, lastResumeAt) + tonumber(ARGV[2]))
+  local until_
+  if tE then
+    until_ = tonumber(tE) + tonumber(ARGV[2]) + (pausedNow - tonumber(pausedAt))
+  else
+    local legacy = 0
+    if #entry > 0 then
+      legacy = tonumber(entry[1])
+    end
+    until_ = math.max(legacy, lastResumeAt) + tonumber(ARGV[2])
+  end
+  eligibleUntil = string.format("%.0f", until_)
 end
 
 return {

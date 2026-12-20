@@ -145,7 +145,10 @@ if phase == "queue" and advanceN > 0 then
   if candidate and candidate > theta then
     theta = candidate
     redis.call("HSET", KEYS[1], "theta", fmt(theta))
-    redis.call("ZADD", KEYS[3], fmt(theta), fmt(now))
+    -- Review H6: member = "<tickMs>:<pausedTotalMs>" so validity can subtract the pause time that
+    -- elapsed since θ reached k (see redeem.lua). Both parts are integers.
+    local pausedNow = tonumber(redis.call("HGET", KEYS[1], "pausedTotalMs")) or 0
+    redis.call("ZADD", KEYS[3], fmt(theta), fmt(now) .. ":" .. fmt(pausedNow))
     redis.call("ZREMRANGEBYRANK", KEYS[3], 0, -(tonumber(ARGV[8]) + 1))
   end
 end

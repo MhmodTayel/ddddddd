@@ -29,6 +29,9 @@ const fail = (r: { status: string; fields: Record<string, string> }): ScriptErro
   fields: r.fields,
 });
 
+/** Approximate MAXLEN of `flowgate:{R}:outcomes` (~100 B per entry ≈ 10 MB per room worst case; H11). */
+export const OUTCOMES_MAXLEN = 100_000;
+
 const num = (s: string | undefined) => Number(s ?? "0");
 
 // ---------- enqueue ----------
@@ -131,7 +134,15 @@ export async function redeem(redis: Redis, p: RedeemParams): Promise<RedeemResul
   const r = await call(
     redis,
     "redeem",
-    [keys.state, itemKey(p.rid, p.qid), keys.cohort, keys.thetalog, keys.bucket, keys.active],
+    [
+      keys.state,
+      itemKey(p.rid, p.qid),
+      keys.cohort,
+      keys.thetalog,
+      keys.bucket,
+      keys.active,
+      keys.outcomes,
+    ],
     [
       p.qid,
       p.ticketK === undefined ? "" : String(p.ticketK),
@@ -142,6 +153,7 @@ export async function redeem(redis: Redis, p: RedeemParams): Promise<RedeemResul
       p.cap ? String(p.cap.max) : "",
       p.cap ? String(p.cap.sessionMs) : "",
       p.enqAtMs === undefined ? "" : String(Math.floor(p.enqAtMs)),
+      OUTCOMES_MAXLEN,
     ],
   );
   const f = r.fields;
@@ -293,7 +305,13 @@ export async function cancel(
   redis: Redis,
   p: { rid: string; qid: string; reason: CancelReason },
 ): Promise<CancelResult> {
-  const r = await call(redis, "cancel", [roomKeys(p.rid).state, itemKey(p.rid, p.qid)], [p.reason]);
+  const k = roomKeys(p.rid);
+  const r = await call(
+    redis,
+    "cancel",
+    [k.state, itemKey(p.rid, p.qid), k.outcomes],
+    [p.reason, p.qid, OUTCOMES_MAXLEN],
+  );
   return r.status === "OK" ? { ok: true, previous: r.fields.previous ?? "" } : fail(r);
 }
 
@@ -341,6 +359,17 @@ export interface RestoreParams {
    * (review #94). Omitted or any live phase: the room comes back `paused`.
    */
   phase?: "idle" | "pre" | "dormant";
+  /**
+   * Review H5/H6: wall time (Redis clock, epoch ms) of the checkpoint. Floors the state version
+   * (`sv ≥ checkpointAtMs`) and, in `restore` mode, adds the downtime (now − checkpointAtMs) to
+   * `pausedTotalMs` so the outage burns nobody's validity window.
+   */
+  checkpointAtMs?: number;
+  /**
+   * `restore` (default): the room was wiped; rebuild it paused. `floor` (review H8): the room exists but
+   * Redis is behind the checkpoint after a failover; raise seq/θ/counters/sv without touching the phase.
+   */
+  mode?: "restore" | "floor";
 }
 export type RestoreResult = { ok: true } | ScriptError;
 
@@ -359,6 +388,8 @@ export async function restore(redis: Redis, p: RestoreParams): Promise<RestoreRe
       p.admittedCohort,
       p.admittedSeq,
       p.phase ?? "",
+      p.checkpointAtMs === undefined ? "" : String(Math.floor(p.checkpointAtMs)),
+      p.mode ?? "restore",
     ],
   );
   return r.status === "OK" ? { ok: true } : fail(r);

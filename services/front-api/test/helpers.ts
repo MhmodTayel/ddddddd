@@ -170,7 +170,6 @@ export async function setupEnv(
     identity: opts.identity ?? null,
     logger: false,
     subscribeConfig: false,
-    outboxIntervalMs: 50,
     ...opts.deps,
   });
   return {

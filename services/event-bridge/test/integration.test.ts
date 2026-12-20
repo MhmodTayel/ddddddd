@@ -172,6 +172,16 @@ describe("tazkarti.order.completed", () => {
     const redis = redisPool.get();
     await waitFor(async () => (await redis.hget(itemKey(rid, qid), "status")) === "completed");
     expect(await redis.zscore(roomKeys(rid).active, qid)).toBeNull();
+    // Review H11: the completion is recorded as an outcome row.
+    const rows = await waitFor(async () => {
+      const r = await pool.query(
+        "SELECT status FROM queue_item_outcome WHERE room_id=$1 AND qid=$2",
+        [rid, qid],
+      );
+      return r.rows.length ? r.rows : null;
+    });
+    expect(rows).toEqual([{ status: "completed" }]);
+    await pool.query("DELETE FROM queue_item_outcome WHERE room_id=$1", [rid]);
   });
 
   it("resolves the room by eventId and uses flowgateQid; cancels a waiting item", async () => {
@@ -183,6 +193,15 @@ describe("tazkarti.order.completed", () => {
     const redis = redisPool.get();
     await waitFor(async () => (await redis.hget(itemKey(rid, qid), "status")) === "cancelled");
     expect(await redis.zscore(roomKeys(rid).cohort, qid)).toBeNull();
+    const rows = await waitFor(async () => {
+      const r = await pool.query(
+        "SELECT status FROM queue_item_outcome WHERE room_id=$1 AND qid=$2",
+        [rid, qid],
+      );
+      return r.rows.length ? r.rows : null;
+    });
+    expect(rows).toEqual([{ status: "cancelled" }]);
+    await pool.query("DELETE FROM queue_item_outcome WHERE room_id=$1", [rid]);
   });
 
   it("skips unknown rooms and dedupes redelivered ids", async () => {

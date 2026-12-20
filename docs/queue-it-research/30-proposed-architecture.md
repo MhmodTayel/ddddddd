@@ -282,7 +282,7 @@ Queue-it's equivalent (R4) is a load-balanced pool of flow managers where "one o
    - checks that the item exists and is consistent with its ticket (`k`, and cohort membership if `k < 2^52`);
    - checks `k ≤ θ`;
    - finds `t_eligible` from the thetalog;
-   - computes the validity clock as `now − max(t_eligible, lastResumeAt)` and rejects with `410 ELIGIBILITY_EXPIRED` once it exceeds `queueNumberValidity`;
+   - computes the validity clock as `(now − t_eligible) − (pausedTotalMs_now − pausedTotalMs_at_t_eligible)` (elapsed queue time; pauses and outages do not count, and a resume never re-opens an expired window; review H6) and rejects with `410 ELIGIBILITY_EXPIRED` once it exceeds `queueNumberValidity`;
    - checks status (not cancelled, blocked or completed);
    - checks `redirects < maxRedirects`;
    - **takes one token from the redeem bucket**, or returns `425 + Retry-After`;

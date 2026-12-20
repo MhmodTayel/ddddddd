@@ -18,7 +18,8 @@
 | `flowgate:{R}:lease` | String (PX 3000) | `controllerId:epoch`. The epoch comes from a PostgreSQL sequence. Written with `WAIT 1`. |
 | `flowgate:{R}:seq` | String (int) | **Dense** FIFO counter (`INCR` inside the enqueue Lua; no leasing) |
 | `flowgate:{R}:cohort` | ZSET | member `qid`, score `k` (integer in [0, 2^52); every key incl. FIFO `2^52 + seq` stays below 2^53, so it is exact in a double — Lua numbers, ZSET scores and JS numbers are all IEEE-754 doubles). Frozen atomically by `phase=queue`. |
-| `flowgate:{R}:thetalog` | ZSET | member = tick timestamp (ms), score = θ. Trimmed to 2 × validity. |
+| `flowgate:{R}:thetalog` | ZSET | member = `"<tickMs>:<pausedTotalMs>"` (review H6; legacy members are just `<tickMs>`), score = θ. Trimmed to 2 × validity. |
+| `flowgate:{R}:outcomes` | Stream | `qid status redirects at`, XADDed by redeem/cancel (review H11), `MAXLEN ~ 100000`. The leader drains it to `queue_item_outcome` (idempotent) and XDELs. |
 | `flowgate:{R}:bucket` | Hash | `tokens`, `cap`, `refilledAt`. Redeem token bucket; refilled by the controller and consumed by the redeem Lua. |
 | `flowgate:{R}:inflow` | Hash | `{podId}:{sec}` → count, flushed by pods every second; summed by the controller (safety net) |
 | `flowgate:{R}:pow:{nonce}` | String (TTL = challenge expiry) | Single-use PoW challenges (`SET NX`) |

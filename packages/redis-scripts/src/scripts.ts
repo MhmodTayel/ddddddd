@@ -23,11 +23,11 @@ export type ScriptName = (typeof SCRIPT_NAMES)[number];
 
 const NUM_KEYS: Record<ScriptName, number> = {
   enqueue: 7,
-  redeem: 6,
+  redeem: 7,
   lease: 2,
   tick: 6,
   consume: 1,
-  cancel: 2,
+  cancel: 3,
   rank: 4,
   restore: 3,
   "ticket-status": 5,

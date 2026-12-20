@@ -20,6 +20,11 @@ export interface RoomKeys {
   active: string;
   /** Wave 6: ZSET of notification opt-ins, score k, member `qid` (user id in the item hash `uid`). */
   notify: string;
+  /**
+   * Review H11: capped STREAM of queue-item outcomes (`qid status redirects at`), XADDed by redeem.lua /
+   * cancel.lua on the room's own instance and drained to PostgreSQL by the flow controller.
+   */
+  outcomes: string;
 }
 
 const prefix = (rid: string) => `flowgate:{${rid}}:`;
@@ -41,6 +46,7 @@ export function roomKeys(rid: string): RoomKeys {
     invites: `${p}invites`,
     active: `${p}active`,
     notify: `${p}notify`,
+    outcomes: `${p}outcomes`,
   };
 }
 
