@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./node": "./src/crypto-node.ts"
   },
   "scripts": {
     "test": "vitest run",
@@ -13,5 +14,13 @@
   },
   "dependencies": {
     "@flowgate/protocol": "workspace:*"
+  },
+  "imports": {
+    "#default-crypto": {
+      "workerd": "./src/default-crypto.web.ts",
+      "worker": "./src/default-crypto.web.ts",
+      "browser": "./src/default-crypto.web.ts",
+      "default": "./src/default-crypto.node.ts"
+    }
   }
 }

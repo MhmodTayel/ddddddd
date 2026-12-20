@@ -211,3 +211,46 @@ Admission (token) keys are published through the JWKS; rotation there needs no c
 - Do not cache matched URLs at a CDN without bypassing/varying on the session cookie.
 - Do not switch to `enforce` for a big on-sale before a clean shadow run.
 - Do not copy decision logic into your app; upgrade the connector package instead (the shared conformance vectors guarantee identical behaviour across adapters).
+
+## 13. Edge connector (Cloudflare Worker)
+
+For sites behind Cloudflare, `packages/connector-cloudflare` runs the **same decision logic** (`connector-core`: rules, session cookies, admission tokens, single-use `consume`, `cancel`, safety-net try-pass, shadow mode, the shared conformance vectors) as a Worker in front of the origin. Use it when you cannot or do not want to change the origin application. Visitors without a valid session never reach the origin.
+
+How it differs from the in-app adapters:
+
+- **Crypto and I/O.** connector-core's logic depends on a small `ConnectorCrypto` interface. The Worker uses the WebCrypto implementation (`webCrypto`: Ed25519 verify, HMAC-SHA256, SHA-256), `fetch`, and the Cache API / optional KV. No `nodejs_compat`, no `node:*` imports (the build test checks the bundle). The Node implementation is unchanged for Fastify/NestJS.
+- **No background timers.** The first request on a cold isolate fetches JWKS + signed config before deciding (a few hundred ms, once per isolate). After that the config is refreshed in the background (`ctx.waitUntil`) every 30 s (`FLOWGATE_CONFIG_REFRESH_SEC`), the JWKS every hour. Last known good is kept in memory, and every successful answer is copied to the Cache API (and to KV when `FLOWGATE_KV` is bound): a new isolate falls back to that copy when the control plane is down (network error, timeout or 5xx; 4xx still surfaces as the configuration error it is). The copy is verified like a fresh one.
+- **Failure policy is unchanged** (§8): active rooms fail closed. With no bootstrap config and no reachable/cached signed config the Worker answers `503 {"code":"CONNECTOR_ERROR"}` (it cannot know what to protect) until the first config arrives; set `FLOWGATE_BOOTSTRAP_CONFIG` to enforce from a baked-in snapshot instead. Missing or malformed bindings are `503` in enforce mode; an explicit `shadow` Worker keeps serving. An unreachable origin is `502`.
+- **Client IP** for safety-net try-pass is `CF-Connecting-IP`.
+
+### Deploy
+
+```ts
+// src/worker.ts of your own Worker project (or use the packaged dist/worker.mjs as is)
+import { createFlowGateWorker } from "@flowgate/connector-cloudflare";
+export default createFlowGateWorker({
+  getUserId: async (request, env) => /* decode your session / JWT, return the user id or undefined */ undefined,
+});
+```
+
+`pnpm --filter @flowgate/connector-cloudflare build` produces `packages/connector-cloudflare/dist/worker.mjs` (anonymous rooms only; identity rooms need your own entry with `getUserId`). Terraform (`infra/cloudflare/terraform/edge_connector.tf`, off by default) uploads the bundle and the route; see `infra/cloudflare/README.md`.
+
+| Binding | Kind | Meaning |
+|---|---|---|
+| `FLOWGATE_INTEGRATION_ID` | var | integration id (`tz-web`) |
+| `FLOWGATE_FRONT_API_URL` | var | Front API base URL (consume, cancel, try-pass; base of the defaults below) |
+| `FLOWGATE_CONFIG_URL` | var, optional | default `{FRONT_API_URL}/v1/integrations/{iid}/config` |
+| `FLOWGATE_JWKS_URL` | var, optional | default `{FRONT_API_URL}/.well-known/flowgate-jwks.json` |
+| `FLOWGATE_PINNED_JWKS` | var, optional | JSON `[{kid,x}]`, always trusted (recommended) |
+| `FLOWGATE_BOOTSTRAP_CONFIG` | var, optional | JSON snapshot used until the first signed config |
+| `FLOWGATE_CONNECTOR_MODE` | var, optional | `enforce` (default) or `shadow` |
+| `FLOWGATE_CONFIG_REFRESH_SEC`, `FLOWGATE_JWKS_REFRESH_SEC`, `FLOWGATE_FRONT_API_TIMEOUT_MS` | var, optional | 30, 3600, 800 |
+| `FLOWGATE_CONFIG_READ_KEY` | **secret** | bearer key of the config endpoint |
+| `FLOWGATE_INTEGRATION_KEYS` | **secret** | keyring JSON `[{kid,secret,status}]` |
+| `FLOWGATE_PEPPER` | **secret** | identity-hash pepper |
+| `FLOWGATE_KV` | KV binding, optional | second last-known-good store |
+
+Rules of the road for the Worker: the route must cover every protected path including APIs (§6.2); do not put another cache in front of matched URLs (§6.3); roll out in `shadow` first (§7: set the variable, redeploy). Decision records go to the Worker's logs (`wrangler tail` / Workers Logs) as JSON lines.
+
+Not covered: Worker unit tests run against fakes (Node WebCrypto, fake `fetch` / Cache API); a real deployment has not been exercised yet, so do the shadow rollout on staging first.
+

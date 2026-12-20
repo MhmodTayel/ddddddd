@@ -1,3 +1,11 @@
 account_id = "00000000000000000000000000000000"
 zone_id    = "00000000000000000000000000000000"
 # tunnel_secret: pass via TF_VAR_tunnel_secret (never commit): export TF_VAR_tunnel_secret=$(openssl rand -base64 32)
+
+# Optional edge connector (Cloudflare Worker). Secrets via environment, never here:
+#   export TF_VAR_edge_connector_config_read_key=... TF_VAR_edge_connector_integration_keys='[...]' TF_VAR_edge_connector_pepper=...
+# enable_edge_connector         = true
+# edge_connector_zone_id        = "00000000000000000000000000000000"
+# edge_connector_routes         = ["tazkarti.com/*"]
+# edge_connector_integration_id = "tz-web"
+# edge_connector_mode           = "shadow"

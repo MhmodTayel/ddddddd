@@ -1,6 +1,6 @@
-import type { KeyObject } from "node:crypto";
 import { HEADERS, type IntegrationConfigSnapshot, type TryPassRequest } from "@flowgate/protocol";
 import type { ConnectorSecret } from "@flowgate/protocol/node";
+import type { ConnectorCrypto, VerifyKey } from "./crypto.ts";
 import type { CompiledRules } from "./matcher.ts";
 
 /** Native-app marker header (ADR-0016). */
@@ -66,11 +66,13 @@ export interface ConnectorContext {
   snapshot: IntegrationConfigSnapshot;
   /** Compiled `snapshot.rules`; compiled (and cached per snapshot object) when omitted. */
   compiled?: CompiledRules;
-  admissionKeys: Map<string, KeyObject>;
+  admissionKeys: Map<string, VerifyKey>;
   /** Keyring: the `active` entry signs session cookies; all entries verify. */
   integrationKeys: readonly ConnectorSecret[];
   pepper: Uint8Array | string;
   nowSec: number;
+  /** Crypto primitives; default: `node:crypto` on Node, WebCrypto on edge runtimes (`#default-crypto`). */
+  crypto?: ConnectorCrypto;
   /** Shadow mode: never call try-pass; report `would_try_pass` instead. */
   shadow?: boolean;
   frontApi: FrontApiPort;
