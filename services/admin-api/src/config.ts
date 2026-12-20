@@ -1,4 +1,6 @@
 import type { AdminRole, AdminUser } from "@flowgate/protocol";
+import { type Keyring, parseKeyring } from "@flowgate/protocol/node";
+import { parseRedisInstances, type RedisInstances } from "@flowgate/redis-pool";
 
 export const ADMIN_ROLES: readonly AdminRole[] = [
   "viewer",
@@ -17,7 +19,14 @@ export interface AdminConfig {
   oidc: { issuer: string; audience: string; rolesClaim: string };
   corsOrigins: string[];
   databaseUrl: string;
+  /** The "default" instance URL (REDIS_URL); kept for tests and tooling. Rooms use `redisInstances`. */
   redisUrl: string;
+  /** Named Valkey instances rooms are pinned to (FLOWGATE_REDIS_INSTANCES). */
+  redisInstances: RedisInstances;
+  /** Fastify `trustProxy`: take the client IP (audit rows) from X-Forwarded-For. */
+  trustProxy: boolean;
+  /** Signs integration config snapshots (FLOWGATE_KEYS_SNAPSHOT); null = publishing disabled. */
+  snapshotKeyring: Keyring | null;
   s3: {
     endpoint: string;
     region: string;
@@ -71,6 +80,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AdminConfig {
   const assetsBaseUrl = (
     env.ASSETS_PUBLIC_BASE_URL ?? "http://localhost:8333/flowgate-assets"
   ).replace(/\/$/, "");
+  if (nodeEnv === "production" && !env.FLOWGATE_KEYS_SNAPSHOT)
+    throw new Error("FLOWGATE_KEYS_SNAPSHOT is required when NODE_ENV=production");
   return {
     port: Number(env.ADMIN_PORT ?? 8090),
     nodeEnv,
@@ -84,6 +95,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AdminConfig {
     corsOrigins: list(env.ADMIN_CORS_ORIGINS),
     databaseUrl: env.DATABASE_URL ?? "postgres://flowgate:flowgate@localhost:5432/flowgate",
     redisUrl: env.REDIS_URL ?? "redis://localhost:6379",
+    redisInstances: parseRedisInstances(env),
+    trustProxy: (env.ADMIN_TRUST_PROXY ?? "true") !== "false",
+    snapshotKeyring: env.FLOWGATE_KEYS_SNAPSHOT
+      ? parseKeyring(env.FLOWGATE_KEYS_SNAPSHOT, "FLOWGATE_KEYS_SNAPSHOT")
+      : null,
     s3: {
       endpoint: env.S3_ENDPOINT ?? "http://localhost:8333",
       region: env.S3_REGION ?? "us-east-1",

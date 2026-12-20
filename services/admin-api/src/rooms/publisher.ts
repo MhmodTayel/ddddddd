@@ -9,15 +9,16 @@ import {
   republishRoom,
   writeAudit,
 } from "@flowgate/db";
-import type { PublishRoomResponse, RoomConfigSnapshot } from "@flowgate/protocol";
+import type { PublishRoomResponse, RoomConfigSnapshot, RoomDraft } from "@flowgate/protocol";
 import { Inject, Injectable, type OnModuleDestroy } from "@nestjs/common";
-import type { Redis } from "ioredis";
 import type { Pool, PoolClient } from "pg";
 import type { Logger } from "pino";
 import type { AdminConfig } from "../config.ts";
 import { AdminError, issue, validationFailed } from "../errors.ts";
-import { CONFIG, LOGGER, POOL, REDIS } from "../tokens.ts";
+import { RedisRouter } from "../redis/redis-router.ts";
+import { CONFIG, LOGGER, POOL } from "../tokens.ts";
 import { inTx } from "../util.ts";
+import { BUCKET_CAPACITY, loadDraft } from "./draft.ts";
 
 const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
 
@@ -31,7 +32,7 @@ export class RoomPublisher implements OnModuleDestroy {
 
   constructor(
     @Inject(POOL) private readonly pool: Pool,
-    @Inject(REDIS) private readonly redis: Redis,
+    @Inject(RedisRouter) private readonly redis: RedisRouter,
     @Inject(CONFIG) private readonly cfg: AdminConfig,
     @Inject(LOGGER) private readonly log: Logger,
   ) {}
@@ -51,7 +52,9 @@ export class RoomPublisher implements OnModuleDestroy {
     const delay = this.cfg.republishBaseMs * 2 ** (attempt - 1);
     const timer = setTimeout(() => {
       this.timers.delete(timer);
-      republishRoom(this.pool, this.redis, rid)
+      this.redis
+        .forRoom(rid)
+        .then((r) => republishRoom(this.pool, r, rid))
         .then((r) => {
           if (!r.redisPushed) this.scheduleRetry(rid, attempt + 1);
           else this.log.info({ rid, version: r.version }, "room config pushed to Redis on retry");
@@ -76,7 +79,9 @@ export class RoomPublisher implements OnModuleDestroy {
   async publishDraft(rid: string, actor: string): Promise<PublishRoomResponse> {
     let r: PublishRoomResult;
     try {
-      r = await publishRoom(this.pool, this.redis, rid, actor);
+      r = await publishRoom(this.pool, await this.redis.forRoom(rid), rid, actor, {
+        draft: (db) => loadDraft(db, rid),
+      });
     } catch (err) {
       throw this.mapError(err);
     }
@@ -95,6 +100,7 @@ export class RoomPublisher implements OnModuleDestroy {
     action: string,
     patch: Partial<RoomConfigSnapshot>,
     rowUpdate?: (c: PoolClient) => Promise<void>,
+    draftPatch: Partial<RoomDraft> = {},
   ): Promise<PublishRoomResponse> {
     const done = await inTx(this.pool, async (c) => {
       const room = await getRoom(c, rid, true);
@@ -103,11 +109,13 @@ export class RoomPublisher implements OnModuleDestroy {
       if (rowUpdate) await rowUpdate(c);
       if (room.version === 0) return null; // never published
       const { rows } = await c.query(
-        "SELECT snapshot FROM room_config_version WHERE room_id = $1 AND version = $2",
+        "SELECT snapshot, draft FROM room_config_version WHERE room_id = $1 AND version = $2",
         [rid, room.version],
       );
       const base = rows[0]?.snapshot as RoomConfigSnapshot | undefined;
       if (!base) return null;
+      const baseDraft = rows[0]?.draft as RoomDraft | null;
+      const draft = baseDraft ? { ...baseDraft, ...draftPatch } : null;
       const version = room.version + 1;
       const snapshot: RoomConfigSnapshot = {
         ...base,
@@ -115,12 +123,20 @@ export class RoomPublisher implements OnModuleDestroy {
         version,
         publishedAt: new Date().toISOString(),
       };
+      if (snapshot.bucketBurstSec * snapshot.outflowPerMin < 60)
+        throw validationFailed([
+          issue(
+            "perMin",
+            BUCKET_CAPACITY,
+            `bucketBurstSec (${snapshot.bucketBurstSec}) × outflowPerMin must be >= 60`,
+          ),
+        ]);
       const json = JSON.stringify(snapshot);
       const hash = sha(json);
       await c.query(
-        `INSERT INTO room_config_version (room_id, version, snapshot, hash, published_by)
-         VALUES ($1,$2,$3::jsonb,$4,$5)`,
-        [rid, version, json, hash, actor],
+        `INSERT INTO room_config_version (room_id, version, snapshot, hash, published_by, draft)
+         VALUES ($1,$2,$3::jsonb,$4,$5,$6::jsonb)`,
+        [rid, version, json, hash, actor, draft ? JSON.stringify(draft) : null],
       );
       await c.query("UPDATE room SET version = $2, updated_at = now() WHERE id = $1", [
         rid,
@@ -139,7 +155,7 @@ export class RoomPublisher implements OnModuleDestroy {
     if (done === null) return this.publishDraft(rid, actor);
     let pushed = true;
     try {
-      await pushSnapshotToRedis(this.redis, done.snapshot);
+      await pushSnapshotToRedis(await this.redis.forRoom(rid), done.snapshot);
     } catch (err) {
       pushed = false;
       this.log.warn({ rid, err }, "redis push failed after publish; will retry");

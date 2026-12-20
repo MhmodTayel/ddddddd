@@ -58,6 +58,7 @@ export const DRAFT_DEFAULTS: Omit<RoomDraft, "id" | "displayName" | "outflowPerM
   message: null,
   linkedRoomIds: [],
   expectedPeak: null,
+  redisInstance: "default",
 };
 
 const nullable =
@@ -137,6 +138,8 @@ const FIELD_CHECKS: { [K in keyof RoomDraft]: (v: unknown) => string | null } = 
   message: (v) => (nullable(bilingual)(v) ? null : "must be {en, ar} or null"),
   linkedRoomIds: (v) => (isStrArr(v) && v.every((x) => ROOM_ID_RE.test(x)) ? null : "room ids"),
   expectedPeak: (v) => (nullable((x) => isInt(x, 1))(v) ? null : "must be an integer >= 1 or null"),
+  redisInstance: (v) =>
+    isStr(v) && /^[a-z0-9][a-z0-9-]{0,62}$/.test(v) ? null : "must be a Valkey instance name",
 };
 
 const KEYS = Object.keys(FIELD_CHECKS) as (keyof RoomDraft)[];
@@ -176,10 +179,21 @@ export function crossCheckDraft(d: RoomDraft): ValidationIssue[] {
     out.push(issue("schedule.prequeueStartAt", "order", "must be <= endAt"));
   if (d.queueNumberValiditySec < 3 * d.pollAfterSec)
     out.push(issue("queueNumberValiditySec", "range", "must be >= 3 x pollAfterSec"));
+  // Redeem bucket capacity = outflowPerMin/60 × bucketBurstSec must hold at least one token (#65).
+  if (d.bucketBurstSec * d.outflowPerMin < 60)
+    out.push(
+      issue(
+        "bucketBurstSec",
+        BUCKET_CAPACITY,
+        "bucketBurstSec × outflowPerMin must be >= 60 (the redeem bucket needs capacity for 1 token)",
+      ),
+    );
   if (d.mode === "scheduled" && s === null && d.enabled)
     out.push(issue("schedule.startAt", "required", "scheduled rooms need startAt", "warning"));
   return out;
 }
+
+export const BUCKET_CAPACITY = "bucket.capacity";
 
 export const hasErrors = (issues: ValidationIssue[]): boolean =>
   issues.some((i) => i.severity === "error");
@@ -234,6 +248,7 @@ export function rowToDraft(x: Raw): RoomDraft {
         : null,
     linkedRoomIds: x.linked_room_ids,
     expectedPeak: x.expected_peak,
+    redisInstance: x.redis_instance,
   };
 }
 
@@ -281,5 +296,16 @@ export function draftColumns(d: RoomDraft): [string, unknown][] {
     ["message_ar", d.message?.ar ?? null],
     ["linked_room_ids", d.linkedRoomIds],
     ["expected_peak", d.expectedPeak],
+    ["redis_instance", d.redisInstance],
   ];
+}
+
+/** Reads the room row (any tenant: callers have already scoped) and maps it to its draft. */
+export async function loadDraft(
+  db: { query: (sql: string, args: unknown[]) => Promise<{ rows: Raw[] }> },
+  rid: string,
+): Promise<RoomDraft> {
+  const { rows } = await db.query("SELECT * FROM room WHERE id = $1", [rid]);
+  if (!rows[0]) throw new Error(`room ${rid} not found`);
+  return rowToDraft(rows[0]);
 }

@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { newKeyringEntry } from "@flowgate/protocol/node";
 import type { NestFastifyApplication } from "@nestjs/platform-fastify";
 import { pino } from "pino";
 import { buildApp } from "../src/app.ts";
@@ -28,6 +29,12 @@ export function testConfig(over: Partial<NodeJS.ProcessEnv> = {}): AdminConfig {
     S3_BUCKET: "flowgate-assets-test",
     ASSETS_PUBLIC_BASE_URL: "http://localhost:8333/flowgate-assets-test",
     ADMIN_REPUBLISH_BASE_MS: "20",
+    FLOWGATE_KEYS_SNAPSHOT: JSON.stringify([newKeyringEntry("snap-test")]),
+    // "alt" is a second instance (logical db 1 of the same local Valkey) for pinning tests.
+    FLOWGATE_REDIS_INSTANCES: JSON.stringify({
+      default: { url: process.env.REDIS_URL ?? "redis://localhost:6379" },
+      alt: { url: `${process.env.REDIS_URL ?? "redis://localhost:6379"}/1` },
+    }),
     ...over,
   });
 }
