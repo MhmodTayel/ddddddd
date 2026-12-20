@@ -1,4 +1,4 @@
--- Flowgate control-plane schema v1 (ARCHITECT-OWNED; doc 40 §2, ADR-0018).
+-- FlowGate control-plane schema v1 (ARCHITECT-OWNED; doc 40 §2, ADR-0018).
 -- Idempotent: safe to re-run. Timestamps are timestamptz (UTC).
 
 CREATE TABLE IF NOT EXISTS tenant (

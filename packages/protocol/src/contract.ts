@@ -1,5 +1,5 @@
 /**
- * Flowgate shared contract. ARCHITECT-OWNED: do not change shapes or names without updating
+ * FlowGate shared contract. ARCHITECT-OWNED: do not change shapes or names without updating
  * docs/queue-it-research/40-data-model-and-api.md and getting architect review.
  *
  * Key space (review finding #21): every sort key and θ is an integer < 2^53, exact in a double.
@@ -14,7 +14,15 @@ export type RoomPhase = "idle" | "pre" | "queue" | "paused" | "post" | "dormant"
 export type EnqueuePhase = "pre" | "q";
 export type ItemStatus = "waiting" | "redeemed" | "cancelled" | "blocked" | "completed";
 export type AdmissionReason =
-  "queue" | "safetynet" | "bypass" | "idle" | "after" | "disabled" | "timeout" | "debug";
+  | "queue"
+  | "safetynet"
+  | "bypass"
+  | "exempt" // valid session for a linked room (double-queue exemption, F15)
+  | "idle"
+  | "after"
+  | "disabled"
+  | "timeout"
+  | "debug";
 export type SessionMode = "f" | "s"; // fixed | sliding
 
 /** JWS `typ` values. Verifiers MUST allowlist both alg ("EdDSA") and typ. */
@@ -137,6 +145,8 @@ export interface RoomInfo {
   captcha: { provider: "turnstile"; siteKey: string } | null;
   /** queueNumberValiditySec: how long an eligible visitor has to redeem. */
   bookingWindowSec: number;
+  /** false = do not show the number of people ahead (progress and ETA only). */
+  showUsersAhead: boolean;
   configVersion: number;
 }
 
@@ -235,6 +245,8 @@ export interface RoomConfigSnapshot {
   targetAllowlist: string[];
   afterRedirectUrl: string | null;
   usersAheadCap: number | null;
+  /** false = the page never shows a number of people ahead (progress and ETA only). */
+  showUsersAhead: boolean;
   pollAfterSec: number;
   noShow: { enabled: boolean; alpha: number; beta: number };
   layoutRef: string | null; // "{layoutId}@{version}"
@@ -316,6 +328,7 @@ export const HEADERS = {
   token: "x-flowgate-token",
   session: "x-flowgate-session",
   ticket: "x-flowgate-ticket", // GET /tickets/{qid}
+  client: "x-flowgate-client", // "native" from the Tazkarti apps (ADR-0016)
 } as const;
 export const QUERY_TOKEN = "flowgate_token";
 export const cookieName = (rid: string) => `flowgate_s_${rid}`;

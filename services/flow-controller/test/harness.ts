@@ -1,8 +1,8 @@
-import { readFileSync, readdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
 import type { RoomConfigSnapshot } from "@flowgate/protocol";
 import { newKeyringEntry, parseKeyring } from "@flowgate/protocol/node";
-import { registerScripts, roomKeys, deleteRoom } from "@flowgate/redis-scripts";
+import { deleteRoom, registerScripts, roomKeys } from "@flowgate/redis-scripts";
 import { Redis } from "ioredis";
 import pg from "pg";
 import { pino } from "pino";
@@ -25,7 +25,9 @@ export function connectRedis(): Redis {
 export async function connectPg(): Promise<pg.Pool> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 8 });
   const dir = new URL("../../../packages/db/migrations/", import.meta.url);
-  for (const f of readdirSync(dir).filter((n) => n.endsWith(".sql")).sort())
+  for (const f of readdirSync(dir)
+    .filter((n) => n.endsWith(".sql"))
+    .sort())
     await pool.query(readFileSync(new URL(f, dir), "utf8"));
   await pool.query(
     "INSERT INTO tenant (id, name) VALUES ('t-fc', 'flow-controller tests') ON CONFLICT DO NOTHING",

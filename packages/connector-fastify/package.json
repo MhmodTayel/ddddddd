@@ -1,0 +1,23 @@
+{
+  "name": "@flowgate/connector-fastify",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@flowgate/connector-core": "workspace:*",
+    "@flowgate/protocol": "workspace:*"
+  },
+  "peerDependencies": {
+    "fastify": "5.12.10"
+  },
+  "devDependencies": {
+    "fastify": "5.12.10"
+  }
+}

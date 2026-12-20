@@ -59,7 +59,7 @@ New open questions: D15–D19. New risks: on-prem elasticity, self-run HA operat
 
 - **You approved architecture revision 3.** All ADRs moved to Accepted.
 - **D15–D19 resolved** with the proposed defaults (doc 70 §1.2).
-- **Product name:** first "Gatra" (gate + traffic), then renamed by you to **Flowgate** the same day. Applied everywhere, including protocol identifiers: `flowgate:{R}:` Redis keys, `X-Flowgate-*` headers, `flowgate_token`, `flowgate_s_{rid}` cookie, `flowgate.*` events.
+- **Product name:** first "Gatra" (gate + traffic), then renamed by you to **FlowGate** the same day. Applied everywhere, including protocol identifiers: `flowgate:{R}:` Redis keys, `X-FlowGate-*` headers, `flowgate_token`, `flowgate_s_{rid}` cookie, `flowgate.*` events.
 - **UI:** HeroUI. I checked the official docs (heroui-inc/heroui repository, commit `d2fc264`) and npm (`@heroui/react@3.2.9`) and wrote **ADR-0017** and **doc 45**. Six mockups were rendered with the real components.
 - Findings from the docs that shaped the design:
   - v3 needs React 19 + Tailwind v4;
@@ -77,13 +77,13 @@ New open questions: D15–D19. New risks: on-prem elasticity, self-run HA operat
 
 ## Round 5 — Configurable waiting-room UI (2026-12-20)
 
-- **Your requirement:** the waiting room UI is configurable from the Flowgate admin dashboard, as Queue-it's is, through an uploaded HTML template or drag-and-drop components, with logo and background upload and editable texts.
+- **Your requirement:** the waiting room UI is configurable from the FlowGate admin dashboard, as Queue-it's is, through an uploaded HTML template or drag-and-drop components, with logo and background upload and editable texts.
 - **Decision: ADR-0018.**
   - There are three modes (theme, blocks, HTML), and all of them produce one versioned `LayoutDoc`.
   - It is published as immutable JSON on the assets CDN and referenced from the signed state document (`layoutRef`).
   - The queue page falls back to the default layout if anything is wrong.
 - **Deliberate difference from Queue-it:**
-  - Queue-it themes may contain JavaScript (CONFIRMED-DOC). Flowgate templates may not: the queue page holds visitor tickets on our domain.
+  - Queue-it themes may contain JavaScript (CONFIRMED-DOC). FlowGate templates may not: the queue page holds visitor tickets on our domain.
   - Dynamic parts are slots instead.
 - Queue-it's drag-and-drop editor: **not found in our sources**, so it is not claimed.
 - **Changes:**
@@ -116,7 +116,7 @@ New open questions: D15–D19. New risks: on-prem elasticity, self-run HA operat
 ## Round 6 — Wave 2 and ready-made themes (2026-12-20)
 
 - **Your request:** start wave 2, and reuse Queue-it's waiting-room themes as ready-made themes.
-- **Decision:** Flowgate ships a **gallery of original ready-made themes** (`packages/layout-presets`). They cover the same page types and information as Queue-it's waiting rooms:
+- **Decision:** FlowGate ships a **gallery of original ready-made themes** (`packages/layout-presets`). They cover the same page types and information as Queue-it's waiting rooms:
   - pre-queue, queue, post-queue and error;
   - progress, estimated wait, users ahead and last updated.
 - **We do not copy Queue-it's theme files, images, text or distinctive designs.** They are Queue-it's (or its customers') copyrighted work, and shipping them inside our product would be infringement, whatever the licence a customer holds for use on Queue-it.
@@ -126,3 +126,11 @@ New open questions: D15–D19. New risks: on-prem elasticity, self-run HA operat
   - `queueUrl()`; the connector request signing (`connector-auth.ts`); `parseKeyring` with the `FLOWGATE_KEYS_*` env format;
   - schema `packages/db/migrations/0001_init.sql`;
   - Lua additions `ticket-status`, `publish-state` and the tick auto-schedule.
+
+## Round 7 — Open items (2026-12-20)
+
+| Item | Status |
+|---|---|
+| D16: DC failure-domain layout | **Open.** You will tell us once the DC team confirms. The design still assumes 3 failure domains; needed before phase 1 load tests. |
+| Native apps on React Native? | **Open.** Native screens follow doc 45 §6 and the theme tokens either way; the HeroUI Native choice waits for this answer. |
+| Arabic product name | **Decided:** "FlowGate" in Latin letters in the Arabic UI too. |

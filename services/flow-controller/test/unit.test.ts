@@ -76,7 +76,9 @@ describe("computeTick", () => {
       noShow: { enabled: true, alpha: 1, beta: 1 },
     });
     expect(t.bucketCap).toBeCloseTo(1);
-    expect(t.advanceN).toBeLessThanOrEqual(Math.max(Math.floor(t.baseTarget), Math.ceil(t.bucketCap)));
+    expect(t.advanceN).toBeLessThanOrEqual(
+      Math.max(Math.floor(t.baseTarget), Math.ceil(t.bucketCap)),
+    );
   });
 
   it("is off when disabled or cold", () => {
@@ -143,7 +145,9 @@ describe("helpers", () => {
     expect(parseRoomConfig("r", null)).toBeNull();
     expect(() => parseRoomConfig("r", '{"v":1,"rid":"x","tickMs":1,"outflowPerMin":1}')).toThrow();
     expect(() => parseRoomConfig("r", '{"v":1,"rid":"r","tickMs":0,"outflowPerMin":1}')).toThrow();
-    expect(parseRoomConfig("r", '{"v":1,"rid":"r","tickMs":250,"outflowPerMin":60}')?.rid).toBe("r");
+    expect(parseRoomConfig("r", '{"v":1,"rid":"r","tickMs":250,"outflowPerMin":60}')?.rid).toBe(
+      "r",
+    );
   });
 
   it("renders Prometheus text", () => {

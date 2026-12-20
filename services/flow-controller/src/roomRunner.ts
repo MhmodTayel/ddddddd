@@ -5,8 +5,8 @@ import {
   createRoom,
   type PhaseCmd,
   publishState,
-  restore,
   type RoomStateSnapshot,
+  restore,
   roomKeys,
   tick,
 } from "@flowgate/redis-scripts";
@@ -185,7 +185,12 @@ export class RoomRunner {
         if ((await redis.get(roomKeys(this.rid).lease)) !== null) return;
         epoch = await this.o.nextEpoch();
       }
-      const r = await acquireLease(redis, { rid: this.rid, controllerId, epoch, ttlMs: leaseTtlMs });
+      const r = await acquireLease(redis, {
+        rid: this.rid,
+        controllerId,
+        epoch,
+        ttlMs: leaseTtlMs,
+      });
       if (!r.ok) {
         this.loseLeadership(`FENCED (holder ${r.holder})`);
         return;
@@ -354,7 +359,8 @@ export class RoomRunner {
         log.warn({ rid: this.rid, code: res.code, fields: res.fields }, "tick rejected");
         return;
       }
-      if (cmd) log.info({ rid: this.rid, cmd: cmd.cmd, by: cmd.by, at: cmd.at }, "operator command");
+      if (cmd)
+        log.info({ rid: this.rid, cmd: cmd.cmd, by: cmd.by, at: cmd.at }, "operator command");
       this.carry = t.carry;
       this.accAdvanceDtMs = 0;
       this.accRefillDtMs = 0;
@@ -431,7 +437,11 @@ export class RoomRunner {
     };
   }
 
-  private async publish(s: RoomStateSnapshot, _seq: number, cfg: RoomConfigSnapshot): Promise<void> {
+  private async publish(
+    s: RoomStateSnapshot,
+    _seq: number,
+    cfg: RoomConfigSnapshot,
+  ): Promise<void> {
     const epoch = this.epoch;
     if (epoch === null) return;
     const key = this.o.stateKeyring.active;

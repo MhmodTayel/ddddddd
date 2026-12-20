@@ -125,9 +125,10 @@ describe("flow controller (real Valkey + PostgreSQL)", () => {
     });
     expect(Number(latest.epoch)).toBeGreaterThan(0);
     await sleep(700);
-    const hist = await pool.query("SELECT count(*)::int AS n FROM room_checkpoint WHERE room_id=$1", [
-      rid,
-    ]);
+    const hist = await pool.query(
+      "SELECT count(*)::int AS n FROM room_checkpoint WHERE room_id=$1",
+      [rid],
+    );
     expect(hist.rows[0].n).toBeGreaterThanOrEqual(2);
     await c.stop();
   });

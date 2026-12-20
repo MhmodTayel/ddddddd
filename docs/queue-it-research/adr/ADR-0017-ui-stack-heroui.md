@@ -1,9 +1,9 @@
-# ADR-0017 — UI stack: HeroUI v3 (web) and HeroUI Native (mobile); product name Flowgate
+# ADR-0017 — UI stack: HeroUI v3 (web) and HeroUI Native (mobile); product name FlowGate
 **Status:** Accepted (your decision, 2026-12-20) · **Date:** 2026-12-20
 
 ## Context
-- You named the product **Flowgate** (flow + gate; first proposed as "Gatra") and asked for **HeroUI**, following the HeroUI docs for every component, with a clean UI/UX and a few very simple animations.
-- Flowgate has three user interfaces:
+- You named the product **FlowGate** (flow + gate; first proposed as "Gatra") and asked for **HeroUI**, following the HeroUI docs for every component, with a clean UI/UX and a few very simple animations.
+- FlowGate has three user interfaces:
   1. the **queue page**: a static SPA served by Cloudflare to up to 2M visitors (AR/EN, RTL);
   2. the **admin console**: a few operators, data-dense;
   3. the **native queue screens** inside the Tazkarti apps (ADR-0016).
@@ -28,7 +28,7 @@ Source: the HeroUI docs in the `heroui-inc/heroui` repository (`apps/docs/conten
    - Every component is used as the docs show (compound API, semantic variants).
    - We do not restyle components outside the theme variables and documented `className` hooks.
    - Navigation (admin sidebar, queue top bar) is plain HTML + Tailwind, as the v3 migration guide prescribes.
-2. **Theme "Flowgate":** indigo accent for the gate (`--accent: oklch(0.52 0.2 272)` light / `oklch(0.7 0.15 272)` dark), HeroUI `--success` green for "go / admitted", `--radius: 0.75rem`. Light and dark. Fonts: Inter (Latin) and IBM Plex Sans Arabic (Arabic), self-hosted.
+2. **Theme "FlowGate":** indigo accent for the gate (`--accent: oklch(0.52 0.2 272)` light / `oklch(0.7 0.15 272)` dark), HeroUI `--success` green for "go / admitted", `--radius: 0.75rem`. Light and dark. Fonts: Inter (Latin) and IBM Plex Sans Arabic (Arabic), self-hosted.
 3. **i18n:** `I18nProvider locale="ar-EG" | "en"` plus `<html dir>`. Arabic-Indic digits come from the locale formatter in Arabic. Every layout uses logical properties (`ms-`, `me-`, `border-e`).
 4. **Animations:** **CSS only** (Tailwind + HeroUI built-ins), with **no Framer Motion** on the queue page. Seven simple motions are defined in doc 45 §5; all are disabled under reduced motion.
 5. **Native apps:** **HeroUI Native**, if the apps are built with React Native / Expo (to confirm with the app teams). The queue ring is a small custom component: an SVG arc animated with Reanimated and styled with HeroUI Native theme tokens, because HeroUI Native has no ProgressCircle. If the apps are not React Native, the same design tokens and screens (doc 45) are implemented natively.

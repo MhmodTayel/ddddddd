@@ -1,9 +1,9 @@
-# 30 — Proposed Architecture: Tazkarti Virtual Waiting Room ("Flowgate")
+# 30 — Proposed Architecture: Tazkarti Virtual Waiting Room ("FlowGate")
 
 > **Revision 3.** Revision 2 included the fixes from the independent architecture review (see [90-review-log](90-review-log.md)). Revision 3 applies your decisions D1–D14 (doc 70 §1): on-premises Huawei DC on Kubernetes, Cloudflare at the edge, self-run Valkey + Sentinel, app-middleware connector, and native mobile queue screens (ADR-0015, ADR-0016).
 >
 > **Status: PROPOSED, NOT APPROVED.** This is the first proposal for discussion. Decisions that need your input are marked **🔶 DECISION**. Each significant choice has an ADR in [adr/](adr/README.md).
-> Working name: **Flowgate** (Flowgate). Rename freely.
+> Working name: **FlowGate** (FlowGate). Rename freely.
 
 ---
 
@@ -77,14 +77,14 @@ flowchart TB
     RMQ[(RabbitMQ)]
   end
 
-  subgraph DP["Flowgate DATA PLANE (per region / cell)"]
+  subgraph DP["FlowGate DATA PLANE (per region / cell)"]
     FA["Front API (stateless)<br/>enqueue · ticket · redeem · try-pass<br/>challenge · cancel"]
     FC["Flow Controller<br/>(leased single writer per room)"]
     RS[("Valkey primaries + Sentinel (room-pinned,<br/>replica in another failure domain) — hot queue state")]
     SNAP["Config snapshot cache<br/>(in-memory, versioned)"]
   end
 
-  subgraph CP["Flowgate CONTROL PLANE"]
+  subgraph CP["FlowGate CONTROL PLANE"]
     ADM["Admin API (NestJS) + Admin UI"]
     PG[("PostgreSQL<br/>rooms, config versions,<br/>audit, archives")]
     PUB["Config Publisher"]
@@ -392,7 +392,7 @@ sequenceDiagram
 sequenceDiagram
   participant BK as Booking service
   participant MQ as RabbitMQ
-  participant ADM as Flowgate integration worker
+  participant ADM as FlowGate integration worker
   participant F as Front API
   participant R as Room Redis
   BK->>MQ: order.completed {userId, eventId, flowgateQid?}
@@ -458,14 +458,14 @@ flowchart LR
 
 ### 6.3 Domain events (RabbitMQ)
 
-| Event (from Tazkarti) | Flowgate reaction |
+| Event (from Tazkarti) | FlowGate reaction |
 |---|---|
 | `event.soldout` / `event.inventory.low` | End the room or show a sold-out page; optionally lower the outflow |
 | `order.completed` | Cancel the queue item and free the session (concurrency cap) |
 | `checkout.health` (or Prometheus) | Input to dynamic outflow (AIMD) |
 | `event.published` / `event.onsale.scheduled` | Optionally auto-create a room from a template |
 
-Flowgate emits (for Tazkarti analytics and notifications): `flowgate.room.phase_changed`, `flowgate.visitor.admitted` (sampled or aggregated), `flowgate.room.stats.minute`.
+FlowGate emits (for Tazkarti analytics and notifications): `flowgate.room.phase_changed`, `flowgate.visitor.admitted` (sampled or aggregated), `flowgate.room.stats.minute`.
 
 ### 6.4 Dynamic outflow (phase 3)
 - The operator sets `[minOutflow, maxOutflow]` and a health SLO (e.g. checkout p95 < 800 ms, error rate < 1%).
@@ -564,7 +564,7 @@ Layered:
 
 ## 8. What we deliberately do differently from Queue-it (and why)
 
-| Area | Queue-it (evidence) | Flowgate | Reason |
+| Area | Queue-it (evidence) | FlowGate | Reason |
 |---|---|---|---|
 | Token crypto | Shared HMAC secret, no `kid`, non-constant-time compare (CONFIRMED-CODE) | Ed25519 + `kid`, constant-time, short `exp` | Least privilege; rotation |
 | Status polling | Per-visitor status API with a server-directed interval of 30 s to 5 min (CONFIRMED-DOC, R4) | A broadcast threshold through the CDN, client-side eligibility checks, and the same server-directed interval | Origin load no longer depends on the number of waiters |

@@ -1,6 +1,6 @@
-# Flowgate — engineering conventions
+# FlowGate — engineering conventions
 
-Flowgate is Tazkarti's virtual waiting room. The **approved architecture (revision 3)** is in
+FlowGate is Tazkarti's virtual waiting room. The **approved architecture (revision 3)** is in
 `docs/queue-it-research/`. Read these before writing code:
 
 - `30-proposed-architecture.md` (§3 components, §4 admission algorithm, §4.8 fail policy)

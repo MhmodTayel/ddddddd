@@ -1,11 +1,11 @@
 /** English copy (doc 45 §7). Function entries receive already locale-formatted numbers. */
 export const en = {
-  pageTitle: "Flowgate · Tazkarti waiting room",
+  pageTitle: "FlowGate · Tazkarti waiting room",
   forTazkarti: "for Tazkarti",
-  poweredBy: "Powered by Flowgate",
+  poweredBy: "Powered by FlowGate",
   switchLang: "العربية",
   switchLangLabel: "Switch to Arabic",
-  brandAria: "Flowgate for Tazkarti",
+  brandAria: "FlowGate for Tazkarti",
 
   pre: {
     chip: "Pre-queue",
