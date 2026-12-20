@@ -235,7 +235,12 @@ describe("publish and rollback", () => {
     await api.call("POST", `/rooms/${rid}/publish`, "roomEditor");
     expect(JSON.parse((await redis.get(roomKeys(rid).config)) as string).layoutRef).toBeNull();
 
-    await api.call("POST", `/layouts/${l.id}/publish`, "publisher");
+    const first = await api.call("POST", `/layouts/${l.id}/publish`, "publisher");
+    expect(JSON.parse(first.headers["x-flowgate-republish"] as string)).toEqual({
+      republishedRoomIds: [rid],
+      failedRoomIds: [],
+    });
+    expect(first.body).toMatchObject({ version: 1, layoutRef: `${l.id}@1` });
     let cfg = JSON.parse((await redis.get(roomKeys(rid).config)) as string);
     expect(cfg).toMatchObject({ version: 2, layoutRef: `${l.id}@1` });
     let room = (await api.call("GET", `/rooms/${rid}`, "viewer")).body;

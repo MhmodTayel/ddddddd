@@ -22,7 +22,7 @@ export class RoomsController {
 
   @Get()
   @Perm("rooms.read")
-  list(@Query() q: { status?: string; q?: string; cursor?: string }) {
+  list(@Query() q: { status?: string; q?: string; cursor?: string; missingCaptchaKey?: string }) {
     return this.rooms.list(q);
   }
 

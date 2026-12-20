@@ -33,6 +33,7 @@ import {
   DRAFT_DEFAULTS,
   draftColumns,
   hasErrors,
+  PER_MIN_RANGE,
   rowToDraft,
 } from "./draft.ts";
 import { RoomPublisher } from "./publisher.ts";
@@ -143,7 +144,12 @@ export class RoomsService {
     return this.toDetail(await this.loadRow(rid));
   }
 
-  async list(q: { status?: string; q?: string; cursor?: string }): Promise<Page<RoomSummary>> {
+  async list(q: {
+    status?: string;
+    q?: string;
+    cursor?: string;
+    missingCaptchaKey?: string;
+  }): Promise<Page<RoomSummary>> {
     const where = ["tenant_id = $1"];
     const args: unknown[] = [this.cfg.tenantId];
     if (q.status) {
@@ -151,6 +157,12 @@ export class RoomsService {
         throw validationFailed([issue("status", "invalid", "draft | published | archived")]);
       args.push(q.status);
       where.push(`status = $${args.length}`);
+    }
+    if (q.missingCaptchaKey !== undefined) {
+      if (!["true", "false"].includes(q.missingCaptchaKey))
+        throw validationFailed([issue("missingCaptchaKey", "invalid", "true | false")]);
+      if (q.missingCaptchaKey === "true")
+        where.push("status = 'published' AND captcha_site_key IS NULL");
     }
     if (q.q) {
       args.push(`%${q.q.replace(/[%_\\]/g, "\\$&")}%`);
@@ -432,6 +444,15 @@ export class RoomsService {
     if (!Number.isInteger(perMin) || (perMin as number) < 1 || (perMin as number) > 1_000_000)
       throw validationFailed([issue("perMin", "invalid", "integer in 1..1000000")]);
     const row = await this.loadRow(rid);
+    const dyn = row.dynamic_outflow as { minPerMin: number; maxPerMin: number } | null;
+    if (dyn && ((perMin as number) < dyn.minPerMin || (perMin as number) > dyn.maxPerMin))
+      throw validationFailed([
+        issue(
+          "perMin",
+          PER_MIN_RANGE,
+          `must be within dynamicOutflow [${dyn.minPerMin}, ${dyn.maxPerMin}]`,
+        ),
+      ]);
     if ((row.bucket_burst_sec as number) * (perMin as number) < 60)
       throw validationFailed([
         issue(

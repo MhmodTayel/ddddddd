@@ -1,3 +1,4 @@
+import { HEADERS, type PublishLayoutResponse, type RepublishResult } from "@flowgate/protocol";
 import {
   Body,
   Controller,
@@ -9,9 +10,19 @@ import {
   Put,
   Query,
   Req,
+  Res,
 } from "@nestjs/common";
+import type { FastifyReply } from "fastify";
 import { type AuthedRequest, Perm } from "../auth/auth.guard.ts";
 import { LayoutsService } from "./layouts.service.ts";
+
+const withHeader = (
+  reply: FastifyReply,
+  r: { value: PublishLayoutResponse; republish: RepublishResult },
+): PublishLayoutResponse => {
+  reply.header(HEADERS.republish, JSON.stringify(r.republish));
+  return r.value;
+};
 
 @Controller("admin/v1")
 export class LayoutsController {
@@ -64,8 +75,12 @@ export class LayoutsController {
   @Post("layouts/:id/publish")
   @HttpCode(200)
   @Perm("layouts.publish")
-  publish(@Param("id") id: string, @Req() req: AuthedRequest) {
-    return this.layouts.publish(id, req.user.id);
+  async publish(
+    @Param("id") id: string,
+    @Req() req: AuthedRequest,
+    @Res({ passthrough: true }) reply: FastifyReply,
+  ) {
+    return withHeader(reply, await this.layouts.publish(id, req.user.id));
   }
 
   @Get("layouts/:id/versions")
@@ -77,7 +92,12 @@ export class LayoutsController {
   @Post("layouts/:id/rollback/:version")
   @HttpCode(200)
   @Perm("layouts.publish")
-  rollback(@Param("id") id: string, @Param("version") version: string, @Req() req: AuthedRequest) {
-    return this.layouts.rollback(id, version, req.user.id);
+  async rollback(
+    @Param("id") id: string,
+    @Param("version") version: string,
+    @Req() req: AuthedRequest,
+    @Res({ passthrough: true }) reply: FastifyReply,
+  ) {
+    return withHeader(reply, await this.layouts.rollback(id, version, req.user.id));
   }
 }
