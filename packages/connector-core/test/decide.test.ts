@@ -32,11 +32,11 @@ describe("decide edge cases", () => {
   it("ignores unparsable URLs", async () => {
     expect(await decide(req("not a url"), ctx())).toEqual({ type: "ignore" });
   });
-  it("ignores and reports a rule that points at an unknown room", async () => {
+  it("fails closed and reports a rule that points at an unknown room", async () => {
     const s: IntegrationConfigSnapshot = { ...snapshot, rooms: {} };
-    expect(await decide(req("https://tazkarti.com/m1/x"), ctx({ snapshot: s }))).toEqual({
-      type: "ignore",
-    });
+    await expect(decide(req("https://tazkarti.com/m1/x"), ctx({ snapshot: s }))).rejects.toThrow(
+      /missing from the integration snapshot/,
+    );
     expect(events).toContainEqual({ type: "unknown_room", rid: "match-1" });
   });
   it("reports rejected tokens, failed cancels and safety-net rooms", async () => {

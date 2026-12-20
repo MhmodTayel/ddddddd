@@ -179,7 +179,7 @@ describe("fail policy (active rooms fail closed)", () => {
     expect(await c.handle(() => request("navigation without session"))).toBe(FAIL_CLOSED);
   });
 
-  it("a rule pointing at a room missing from the snapshot is ignored and reported", async () => {
+  it("a rule pointing at a room missing from the snapshot fails closed (503) and is reported", async () => {
     const events: ConnectorEvent[] = [];
     const c = new FlowGateConnector(
       options({
@@ -188,7 +188,7 @@ describe("fail policy (active rooms fail closed)", () => {
       }),
     );
     const out = await c.handle(() => request("navigation without session"));
-    expect(out.kind).toBe("continue");
+    expect(out).toMatchObject({ kind: "respond", status: 503 });
     expect(events).toContainEqual({ type: "unknown_room", rid: "match-1" });
   });
 });

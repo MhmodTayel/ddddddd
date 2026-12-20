@@ -270,8 +270,10 @@ async function doQueue(
   const { ctx, req } = env;
   const room = ctx.snapshot.rooms[rid];
   if (!room) {
+    // A rule names a room the signed snapshot does not carry: a publish error. Never admit on it
+    // (active rooms fail closed): the connector turns this into its 503 fail-closed response.
     ctx.onEvent?.({ type: "unknown_room", rid });
-    return detail({ type: "ignore" }, rid, "unknown_room");
+    throw new UnknownRoomError(rid);
   }
   if (!room.enabled) return detail(pass(), rid, "room_disabled");
   if (room.mode === "safety_net") {
@@ -403,4 +405,12 @@ export async function decideDetailed(
 /** Decide what the host app must do with this request. Pure apart from the injected ports. */
 export async function decide(req: ConnectorRequest, ctx: ConnectorContext): Promise<Decision> {
   return (await decideDetailed(req, ctx)).decision;
+}
+
+/** A rule points at a room missing from the integration snapshot (fails closed). */
+export class UnknownRoomError extends Error {
+  constructor(public readonly rid: string) {
+    super(`rule references room "${rid}" missing from the integration snapshot`);
+    this.name = "UnknownRoomError";
+  }
 }

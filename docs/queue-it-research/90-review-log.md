@@ -248,3 +248,16 @@ fixes. Whole repo after merge: 12 packages, 696 tests pass; smoke e2e 15/15; bro
 **Wave 3 complete.** Remaining before go-live: Sentinel support (#58), per-room Valkey routing (#51/#59),
 `/metrics` (#60), bucket validation (#65), OIDC login, Arabic admin, then the load test and failover drill
 on the real DC.
+
+## Wave 4 review: connectors (architect) — 2026-12-20
+
+Merged `@flowgate/connector-nestjs` (Express and Fastify platforms, 222 tests), the shared
+`FlowGateConnector` class, shadow (log-only) mode in both adapters, and the integration guide
+(`integration-guide.md`).
+
+| # | Finding | Severity | Resolution |
+|---|---------|----------|------------|
+| 72 | A rule pointing at a room missing from the signed snapshot passed the visitor (`ignore`) | major (fail open) | **Fixed by architect**: queue path throws `UnknownRoomError` → 503 fail closed (shadow mode logs and continues). The publisher already refuses such snapshots, so this only triggers on a bad publish |
+| 73 | `consumeFailPolicy: "open"` lets a verified, unexpired admission token through when consume fails | decision | **Accepted with limits**: the visitor has already passed the queue and holds a signed token valid for `admissionTtlSec`; fail-open here only weakens *single use*, not queue fairness. Default stays `closed`; mega on-sales must keep `closed` (runbook) |
+| 74 | Shadow mode does not call consume/cancel (assumes consume ok) | note | Accepted: calling them would burn real tokens; documented in the guide |
+| 75 | Package name differs from doc 30 (`@tazkarti/flowgate-connector`) | minor | Accepted: workspace name `@flowgate/connector-*`; the publish name is chosen when the private registry is set up |
