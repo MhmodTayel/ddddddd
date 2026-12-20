@@ -8,6 +8,7 @@ import { type AdminClient, authHooks, createClient, getToken, setToken } from ".
 import { AdminContext, makeCan, useAdmin } from "./hooks/admin.tsx";
 import { getLang, intlLocale, subscribeLang, t } from "./i18n/index.ts";
 import { matchRoute, usePath } from "./lib/router.ts";
+import { AccessRules } from "./screens/AccessRules.tsx";
 import { Audit } from "./screens/Audit.tsx";
 import { IntegrationEditor } from "./screens/IntegrationEditor.tsx";
 import { Integrations } from "./screens/Integrations.tsx";
@@ -85,6 +86,8 @@ function Routes() {
       ) : (
         <Forbidden />
       );
+    case "access-rules":
+      return can("rules.read") ? <AccessRules /> : <Forbidden />;
     case "audit":
       return can("audit.read") ? <Audit /> : <Forbidden />;
     case "not-found":

@@ -43,6 +43,7 @@ export function Audit() {
                 ["layout", t.audit.entities.layout],
                 ["integration", t.audit.entities.integration],
                 ["visitor", t.audit.entities.visitor],
+                ["access_rule", t.audit.entities.access_rule],
               ].map(([id, label]) => (
                 <ListBox.Item key={id} id={id} textValue={label}>
                   {label}

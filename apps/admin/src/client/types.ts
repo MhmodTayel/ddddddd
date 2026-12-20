@@ -1,4 +1,7 @@
 import type {
+  AbuseReport,
+  AccessRuleInput,
+  AccessRuleRecord,
   AdminUser,
   AssetKind,
   AssetUploadResponse,
@@ -96,4 +99,12 @@ export interface AdminClient {
   publishIntegration(id: string): Promise<PublishIntegrationResponse>;
   rotateReadKey(id: string): Promise<RotateReadKeyResponse>;
   listIntegrationVersions(id: string): Promise<IntegrationVersionSummary[]>;
+
+  /** `roomId` set = that room's rules plus the tenant-wide ones. */
+  listAccessRules(roomId?: string): Promise<AccessRuleRecord[]>;
+  createAccessRule(input: AccessRuleInput): Promise<AccessRuleRecord>;
+  /** No `If-Match`: the rules API has no revision (last write wins; see `AccessRules.tsx`). */
+  updateAccessRule(id: string, input: AccessRuleInput): Promise<AccessRuleRecord>;
+  deleteAccessRule(id: string): Promise<void>;
+  getAbuse(roomId: string, range: { from?: string; to?: string }): Promise<AbuseReport>;
 }

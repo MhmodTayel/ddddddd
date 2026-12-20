@@ -32,6 +32,7 @@ export type Route =
   | { name: "layout"; id: string }
   | { name: "integrations" }
   | { name: "integration"; id: string }
+  | { name: "access-rules" }
   | { name: "audit" }
   | { name: "not-found" };
 
@@ -45,6 +46,7 @@ export function matchRoute(p: string[]): Route {
   }
   if (a === "layouts") return b ? { name: "layout", id: b } : { name: "layouts" };
   if (a === "integrations") return b ? { name: "integration", id: b } : { name: "integrations" };
+  if (a === "access-rules") return { name: "access-rules" };
   if (a === "audit") return { name: "audit" };
   return { name: "not-found" };
 }

@@ -319,5 +319,92 @@ for (const lang of ["en", "ar"]) {
   await p.context().close();
 }
 
+// ---------- wave 5: access rules, abuse analytics, safety net, attested PoW ----------
+const W5 = {
+  en: {
+    newRule: "New rule",
+    edit: "Edit",
+    cidrs: "IP ranges (CIDR)",
+    create: "Create rule",
+    del: "Delete",
+    tabAbuse: "Abuse",
+    tabProtection: "Protection",
+    tabGeneral: "General",
+    h6: "Last 6 hours",
+    showTable: "Show as table",
+    noKey: "Challenge rules need a CAPTCHA site key",
+  },
+  ar: {
+    newRule: "قاعدة جديدة",
+    edit: "تعديل",
+    cidrs: "نطاقات IP (CIDR)",
+    create: "إنشاء القاعدة",
+    del: "حذف",
+    tabAbuse: "إساءة الاستخدام",
+    tabProtection: "الحماية",
+    tabGeneral: "عام",
+    h6: "آخر 6 ساعات",
+    showTable: "عرض كجدول",
+    noKey: "قواعد التحدي تحتاج مفتاح موقع CAPTCHA",
+  },
+};
+for (const lang of ["en", "ar"]) {
+  const L = W5[lang];
+  p = await open("#/access-rules", { lang });
+  await p.getByText("203.0.113.0/24").first().waitFor();
+  await p.waitForTimeout(400);
+  await shot(p, `32-access-rules-list-${lang}`, { fullPage: true });
+  // invalid CIDR -> inline errors
+  await p.getByRole("button", { name: L.newRule }).click();
+  await p.getByRole("textbox", { name: L.cidrs }).fill("203.0.113.0/24\n999.1.1.1");
+  await p.locator("button", { hasText: L.create }).last().click();
+  await p.waitForTimeout(500);
+  await shot(p, `33-access-rule-editor-errors-${lang}`);
+  await p.context().close();
+
+  // challenge rule on a room without a CAPTCHA key -> warning in the editor and delete dialog
+  p = await open("#/access-rules", { lang });
+  await p.getByText("203.0.113.0/24").first().waitFor();
+  await p.waitForTimeout(600);
+  await p
+    .getByRole("row")
+    .filter({ hasText: "aB3dE6gH9jK2mN5pQ8sT1v" })
+    .getByRole("button", { name: L.edit })
+    .click();
+  await p.waitForTimeout(700);
+  await shot(p, `34-access-rule-editor-captcha-warning-${lang}`);
+  await p.keyboard.press("Escape");
+  await p.waitForTimeout(400);
+  await p.getByRole("button", { name: L.del }).first().click();
+  await p.waitForTimeout(400);
+  await shot(p, `35-access-rule-delete-${lang}`);
+  await p.context().close();
+
+  for (const dark of [false, true]) {
+    if (dark && lang === "ar") continue;
+    p = await open("#/rooms/egypt-morocco", { lang, dark });
+    await p.getByRole("tab", { name: L.tabAbuse }).click();
+    await p.getByText(L.h6).waitFor();
+    await p.waitForTimeout(500);
+    await p.getByRole("button", { name: L.h6 }).click();
+    await p.waitForTimeout(700);
+    await p.getByRole("button", { name: L.showTable }).click();
+    await p.waitForTimeout(300);
+    await shot(p, `36-abuse-tab-${lang}${dark ? "-dark" : ""}`, { fullPage: true });
+    await p.context().close();
+  }
+
+  p = await open("#/rooms/jazz-night", { lang });
+  await p.waitForTimeout(800);
+  await shot(p, `37-safety-net-settings-${lang}`, { fullPage: true });
+  await p.context().close();
+
+  p = await open("#/rooms/ahly-zamalek", { lang });
+  await p.getByRole("tab", { name: L.tabProtection }).click();
+  await p.waitForTimeout(800);
+  await shot(p, `38-attested-pow-captcha-warning-${lang}`, { fullPage: true });
+  await p.context().close();
+}
+
 await browser.close();
 stop();

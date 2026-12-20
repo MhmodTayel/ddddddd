@@ -15,6 +15,7 @@ describe("router", () => {
     expect(matchRoute(["layouts", "l1"])).toEqual({ name: "layout", id: "l1" });
     expect(matchRoute(["integrations"])).toEqual({ name: "integrations" });
     expect(matchRoute(["integrations", "web"])).toEqual({ name: "integration", id: "web" });
+    expect(matchRoute(["access-rules"])).toEqual({ name: "access-rules" });
     expect(matchRoute(["nope"])).toEqual({ name: "not-found" });
   });
 });

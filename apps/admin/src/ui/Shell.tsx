@@ -10,6 +10,7 @@ import {
   IconLayouts,
   IconMoon,
   IconRooms,
+  IconShield,
   IconSun,
 } from "./icons.tsx";
 
@@ -23,6 +24,13 @@ const NAV = [
     icon: <IconIntegrations />,
     match: ["integrations", "integration"],
     needs: "integrations.read",
+  },
+  {
+    href: "#/access-rules",
+    key: "accessRules",
+    icon: <IconShield />,
+    match: ["access-rules"],
+    needs: "rules.read",
   },
   { href: "#/audit", key: "audit", icon: <IconAudit />, match: ["audit"], needs: "audit.read" },
 ] as const;

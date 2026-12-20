@@ -61,6 +61,14 @@ export function seedRooms(base = Date.now()): SeedRoom[] {
     schedule: { prequeueStartAt: null, startAt: null, endAt: null, timezone: "Africa/Cairo" },
   };
   c.redisInstance = "tickets-hot";
+  c.safetyNet = {
+    activatePerMin: 6000,
+    deactivatePerMin: 1500,
+    deactivateAfterMin: 20,
+    timeoutPolicy: "open",
+    timeoutSessionMin: 3,
+    tryPassTimeoutMs: 500,
+  };
   const d: RoomDraft = {
     ...defaultRoomDraft("cup-final"),
     displayName: { en: "Cup Final", ar: "نهائي الكأس" },

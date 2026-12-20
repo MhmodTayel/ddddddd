@@ -41,6 +41,12 @@ export const IconIntegrations = () => (
     <path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0V7ZM12 16v5" />
   </I>
 );
+export const IconShield = () => (
+  <I>
+    <path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6l-7-3Z" />
+    <path d="m9 12 2 2 4-4" />
+  </I>
+);
 export const IconSun = () => (
   <I>
     <circle cx="12" cy="12" r="4" />

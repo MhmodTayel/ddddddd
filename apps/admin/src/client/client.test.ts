@@ -395,3 +395,109 @@ describe("MockAdminClient", () => {
     await expect(mock("viewer").listIntegrations()).rejects.toMatchObject({ status: 403 });
   });
 });
+
+describe("access rules and abuse (wave 5)", () => {
+  it("HttpAdminClient uses the documented paths and no If-Match", async () => {
+    const { calls, f } = fakeFetch({ status: 200, body: [] });
+    const c = new HttpAdminClient({ baseUrl: "http://api", getToken: () => "t", fetch: f });
+    const input = {
+      roomId: null,
+      priority: 1,
+      action: "block" as const,
+      conditions: { cidrs: ["1.2.3.4/32"] },
+      expiresAt: null,
+      note: null,
+    };
+    await c.listAccessRules("r 1");
+    await c.listAccessRules();
+    await c.createAccessRule(input);
+    await c.updateAccessRule("42", input);
+    await c.getAbuse("r 1", { from: "2027-01-01T00:00:00.000Z", to: "2027-01-01T01:00:00.000Z" });
+    expect(calls.map((x) => `${x.init.method} ${x.url}`)).toEqual([
+      "GET http://api/admin/v1/access-rules?roomId=r+1",
+      "GET http://api/admin/v1/access-rules",
+      "POST http://api/admin/v1/access-rules",
+      "PUT http://api/admin/v1/access-rules/42",
+      "GET http://api/admin/v1/rooms/r%201/abuse?from=2027-01-01T00%3A00%3A00.000Z&to=2027-01-01T01%3A00%3A00.000Z",
+    ]);
+    for (const x of calls) {
+      expect((x.init.headers as Record<string, string>)["if-match"]).toBeUndefined();
+    }
+  });
+  it("HttpAdminClient.deleteAccessRule accepts 204 with an empty body", async () => {
+    const calls: Call[] = [];
+    const f = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return new Response(null, { status: 204 });
+    }) as unknown as typeof fetch;
+    const c = new HttpAdminClient({ baseUrl: "", getToken: () => null, fetch: f });
+    await expect(c.deleteAccessRule("7")).resolves.toBeUndefined();
+    expect(calls[0]?.init.method).toBe("DELETE");
+  });
+
+  const m = (role = "admin") => new MockAdminClient({ latencyMs: 0, role });
+  const input = {
+    roomId: "egypt-morocco",
+    priority: 50,
+    action: "block" as const,
+    conditions: { countries: ["ru"] },
+    expiresAt: null,
+    note: "  test ",
+  };
+
+  it("mock CRUD: create normalises, update replaces, delete removes", async () => {
+    const c = m();
+    const seeded = (await c.listAccessRules()).length;
+    const rec = await c.createAccessRule(input);
+    expect(rec.conditions.countries).toEqual(["RU"]);
+    expect(rec.note).toBe("test");
+    expect(await c.listAccessRules()).toHaveLength(seeded + 1);
+    const up = await c.updateAccessRule(rec.id, { ...input, action: "allow", priority: 1 });
+    expect(up.action).toBe("allow");
+    await c.deleteAccessRule(rec.id);
+    expect(await c.listAccessRules()).toHaveLength(seeded);
+    await expect(c.deleteAccessRule(rec.id)).rejects.toMatchObject({ status: 404 });
+    await expect(c.updateAccessRule(rec.id, input)).rejects.toMatchObject({ status: 404 });
+  });
+  it("mock room filter returns the room's rules plus tenant-wide ones", async () => {
+    const rules = await m().listAccessRules("egypt-morocco");
+    expect(rules.every((r) => r.roomId === null || r.roomId === "egypt-morocco")).toBe(true);
+    expect(rules.some((r) => r.roomId === null)).toBe(true);
+    expect(rules.map((r) => r.priority)).toEqual(
+      [...rules.map((r) => r.priority)].sort((a, b) => a - b),
+    );
+  });
+  it("mock answers 422 with issues for invalid rules and unknown rooms", async () => {
+    const c = m();
+    const e = await c
+      .createAccessRule({ ...input, conditions: { cidrs: ["nope"] } })
+      .catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(AdminApiError);
+    expect((e as AdminApiError).issues[0]?.path).toBe("conditions.cidrs[0]");
+    await expect(c.createAccessRule({ ...input, roomId: "ghost" })).rejects.toMatchObject({
+      status: 422,
+    });
+    await expect(c.createAccessRule({ ...input, conditions: {} })).rejects.toMatchObject({
+      status: 422,
+    });
+  });
+  it("mock permissions: rules.read for operators/room editors, rules.write for operators only", async () => {
+    await expect(m("viewer").listAccessRules()).rejects.toMatchObject({ status: 403 });
+    await expect(m("viewer").getAbuse("egypt-morocco", {})).rejects.toMatchObject({ status: 403 });
+    expect(await m("room_editor").listAccessRules()).not.toHaveLength(0);
+    await expect(m("room_editor").createAccessRule(input)).rejects.toMatchObject({ status: 403 });
+    expect((await m("operator").createAccessRule(input)).id).toBeTruthy();
+  });
+  it("mock abuse report covers the requested range and caps it at 24 h", async () => {
+    const c = m();
+    const to = "2027-01-01T10:00:00.000Z";
+    const r = await c.getAbuse("egypt-morocco", { from: "2027-01-01T09:00:00.000Z", to });
+    expect(r.series.length).toBeGreaterThan(30);
+    expect(r.series.every((p) => p.minute >= r.from && p.minute < r.to)).toBe(true);
+    expect(r.topPrefixes[0]?.iph).toHaveLength(22);
+    await expect(
+      c.getAbuse("egypt-morocco", { from: "2026-12-30T00:00:00.000Z", to }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(c.getAbuse("ghost", {})).rejects.toMatchObject({ status: 404 });
+  });
+});
