@@ -108,7 +108,7 @@ export function makeController(
     controllerId,
     redis,
     pool,
-    log: pino({ level: "silent" }),
+    log: pino({ level: process.env.TEST_LOG ?? "silent" }),
     stateKeyring: keyring,
     leaseTtlMs: 1000,
     waitReplicas: 0,

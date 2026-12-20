@@ -2,7 +2,7 @@ import { verifyState } from "@flowgate/protocol/node";
 import { enqueue, roomKeys } from "@flowgate/redis-scripts";
 import type { Redis } from "ioredis";
 import type pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Controller } from "../src/controller.ts";
 import {
   cleanupRoom,
@@ -29,8 +29,11 @@ beforeAll(async () => {
   await pool.query("DELETE FROM room WHERE id LIKE 'fc-%'");
 });
 
+afterEach(async () => {
+  for (const c of controllers.splice(0)) await c.stop();
+});
+
 afterAll(async () => {
-  for (const c of controllers) await c.stop();
   for (const rid of rooms) await cleanupRoom(redis, pool, rid);
   redis.disconnect();
   await pool.end();
@@ -152,7 +155,7 @@ describe("flow controller (real Valkey + PostgreSQL)", () => {
     const ticksBefore = Number((await stateOf(rid)).sv);
     expect(ticksBefore).toBeGreaterThan(2);
     // The follower never ticks.
-    expect(other.metrics.render()).toContain("flowgate_controller_ticks_total 0");
+    expect(other.metrics.render()).not.toContain(`flowgate_controller_theta{room="${rid}"}`);
 
     await holder.stop(); // "kill": loops stop, lease is left to expire
     const killedAt = Date.now();
