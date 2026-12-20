@@ -68,6 +68,23 @@ const shots = [
   ["11-waiting-en-desktop", "mock=1&lang=en&t=3&speed=15", DESKTOP, "light", "waiting", 3200],
   ["12-prequeue-ar-desktop", "mock=1&lang=ar&t=-6137", DESKTOP, "light", "prequeue", 400],
   [
+    "13-welcome-back-en-mobile",
+    "mock=1&lang=en&existing=1&t=3&speed=15",
+    MOBILE,
+    "light",
+    "waiting",
+    3200,
+  ],
+  [
+    "14-hide-users-ahead-en-mobile",
+    "mock=1&lang=en&hideahead=1&t=3&speed=15",
+    MOBILE,
+    "light",
+    "waiting",
+    3200,
+  ],
+  ["15-pow-progress-en-mobile", "mock=1&lang=en&pow=8", MOBILE, "light", "challenge", 3300],
+  [
     "20-blocks-waiting-en-mobile",
     "mock=1&layout=blocks&lang=en&t=3&speed=15",
     MOBILE,

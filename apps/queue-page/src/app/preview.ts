@@ -53,6 +53,13 @@ export function sampleViewModel(state: QueueUiState): QueueViewModel {
 }
 
 export const PREVIEW_INFO: RoomInfo = {
+  rid: "preview",
+  startsAt: null,
+  defaultLocale: "en",
+  identityPolicy: "none",
+  captcha: null,
+  showUsersAhead: true,
+  configVersion: 1,
   title: { en: "Egypt vs Morocco", ar: "مصر ضد المغرب" },
   venue: {
     en: "Cairo International Stadium · Fri 9 Jan, 21:00",
@@ -75,6 +82,8 @@ export function previewController(
     lastUpdateMs: nowMs - 2000,
     redeeming: false,
     redeemError: null,
+    welcomeBack: false,
+    powProgress: null,
     layout,
     layoutReady: true,
     actions: NOOP_ACTIONS,

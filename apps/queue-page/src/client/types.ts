@@ -4,23 +4,16 @@ import type {
   EnqueueRequest,
   EnqueueResponse,
   RedeemResponse,
+  RoomInfo,
   RoomStateDoc,
   TicketClaims,
+  TicketStatusResponse,
 } from "@flowgate/protocol";
 
-export type Bilingual = { en: string; ar: string };
+/** `GET /v1/rooms/{rid}/info` (the contract's type, re-exported for the page). */
+export type { RoomInfo };
 
-/**
- * Static room presentation data (event title, venue, booking window).
- * NOTE: not part of the architect's contract yet: `RoomStateDoc` carries no event metadata.
- * Reported as a contract gap; real source is a `GET /v1/rooms/{rid}/info` (proposed).
- */
-export interface RoomInfo {
-  title: Bilingual;
-  venue: Bilingual;
-  /** Booking window after admission, seconds (room policy). */
-  bookingWindowSec: number;
-}
+export type Bilingual = { en: string; ar: string };
 
 /** A ticket as the page holds it: the compact JWS plus its decoded claims. */
 export interface QueueTicket {
@@ -54,8 +47,13 @@ export interface QueueClient {
   /** Fetch the published layout document for `RoomStateDoc.layoutRef` (untrusted JSON). */
   getLayout(layoutRef: string, signal?: AbortSignal): Promise<unknown>;
   challenge(rid: string): Promise<ChallengeResponse>;
-  /** Solve the scrypt PoW (real client: `solvePow` from `@flowgate/protocol/web`). */
-  solveChallenge(challenge: ChallengeResponse): Promise<string>;
+  /**
+   * Solve the scrypt PoW (real client: in a Web Worker, so the main thread stays responsive).
+   * `onProgress` receives 0..100 (a probability estimate: the number of tries is random).
+   */
+  solveChallenge(challenge: ChallengeResponse, onProgress?: (pct: number) => void): Promise<string>;
+  /** `GET /v1/rooms/{rid}/tickets/{qid}`: the server's booking deadline (`eligibleUntil`). */
+  getTicketStatus(rid: string, ticket: QueueTicket): Promise<TicketStatusResponse>;
   enqueue(rid: string, req: EnqueueRequest): Promise<EnqueueResult>;
   /**
    * Resolve the visitor's sort key `k`: FIFO tickets carry it, cohort tickets need `ke`

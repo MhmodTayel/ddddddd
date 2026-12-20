@@ -23,6 +23,10 @@ export interface QueueController {
   lastUpdateMs: number | null;
   redeeming: boolean;
   redeemError: RedeemError;
+  /** The server returned an existing place (`EnqueueResponse.existing`): "welcome back". */
+  welcomeBack: boolean;
+  /** PoW progress 0..100 while solving, else `null`. */
+  powProgress: number | null;
   layout: LayoutDoc;
   /** False until the room's layout is known, so a branded room never flashes the default look. */
   layoutReady: boolean;

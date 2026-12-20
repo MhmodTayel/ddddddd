@@ -11,6 +11,7 @@ import { useSystemDark } from "../ui/hooks.ts";
 import { Page } from "../ui/Pages.tsx";
 import type { QueueController } from "./controller.ts";
 import { isUiState, parsePreviewMessage, previewController } from "./preview.ts";
+import { parseRoute } from "./route.ts";
 import { useQueue } from "./useQueue.ts";
 
 const params = new URLSearchParams(location.search);
@@ -76,14 +77,14 @@ function TitleSync() {
 }
 
 const { client, mock } = createClient(params);
-if (mock) allowLocalAssets(`${location.origin}/samples/`);
+if (mock) allowLocalAssets([`${location.origin}/samples/`, `${location.origin}/presets/`]);
 
 function LiveRoot() {
   const [lang, setLang] = useLang();
-  const rid =
-    params.get("rid") ??
-    (mock ? "mock-room" : (location.pathname.split("/").filter(Boolean).pop() ?? ""));
-  const target = params.get("target") ?? location.origin;
+  const { rid, target } = parseRoute(location.pathname, params, {
+    mock,
+    origin: location.origin,
+  });
   const ctrl = useQueue(client, rid, target);
   return <Root ctrl={ctrl} lang={lang} setLang={setLang} mock={mock} />;
 }

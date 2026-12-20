@@ -17,11 +17,18 @@ import { DEFAULT_LAYOUT } from "../layout/defaults.ts";
 import { safeLayout } from "../layout/validate.ts";
 import type { QueueController, RedeemError } from "./controller.ts";
 
-const FALLBACK_INFO: RoomInfo = {
+const fallbackInfo = (rid: string): RoomInfo => ({
+  rid,
   title: { en: "Waiting room", ar: "غرفة الانتظار" },
-  venue: { en: "", ar: "" },
+  venue: null,
+  startsAt: null,
+  defaultLocale: "en",
+  identityPolicy: "none",
+  captcha: null,
   bookingWindowSec: 600,
-};
+  showUsersAhead: true,
+  configVersion: 0,
+});
 
 /** After this long without a layout we render the default one rather than a blank page. */
 const LAYOUT_TIMEOUT_MS = 2500;
@@ -42,7 +49,7 @@ function idempotencyKey(rid: string): string {
 }
 
 export function useQueue(client: QueueClient, rid: string, target: string): QueueController {
-  const [info, setInfo] = useState<RoomInfo>(FALLBACK_INFO);
+  const [info, setInfo] = useState<RoomInfo>(() => fallbackInfo(rid));
   const [ticket, setTicket] = useState<QueueTicket | null>(
     () => loadPersisted(rid, Date.now())?.ticket ?? null,
   );
@@ -59,6 +66,9 @@ export function useQueue(client: QueueClient, rid: string, target: string): Queu
   const [lastUpdateMs, setLastUpdateMs] = useState<number | null>(null);
   const [layout, setLayout] = useState<LayoutDoc>(DEFAULT_LAYOUT);
   const [layoutReady, setLayoutReady] = useState(false);
+  const [welcomeBack, setWelcomeBack] = useState(false);
+  const [powProgress, setPowProgress] = useState<number | null>(null);
+  const statusFetchedFor = useRef<string | null>(null);
   const [redeeming, setRedeeming] = useState(false);
   const [redeemError, setRedeemError] = useState<RedeemError>(null);
   const [nowMs, setNowMs] = useState(Date.now());
@@ -149,7 +159,11 @@ export function useQueue(client: QueueClient, rid: string, target: string): Queu
       try {
         patch({ joinStatus: "checking" });
         const challenge = await client.challenge(rid);
-        const solution = await client.solveChallenge(challenge);
+        setPowProgress(0);
+        const solution = await client.solveChallenge(challenge, (pct) => {
+          if (attempt === joinAttempt.current) setPowProgress(pct);
+        });
+        setPowProgress(null);
         const res = await client.enqueue(rid, {
           challenge: challenge.challenge,
           solution,
@@ -167,8 +181,10 @@ export function useQueue(client: QueueClient, rid: string, target: string): Queu
           eligibilityExpired: false,
           joinStatus: "checking",
         }));
+        setWelcomeBack(res.existing === true);
         setTicket(t);
       } catch (e) {
+        setPowProgress(null);
         if (attempt !== joinAttempt.current) return;
         const code = e instanceof QueueApiError ? e.code : "NETWORK";
         if (code === "CAPTCHA_REQUIRED") patch({ joinStatus: "captcha" });
@@ -224,6 +240,29 @@ export function useQueue(client: QueueClient, rid: string, target: string): Queu
     });
   }, [state, k, ticket, rid]);
 
+  // Booking deadline (finding #30): ask the server once when we become eligible. Failure keeps
+  // the local estimate (`eligibleAtMs + window`). `eligibleUntil` is Redis TIME; `nowMs` is
+  // already aligned to server time through the state's `issuedAt`, so the two compare directly.
+  const eligibleSince = flags.eligibleAtMs;
+  const qid = ticket?.claims.qid ?? null;
+  useEffect(() => {
+    if (!ticket || qid === null || eligibleSince === null) return;
+    if (statusFetchedFor.current === qid) return;
+    statusFetchedFor.current = qid;
+    client
+      .getTicketStatus(rid, ticket)
+      .then((st) => {
+        if (
+          st.eligible &&
+          typeof st.eligibleUntil === "number" &&
+          Number.isFinite(st.eligibleUntil)
+        ) {
+          patch({ eligibleUntilMs: st.eligibleUntil });
+        }
+      })
+      .catch(() => {});
+  }, [client, rid, ticket, qid, eligibleSince, patch]);
+
   const vm = useMemo(
     () => deriveViewModel({ ticket: ticket?.claims ?? null, k, state, nowMs, flags }),
     [ticket, k, state, nowMs, flags],
@@ -255,6 +294,8 @@ export function useQueue(client: QueueClient, rid: string, target: string): Queu
 
   const requeue = useCallback(() => {
     clearPersisted(rid);
+    statusFetchedFor.current = null;
+    setWelcomeBack(false);
     setTicket(null);
     setK(null);
     setRedeemError(null);
@@ -285,6 +326,8 @@ export function useQueue(client: QueueClient, rid: string, target: string): Queu
     lastUpdateMs,
     redeeming,
     redeemError,
+    welcomeBack,
+    powProgress,
     layout,
     layoutReady,
     actions: { redeem, leave, requeue, retry, submitCaptcha },
