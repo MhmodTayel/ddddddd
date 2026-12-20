@@ -880,6 +880,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
             // The ticket is verified (signature + exp): a lost item is rebuilt from it (review #81).
             rebuildTtlMs: t.exp * 1000 - Date.now(),
             tgt: t.tgt,
+            // The ticket carries no separate enqueue time; `iat` (issued at enqueue) stands in (#124).
+            enqAtMs: t.iat * 1000,
             cap: concurrencyCap(rc),
           }),
         );

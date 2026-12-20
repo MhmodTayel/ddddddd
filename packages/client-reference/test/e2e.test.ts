@@ -10,6 +10,7 @@ import {
   createAndPublishRoom,
   createStack,
   publishIntegrationFor,
+  retireRoom,
 } from "@flowgate/e2e/src/stack.ts";
 import { HEADERS, type IntegrationConfigSnapshot } from "@flowgate/protocol";
 import { Redis } from "ioredis";
@@ -136,6 +137,7 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   stack.stop();
+  await retireRoom(pool, redis, rid);
   await pool.end().catch(() => {});
   redis.disconnect();
 });

@@ -16,6 +16,7 @@ import {
   verifyState,
   verifyTicket,
 } from "@flowgate/protocol/node";
+import { itemKey } from "@flowgate/redis-scripts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { JwksIdentityVerifier } from "../src/identity.ts";
 import {
@@ -222,6 +223,21 @@ describe("end to end (pre-queue → T0 → redeem → consume)", () => {
     await env.app.outbox.flush();
     const rows = await env.pool.query("SELECT 1 FROM queue_item_outcome WHERE room_id=$1", [s.rid]);
     expect(rows.rowCount).toBe(1); // logged once
+    await clearOutcomes(s.rid);
+  });
+
+  it("an item rebuilt at redeem carries enqAt = the ticket's iat (review #124)", async () => {
+    const s = await room();
+    await ctlTick(env, s, { cmd: "queue" });
+    const enq = await doEnqueue(env, s.rid);
+    const b = enq.res.json<{ ticket: string }>();
+    const t = verifyTicket(b.ticket, { keys: env.config.keyrings.ticket.verify, nowSec: nowSec() });
+    await env.redis.del(itemKey(s.rid, t.qid)); // lost at a failover
+    await ctlTick(env, s, { advanceN: 1 });
+    expect((await redeemReq(s.rid, b.ticket)).statusCode).toBe(200);
+    const item = await env.redis.hgetall(itemKey(s.rid, t.qid));
+    expect(item.rebuilt).toBe("1");
+    expect(item.enqAt).toBe(String(t.iat * 1000));
     await clearOutcomes(s.rid);
   });
 

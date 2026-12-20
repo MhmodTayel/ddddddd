@@ -41,12 +41,15 @@ the same idempotency key therefore returns the same place; any other replay fail
 
 KEYS: 1 state, 2 item, 3 cohort, 4 thetalog, 5 bucket
 ARGV: 1 qid, 2 ticketK ("" when the ticket carries `ke` and the API has not decrypted it), 3 validityMs, 4 maxRedirects,
-5 rebuildTtlMs ("" = never rebuild), 6 tgt (wave 4, review #81)
+5 rebuildTtlMs ("" = never rebuild), 6 tgt (wave 4, review #81), 7 cap, 8 sessionMs,
+9 enqAtMs (wave 7, review #124: optional trailing; epoch ms, "" = none)
 
 1. phase: nil → `ROOM_NOT_FOUND`; `paused` → `ROOM_PAUSED`; `post` → `ROOM_ENDED`; `pre`/`idle`/`dormant` → `NOT_YET_ELIGIBLE`.
 2. Item missing: if rebuildTtlMs = "" or ticketK = "" → `INVALID_TICKET`. Otherwise **rebuild from the signed
    ticket** (the API has verified its signature and expiry, so the item was lost to a failover or wipe):
-   `HSET item k=ticketK ph=(pre|q) status=waiting redirects=0 tgt rebuilt=1`, `PEXPIRE item rebuildTtlMs`,
+   `HSET item k=ticketK ph=(pre|q) status=waiting redirects=0 tgt rebuilt=1` plus `enqAt=enqAtMs` when given (#124: the
+   archive and wait-time stats skip items without `enqAt`). The ticket has no separate enqueue time, so front-api
+   passes the ticket's `iat × 1000` (issued at enqueue) as `enqAtMs`, `PEXPIRE item rebuildTtlMs`,
    cohort tickets also `ZADD cohort NX ticketK qid`, `HINCRBY state rebuilt 1`; then continue as `waiting`.
    Known trade-off: an item cancelled and then lost comes back (rare; accepted).
    If ticketK ≠ "" and ≠ item.k → `INVALID_TICKET`.
@@ -266,5 +269,10 @@ it starts from `outflowPerMin` clamped to `[minPerMin, maxPerMin]`.
 controller passes it on every tick of a `dynamicOutflow` room (the value that tick used) and `RoomStateDoc.rateTargetPerMin`,
 the bucket refill and cap, and `flowgate_room_outflow_target_per_min` all use that effective value. A newly
 published `outflowPerMin` (operator `PUT /outflow`) seen while leading is clamped and becomes the AIMD start; a
-new leader cannot tell a changed `outflowPerMin` from the stored one (only `dynOutflow` is persisted), so
-an outflow edit made while no one leads is picked up only by the next edit.
+new leader would not otherwise tell a changed `outflowPerMin` from the stored one.
+
+**Wave 7 (#126):** tick ARGV 13 `dynOutflowBase` (decimal string, optional; `""`/absent = unchanged) persists the
+published `outflowPerMin` the AIMD start was derived from, as state field `dynOutflowBase`. The controller sends it on
+every tick of a `dynamicOutflow` room. On takeover, if `dynOutflowBase` exists and differs from the current
+`outflowPerMin`, an operator edited it while no controller led: AIMD restarts from the clamped new value instead of
+the stored `dynOutflow`. A missing base (state written before wave 7) keeps the stored `dynOutflow`.

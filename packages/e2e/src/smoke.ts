@@ -18,7 +18,14 @@ import {
 } from "@flowgate/protocol";
 import { decryptKey, verifyAdmission, verifyState } from "@flowgate/protocol/node";
 import { Redis } from "ioredis";
-import { check, createAndPublishRoom, createStack, publishIntegrationFor, sleep } from "./stack.ts";
+import {
+  check,
+  createAndPublishRoom,
+  createStack,
+  publishIntegrationFor,
+  retireRoom,
+  sleep,
+} from "./stack.ts";
 
 const stack = createStack({ frontPort: 18080, controllerPort: 19100 });
 const FRONT = stack.front;
@@ -272,6 +279,7 @@ main()
   })
   .finally(async () => {
     stack.stop();
+    await retireRoom(pool, redis, rid);
     await pool.end().catch(() => {});
     redis.disconnect();
     setTimeout(() => process.exit(), 500).unref();

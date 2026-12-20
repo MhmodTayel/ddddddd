@@ -211,3 +211,162 @@ Admission (token) keys are published through the JWKS; rotation there needs no c
 - Do not cache matched URLs at a CDN without bypassing/varying on the session cookie.
 - Do not switch to `enforce` for a big on-sale before a clean shadow run.
 - Do not copy decision logic into your app; upgrade the connector package instead (the shared conformance vectors guarantee identical behaviour across adapters).
+
+## 13. Domain events (RabbitMQ) for Tazkarti's backend team
+
+FlowGate and Tazkarti's backend talk over RabbitMQ (ADR-0013). Two durable **topic** exchanges, both declared by FlowGate (declaring them yourself with the same arguments is harmless):
+
+| Exchange | Who publishes | Routing key = event `type` |
+|---|---|---|
+| `tazkarti` | Tazkarti's backend | `tazkarti.order.completed`, `tazkarti.checkout.health`, `tazkarti.event.soldout` |
+| `flowgate` | FlowGate (transactional outbox, persistent, publisher confirms) | `flowgate.room.phase_changed`, `flowgate.room.stats.minute`, `flowgate.visitor.notify` |
+
+Every message is JSON (`content-type: application/json`, persistent) in one envelope. The TypeScript types are in `packages/protocol/src/contract.ts` (`EventEnvelope` and the `*Event` types); the examples below match them exactly.
+
+```json
+{ "id": "<unique string, max 128>", "type": "<routing key>", "at": "<ISO-8601>", "data": { } }
+```
+
+- `id` is the dedupe key: FlowGate applies an `id` once, so **retry a publish with the same `id`**, never a new one. Use a UUID or your order/event id.
+- `type` must equal the routing key. `at` is when it happened (ISO-8601, UTC).
+- Delivery is at-least-once. A message that fails validation, or keeps failing, is dead-lettered to `flowgate.event-bridge.dead` (exchange `flowgate.dlx`); the platform team watches that queue. **A dead-lettered `order.completed` is a session slot that is never freed**, so alert on it.
+
+### 13.1 What Tazkarti publishes (to exchange `tazkarti`)
+
+#### `tazkarti.order.completed`
+
+Publish once per **successfully completed order** (payment confirmed), from your order service, not from the web layer. FlowGate then marks the visitor's queue item completed, frees the concurrency-cap slot of fixed sessions and drops the notification opt-in.
+
+```json
+{
+  "id": "0b2f6c0e-5e0a-4f4e-9d8e-6c0f5a3d1b11",
+  "type": "tazkarti.order.completed",
+  "at": "2026-03-01T18:42:07.512Z",
+  "data": {
+    "roomId": "cup-final-2026",
+    "eventId": "evt-48213",
+    "flowgateQid": "mYq3Zp0xT1c8mQy4Rk2VdA",
+    "userId": "u-77120",
+    "orderId": "ord-9931204"
+  }
+}
+```
+
+| Field | Required | Notes |
+|---|---|---|
+| `orderId` | yes | Non-empty string (max 256). Audit only. |
+| `roomId` **or** `eventId` | one of them | `roomId`: the FlowGate room id (`^[a-z0-9][a-z0-9-]{1,62}$`). `eventId`: the room's `tazkartiEventId`; the message then applies to **every published room of that event**. Prefer `roomId` when you have it (see below). |
+| `flowgateQid` **or** `userId` | one of them | See the next paragraph. `flowgateQid` is 16 to 64 characters of `A-Za-z0-9_-`. |
+
+**Anonymous checkouts MUST send `flowgateQid`** (review #121). For a logged-in visitor in an identity room (`identityPolicy: "required"`, or `"optional"` with a logged-in visitor) FlowGate derives the same `qid` from `userId`, so `userId` alone is enough. An **anonymous** visitor's `qid` is random and cannot be derived, so a message with neither a `flowgateQid` nor a `userId` is rejected (dead-lettered) and the visitor's slot stays occupied until the session expires. If you have both, send both: `flowgateQid` wins.
+
+**Where your site gets the `qid`.** The connector does not (yet) hand the `qid` to your application code as a field; read it from the session the connector already validated on the request, in this order:
+
+1. The session cookie `flowgate_s_<roomId>` (cookie sessions), or the request header `x-flowgate-session` (native/header sessions). The value is `v1.<kid>.<rid>.<qid>.<iat>.<sv>.<sm>.<rt>.<idh>.<mac>`: ten dot-separated parts, none of which contains a dot. **`qid` is the 4th part and `rid` (your `roomId`) the 3rd.** The connector has already verified the MAC on this same request (a request with an invalid session never reaches your handler in `enforce` mode), so your order handler only splits the string; do not trust a cookie from any other source. Read it when the checkout request is made and keep it with the order (for example in the cart or order row), because the payment confirmation may arrive from a webhook with no cookie.
+2. The admission token (`flowgate_token`, claims `qid`, `rid`, `jti`...) exists only on the first request after the queue; the connector strips it with a `302`, so do not use it.
+
+Two cases where there is **no queue item** to complete, so do not send a `flowgateQid`: `rt` (8th part) = `timeout` (a fail-open pass of a safety-net room; the `qid` part is the literal `timeout`), and no session at all (the matched URL was not protected). For those, send `userId` if the visitor is logged in, otherwise do not publish the event (it would only be dead-lettered). For `rt` = `exempt` (a linked room's pass) send the `roomId` and `qid` from the same cookie.
+
+#### `tazkarti.checkout.health`
+
+Publish **at least every 15 seconds per checkout back end** while a room that uses dynamic outflow is open (`dynamicOutflow.backend` must equal `backend`). FlowGate keeps the latest row per back end and treats health older than the room's `staleAfterSec` (30 to 600 s, set per room) as **stale**: the outflow is then held, not raised, and the metric `flowgate_dynamic_outflow_stale` goes to 1. So the cadence must be well under `staleAfterSec`: aim for 10 to 15 s, never more than 15 s.
+
+```json
+{
+  "id": "5d7e1c0a-3b52-47d5-bb9e-0a6a9c1f6d10",
+  "type": "tazkarti.checkout.health",
+  "at": "2026-03-01T18:42:15.000Z",
+  "data": { "backend": "checkout-main", "p95Ms": 640, "errorRate": 0.004, "windowSec": 30 }
+}
+```
+
+`p95Ms` is the 95th percentile of checkout latency in milliseconds over the last `windowSec` seconds (integer 1 to 86400), `errorRate` the fraction of failed requests in the same window (0 to 1, not a percentage). A stale or older `at` never overwrites a newer row.
+
+#### `tazkarti.event.soldout`
+
+Publish when an event has **no inventory left**. Every published room whose `tazkartiEventId` equals `eventId` receives a `post` command (the room ends) and an audit row `room.command` by `event-bridge`. Repeating it is harmless.
+
+```json
+{
+  "id": "9a41f8b2-0c6d-4a0e-8f3d-52a1d3b7c9e4",
+  "type": "tazkarti.event.soldout",
+  "at": "2026-03-01T19:10:44.101Z",
+  "data": { "eventId": "evt-48213" }
+}
+```
+
+Publish it only when sold out really is final: it ends the rooms of the event.
+
+### 13.2 What FlowGate emits (exchange `flowgate`)
+
+Bind your own durable queue to exchange `flowgate` with the routing keys you need, for example `flowgate.visitor.notify` for the notification service and `flowgate.room.#` for dashboards. Dedupe on `id` (delivery is at-least-once). Notify and minute-stats ids are derived from the visitor or the room and minute, so a re-emit after a controller takeover carries the same `id`. A phase change may be emitted again after a takeover under a different `id`: ignore a transition whose `to` you already hold.
+
+#### `flowgate.room.phase_changed`
+
+Emitted by the flow controller whenever a room's phase changes (`idle`, `pre`, `queue`, `paused`, `post`, `dormant`; `from` is `null` for the first observation of a room).
+
+```json
+{
+  "id": "6f1d7c2e-8a3b-5c4d-9e0f-1a2b3c4d5e6f",
+  "type": "flowgate.room.phase_changed",
+  "at": "2026-03-01T18:00:00.250Z",
+  "data": { "roomId": "cup-final-2026", "from": "pre", "to": "queue", "tazkartiEventId": "evt-48213" }
+}
+```
+
+#### `flowgate.room.stats.minute`
+
+One per room per closed minute while the controller leads it (the same row as `room_stats_minute`, which the console reads). Counters are for the minute, gauges are at its end; `waitP50Sec` and `waitP95Sec` are `null` when nobody was redeemed in the minute.
+
+```json
+{
+  "id": "c0a8e6d4-2f31-5b7a-8d90-3e4f5a6b7c8d",
+  "type": "flowgate.room.stats.minute",
+  "at": "2026-03-01T18:43:00.020Z",
+  "data": {
+    "roomId": "cup-final-2026",
+    "minute": "2026-03-01T18:42:00.000Z",
+    "enqueued": 18240,
+    "redeemed": 598,
+    "cancelled": 112,
+    "completed": 431,
+    "rejectedPow": 35,
+    "rejectedCaptcha": 4,
+    "rejectedRule": 220,
+    "queueSize": 91210,
+    "theta": 4503599627373000,
+    "outflowTargetPerMin": 600,
+    "outflowEffectivePerMin": 450,
+    "redeemThrottled": 7,
+    "waitP50Sec": 312,
+    "waitP95Sec": 1180
+  }
+}
+```
+
+`theta` is an integer below 2^53 (cohort keys below 2^52, FIFO keys 2^52 + sequence): read it as a JSON number in a language with 64-bit integers or doubles, never as a 32-bit int. `outflowTargetPerMin` is the configured (or AIMD-effective) target and `outflowEffectivePerMin` what was actually admitted in the minute.
+
+#### `flowgate.visitor.notify`
+
+For **Tazkarti's notification service** (D13): FlowGate does not send push or SMS itself. It emits one event per opted-in visitor, once per `kind`, when the visitor is close to their turn. Only logged-in visitors can opt in, which is why `userId` is always set.
+
+- `turn_near`: fewer than the room's `notify.leadSec` seconds of outflow separate the visitor from θ. `etaSec` is the estimated seconds until eligible.
+- `eligible`: the visitor's turn has come (`etaSec` is 0). With `leadSec = 0` only this kind is sent.
+
+```json
+{
+  "id": "3b9d5e7f-1c2a-5d4e-8f6a-7b8c9d0e1f2a",
+  "type": "flowgate.visitor.notify",
+  "at": "2026-03-01T18:51:20.400Z",
+  "data": {
+    "roomId": "cup-final-2026",
+    "tazkartiEventId": "evt-48213",
+    "userId": "u-77120",
+    "kind": "turn_near",
+    "etaSec": 118,
+    "resumeUrl": "https://queue.tazkarti.com/r/cup-final-2026"
+  }
+}
+```
+
+Send the visitor to `resumeUrl` from the notification; the queue page takes it from there (the event carries no admission token: the visitor still redeems through the page). `order.completed` removes the visitor's notification opt-in.

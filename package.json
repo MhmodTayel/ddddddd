@@ -12,6 +12,7 @@
     "typecheck": "pnpm -r --if-present typecheck",
     "lint": "biome check .",
     "format": "biome format --write .",
+    "dev:clean": "pnpm --filter @flowgate/db dev:clean",
     "infra:up": "docker compose -f infra/docker-compose.yml up -d",
     "infra:down": "docker compose -f infra/docker-compose.yml down",
     "infra:ha:up": "docker compose -f infra/docker-compose.ha.yml up -d",

@@ -21,6 +21,7 @@ import {
   createStack,
   publishIntegrationFor,
   ROOT,
+  retireRoom,
   sleep,
 } from "./stack.ts";
 
@@ -255,6 +256,7 @@ main()
     // `pnpm exec` forks vite: kill the whole process group.
     if (previewProc?.pid) process.kill(-previewProc.pid, "SIGTERM");
     targetServer.close();
+    await retireRoom(pool, redis, rid);
     await pool.end().catch(() => {});
     redis.disconnect();
     setTimeout(() => process.exit(), 500).unref();

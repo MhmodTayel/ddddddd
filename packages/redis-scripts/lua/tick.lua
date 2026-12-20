@@ -3,6 +3,7 @@
 -- ARGV: controllerId, epoch, advanceN, refillTokens, bucketCap, ratePerMs, phaseCmd, maxLogEntries,
 --       [autoPreAtMs, autoT0AtMs, autoEndAtMs]  (wave 2, optional, "" = off),
 --       [dynOutflow]  (wave 6, optional: effective AIMD outflow per minute, persisted in the state hash; "" = unchanged)
+--       [dynOutflowBase]  (wave 7, #126, optional: published outflowPerMin the AIMD start came from, stored as state field dynOutflowBase; "" = unchanged)
 local FIFO_BASE = 4503599627370496
 
 local function fmt(n)
@@ -156,6 +157,9 @@ redis.call("HSET", KEYS[4], "tokens", tokStr, "cap", ARGV[5], "refilledAt", fmt(
 
 if ARGV[12] and ARGV[12] ~= "" then
   redis.call("HSET", KEYS[1], "dynOutflow", ARGV[12])
+end
+if ARGV[13] and ARGV[13] ~= "" then
+  redis.call("HSET", KEYS[1], "dynOutflowBase", ARGV[13])
 end
 redis.call("HSET", KEYS[1], "updatedAt", fmt(now))
 redis.call("HINCRBY", KEYS[1], "sv", 1)

@@ -115,6 +115,8 @@ export interface RedeemParams {
   rebuildTtlMs?: number;
   /** Ticket target, stored on a rebuilt item. */
   tgt?: string;
+  /** Ticket enqueue time (epoch ms; from the ticket's `iat`), stored as `enqAt` on a rebuilt item (#124). */
+  enqAtMs?: number;
   /** Concurrency cap (fixed sessions only): max live sessions; `sessionMs` = fixed session length. */
   cap?: { max: number; sessionMs: number };
 }
@@ -139,6 +141,7 @@ export async function redeem(redis: Redis, p: RedeemParams): Promise<RedeemResul
       p.tgt ?? "",
       p.cap ? String(p.cap.max) : "",
       p.cap ? String(p.cap.sessionMs) : "",
+      p.enqAtMs === undefined ? "" : String(Math.floor(p.enqAtMs)),
     ],
   );
   const f = r.fields;
@@ -195,6 +198,8 @@ export interface TickParams {
   autoEndAtMs?: number | null;
   /** Wave 6: effective AIMD outflow (per minute), persisted as the state field `dynOutflow`. Omit = unchanged. */
   dynOutflowPerMin?: number | null;
+  /** Wave 7 (#126): the published `outflowPerMin` the AIMD start was derived from, state field `dynOutflowBase`. Omit = unchanged. */
+  dynOutflowBase?: number | null;
 }
 export interface RoomStateSnapshot {
   phase: RoomPhase;
@@ -257,6 +262,7 @@ export async function tick(redis: Redis, p: TickParams): Promise<TickResult> {
       p.autoT0AtMs ?? "",
       p.autoEndAtMs ?? "",
       p.dynOutflowPerMin == null ? "" : String(p.dynOutflowPerMin),
+      p.dynOutflowBase == null ? "" : String(p.dynOutflowBase),
     ],
   );
   if (r.status !== "OK") return fail(r);

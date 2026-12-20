@@ -19,6 +19,7 @@ import {
 } from "@flowgate/db";
 import { b64uEncode, type IntegrationRule } from "@flowgate/protocol";
 import { type ConnectorSecret, newKeyringEntry, parseKeyring } from "@flowgate/protocol/node";
+import { deleteRoom } from "@flowgate/redis-scripts";
 import type { Redis } from "ioredis";
 import type { Pool } from "pg";
 
@@ -184,6 +185,21 @@ export async function createAndPublishRoom(pool: Pool, redis: Redis, r: E2eRoom)
     [r.rid, r.powDiff ?? 4, r.tickMs ?? 500, r.burstSec ?? 10],
   );
   await publishRoom(pool, redis, r.rid, "e2e");
+}
+
+/**
+ * Archives a room and deletes its Valkey keys (review #127): the e2e scripts and tests call it on
+ * exit so the shared dev database does not accumulate `published` rooms.
+ */
+export async function retireRoom(pool: Pool, redis: Redis, rid: string): Promise<void> {
+  try {
+    await pool.query("UPDATE room SET status = 'archived', updated_at = now() WHERE id = $1", [
+      rid,
+    ]);
+    await deleteRoom(redis, rid);
+  } catch {
+    // best effort: hygiene must never mask the real result
+  }
 }
 
 /**
