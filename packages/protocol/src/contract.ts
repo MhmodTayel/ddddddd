@@ -303,8 +303,12 @@ export type RoomAccessMode = "public" | "invite";
 
 /**
  * Invite token claims (JWS typ `flowgate-inv+jws`, `invite` keyring, issued by admin-api).
- * `ih` = invite hash = b64u(HMAC-SHA256(pepper, "inv:" + listId + ":" + key)); the same hash the
- * Redis `invites` set holds. Single use: the enqueue call removes `ih` from the set atomically.
+ * `ih` = invite hash = b64u(HMAC-SHA256(FLOWGATE_HASH_PEPPER, "inv:" + rid + ":" + type + ":" + key)),
+ * type = "code" (key = the code upper-cased with spaces and dashes removed), "userId" (key = the
+ * Tazkarti user id from the verified login) or "token" (key = a random 16-byte id per issued token).
+ * The Front API can compute it from what the visitor presents; admin-api (which also needs the
+ * pepper) writes the same hashes to the Redis `invites` set and `invite_entry.key_hash`.
+ * Single use: the enqueue call removes `ih` from the set atomically.
  */
 export interface InviteClaims {
   rid: string;

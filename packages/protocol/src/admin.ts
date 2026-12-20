@@ -59,6 +59,7 @@
  *   token entries are loaded into the room's Redis `invites` set at publish and on every change;
  *   a used invite is removed by the enqueue call. Raw codes are returned ONCE at creation
  *   (generated codes) and never again. `userId` lists hash the Tazkarti user id.
+ * - admin-api needs FLOWGATE_HASH_PEPPER (same value as front-api) to compute invite hashes.
  * - Invite tokens are signed by the `invite` keyring (FLOWGATE_KEYS_INVITE, admin-api signs, front-api
  *   verifies), `exp` ≤ room endAt + 1 day; max 50,000 per request.
  * - `concurrencyCap` requires `sessionMode = "f"` (422 `concurrencyCap.sliding`, review finding #11).
