@@ -761,3 +761,227 @@ describe("exactness", () => {
     expect(t.ok && t.state.raw.theta).toBe(String(FIFO_BASE + 1));
   });
 });
+
+describe("wave 6: invite-only enqueue and notify opt-in", () => {
+  const inviteEnq = (
+    c: Ctx,
+    invite: { mode: "set" | "user"; hash?: string },
+    o: { qid?: string; pow?: { nonce: string; ttlMs: number }; notifyUid?: string } = {},
+  ) =>
+    enqueue(redis, {
+      rid: c.rid,
+      qid: o.qid ?? newQid(),
+      kRand: kRand(),
+      tgt: "x",
+      itemTtlMs: 60_000,
+      invite,
+      pow: o.pow,
+      notifyUid: o.notifyUid,
+    });
+
+  it("no invite hash -> INVITE_REQUIRED; unknown hash -> INVITE_INVALID; nothing is enqueued", async () => {
+    const c = await room("pre");
+    expect(await inviteEnq(c, { mode: "set" })).toMatchObject({
+      ok: false,
+      code: "INVITE_REQUIRED",
+    });
+    expect(await inviteEnq(c, { mode: "set", hash: "nope" })).toMatchObject({
+      ok: false,
+      code: "INVITE_INVALID",
+    });
+    expect(await redis.zcard(roomKeys(c.rid).cohort)).toBe(0);
+  });
+
+  it("a valid hash is single use, in both set and user mode", async () => {
+    const c = await room("pre");
+    await redis.sadd(roomKeys(c.rid).invites, "h1", "h2", "keep");
+    expect(await inviteEnq(c, { mode: "set", hash: "h1" })).toMatchObject({ ok: true });
+    expect(await inviteEnq(c, { mode: "set", hash: "h1" })).toMatchObject({
+      ok: false,
+      code: "INVITE_INVALID",
+    });
+    expect(await inviteEnq(c, { mode: "user", hash: "h2" })).toMatchObject({ ok: true });
+    expect(await redis.smembers(roomKeys(c.rid).invites)).toEqual(["keep"]);
+  });
+
+  it("an idempotent retry of the same qid needs no invite and consumes none", async () => {
+    const c = await room("pre");
+    await redis.sadd(roomKeys(c.rid).invites, "h1", "h2");
+    const qid = newQid();
+    expect(await inviteEnq(c, { mode: "set", hash: "h1" }, { qid })).toMatchObject({ ok: true });
+    expect(await inviteEnq(c, { mode: "set" }, { qid })).toMatchObject({
+      ok: false,
+      code: "ALREADY_IN_QUEUE",
+    });
+    expect(await inviteEnq(c, { mode: "set", hash: "h2" }, { qid })).toMatchObject({
+      code: "ALREADY_IN_QUEUE",
+    });
+    expect(await redis.smembers(roomKeys(c.rid).invites)).toEqual(["h2"]);
+  });
+
+  it("a PoW failure puts the invite back", async () => {
+    const c = await room("pre");
+    await redis.sadd(roomKeys(c.rid).invites, "h1");
+    const pow = { nonce: "inv-n1", ttlMs: 30_000 };
+    await redis.set(powKey(c.rid, "inv-n1"), "1");
+    expect(await inviteEnq(c, { mode: "set", hash: "h1" }, { pow })).toMatchObject({
+      ok: false,
+      code: "CHALLENGE_FAILED",
+    });
+    expect(await redis.sismember(roomKeys(c.rid).invites, "h1")).toBe(1);
+    await redis.del(powKey(c.rid, "inv-n1"));
+    expect(await inviteEnq(c, { mode: "set", hash: "h1" }, { pow })).toMatchObject({ ok: true });
+    expect(await redis.sismember(roomKeys(c.rid).invites, "h1")).toBe(0);
+  });
+
+  it("room phase errors win over invite checks and consume nothing", async () => {
+    const idle = await room("idle");
+    await redis.sadd(roomKeys(idle.rid).invites, "h1");
+    expect(await inviteEnq(idle, { mode: "set", hash: "h1" })).toMatchObject({
+      code: "ROOM_NOT_OPEN",
+    });
+    expect(await redis.sismember(roomKeys(idle.rid).invites, "h1")).toBe(1);
+  });
+
+  it("public rooms ignore an invite hash and never touch the set", async () => {
+    const c = await room("pre");
+    await redis.sadd(roomKeys(c.rid).invites, "h1");
+    const r = await enqueue(redis, {
+      rid: c.rid,
+      qid: newQid(),
+      kRand: kRand(),
+      tgt: "x",
+      itemTtlMs: 60_000,
+      invite: undefined,
+    });
+    expect(r.ok).toBe(true);
+    expect(await redis.sismember(roomKeys(c.rid).invites, "h1")).toBe(1);
+  });
+
+  it("concurrent enqueues with one invite: exactly one wins", async () => {
+    const c = await room("pre");
+    await redis.sadd(roomKeys(c.rid).invites, "only");
+    const rs = await Promise.all(
+      Array.from({ length: 20 }, () => inviteEnq(c, { mode: "set", hash: "only" })),
+    );
+    expect(rs.filter((r) => r.ok)).toHaveLength(1);
+    expect(rs.filter((r) => !r.ok && r.code === "INVITE_INVALID")).toHaveLength(19);
+  });
+
+  it("notifyUid stores uid on the item and indexes the qid by k (cohort and FIFO)", async () => {
+    const c = await room("pre");
+    const pub = async (uid?: string) => {
+      const q = newQid();
+      const res = await enqueue(redis, {
+        rid: c.rid,
+        qid: q,
+        kRand: kRand(),
+        tgt: "x",
+        itemTtlMs: 60_000,
+        notifyUid: uid,
+      });
+      return { q, res };
+    };
+    const a = await pub("u-1");
+    if (!a.res.ok) throw new Error("fail");
+    expect(await redis.hget(itemKey(c.rid, a.q), "uid")).toBe("u-1");
+    expect(Number(await redis.zscore(roomKeys(c.rid).notify, a.q))).toBe(a.res.k);
+    const b = await pub();
+    expect(await redis.hget(itemKey(c.rid, b.q), "uid")).toBeNull();
+    expect(await redis.zscore(roomKeys(c.rid).notify, b.q)).toBeNull();
+    await doTick(c, { cmd: "queue" });
+    const f = await pub("u-2");
+    if (!f.res.ok) throw new Error("fail");
+    expect(f.res.k).toBeGreaterThan(FIFO_BASE);
+    expect(Number(await redis.zscore(roomKeys(c.rid).notify, f.q))).toBe(f.res.k);
+  });
+});
+
+describe("wave 6: concurrency cap on redeem", () => {
+  const capRoom = async (n: number, bucket = { tokens: 100, cap: 100, ratePerMs: 0.01 }) => {
+    const c = await room("pre", bucket);
+    const qids: string[] = [];
+    for (let i = 0; i < n; i++) qids.push((await enq(c)).qid);
+    await doTick(c, { cmd: "queue" });
+    await doTick(c, { advanceN: n });
+    return { c, qids };
+  };
+  const capRedeem = (c: Ctx, qid: string, max: number, sessionMs: number) =>
+    redeem(redis, {
+      rid: c.rid,
+      qid,
+      validityMs: 60_000,
+      maxRedirects: 5,
+      cap: { max, sessionMs },
+    });
+
+  it("refuses with RATE_LIMITED + retryAfterMs when full, leaving the bucket untouched", async () => {
+    const { c, qids } = await capRoom(3);
+    const [a, b, d] = qids as [string, string, string];
+    expect(await capRedeem(c, a, 2, 60_000)).toMatchObject({ ok: true });
+    expect(await capRedeem(c, b, 2, 60_000)).toMatchObject({ ok: true });
+    const tokens = await redis.hget(roomKeys(c.rid).bucket, "tokens");
+    const r = await capRedeem(c, d, 2, 60_000);
+    expect(r).toMatchObject({ ok: false, code: "RATE_LIMITED" });
+    if (r.ok || r.code !== "RATE_LIMITED") throw new Error("unexpected");
+    expect(r.retryAfterMs).toBeGreaterThan(55_000);
+    expect(r.retryAfterMs).toBeLessThanOrEqual(60_000);
+    expect(await redis.hget(roomKeys(c.rid).bucket, "tokens")).toBe(tokens);
+    expect(await redis.hget(itemKey(c.rid, d), "status")).toBe("waiting");
+    expect(await redis.zcard(roomKeys(c.rid).active)).toBe(2);
+  });
+
+  it("a repeat redeem of a live session does not count against itself", async () => {
+    const { c, qids } = await capRoom(2);
+    const [a, b] = qids as [string, string];
+    expect(await capRedeem(c, a, 1, 60_000)).toMatchObject({ ok: true, first: true });
+    expect(await capRedeem(c, a, 1, 60_000)).toMatchObject({ ok: true, first: false });
+    expect(await capRedeem(c, b, 1, 60_000)).toMatchObject({ code: "RATE_LIMITED" });
+  });
+
+  it("expired sessions free a slot; entries older than sessionMs are swept", async () => {
+    const { c, qids } = await capRoom(3);
+    const [a, b, d] = qids as [string, string, string];
+    await capRedeem(c, a, 2, 60_000);
+    await capRedeem(c, b, 2, 60_000);
+    expect(await capRedeem(c, d, 2, 60_000)).toMatchObject({ code: "RATE_LIMITED" });
+    // Age session `a` past its length.
+    await redis.zadd(roomKeys(c.rid).active, Date.now() - 120_000, a);
+    expect(await capRedeem(c, d, 2, 60_000)).toMatchObject({ ok: true });
+    expect(await redis.zscore(roomKeys(c.rid).active, a)).toBeNull();
+  });
+
+  it("no cap means no active tracking", async () => {
+    const { c, qids } = await capRoom(1);
+    expect(await redeemOf(c, qids[0] as string)).toMatchObject({ ok: true });
+    expect(await redis.zcard(roomKeys(c.rid).active)).toBe(0);
+  });
+
+  it("rebuilt items (#81) count toward the cap", async () => {
+    const { c, qids } = await capRoom(2);
+    const [a, b] = qids as [string, string];
+    const k = Number(await redis.hget(itemKey(c.rid, a), "k"));
+    await redis.del(itemKey(c.rid, a));
+    await redis.zrem(roomKeys(c.rid).cohort, a);
+    const r = await redeem(redis, {
+      rid: c.rid,
+      qid: a,
+      ticketK: k,
+      validityMs: 60_000,
+      maxRedirects: 5,
+      rebuildTtlMs: 30_000,
+      tgt: "https://t.example/book",
+      cap: { max: 1, sessionMs: 60_000 },
+    });
+    expect(r).toMatchObject({ ok: true, first: true });
+    expect(await redis.zscore(roomKeys(c.rid).active, a)).not.toBeNull();
+    expect(await capRedeem(c, b, 1, 60_000)).toMatchObject({ code: "RATE_LIMITED" });
+  });
+
+  it("a full cap does not hide other refusals' precedence (not eligible stays not eligible)", async () => {
+    const { c, qids } = await capRoom(1);
+    await capRedeem(c, qids[0] as string, 1, 60_000);
+    const late = (await enq(c)).qid;
+    expect(await capRedeem(c, late, 1, 60_000)).toMatchObject({ code: "NOT_YET_ELIGIBLE" });
+  });
+});

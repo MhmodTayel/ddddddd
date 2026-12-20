@@ -70,6 +70,7 @@ export function createStack(o: StackOptions): Stack {
     FLOWGATE_KEYS_STATE: ring("st"),
     FLOWGATE_KEYS_CHALLENGE: ring("ch"),
     FLOWGATE_KEYS_SNAPSHOT: ring("snap"),
+    FLOWGATE_KEYS_INVITE: ring("inv"),
     FLOWGATE_ROOM_SECRET: secret(),
     FLOWGATE_HASH_PEPPER: pepper,
     // Stable across runs: rooms left in PostgreSQL by earlier runs keep decrypting their reveal keys.

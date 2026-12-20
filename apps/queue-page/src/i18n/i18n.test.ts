@@ -22,3 +22,15 @@ describe("i18n helpers", () => {
     expect(ar.queue.minutes(12, "١٢")).toBe("١٢ دقيقة");
   });
 });
+
+describe("copy parity", () => {
+  const shape = (o: unknown): unknown =>
+    typeof o === "object" && o !== null
+      ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, shape(v)]))
+      : typeof o;
+  it("English and Arabic have the same keys (incl. the invite gate)", async () => {
+    const { en } = await import("./en.ts");
+    expect(shape(ar)).toEqual(shape(en));
+    expect(Object.keys(en.invite)).toContain("notify");
+  });
+});

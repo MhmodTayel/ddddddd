@@ -17,6 +17,7 @@ import {
   HEADERS,
   QUERY_TOKEN,
   type RedeemResponse,
+  type RoomConfigSnapshot,
   type RoomInfo,
   type TicketClaims,
   type TicketStatusResponse,
@@ -53,8 +54,9 @@ import { ATTEST_BODY_LIMIT, challengeBodySchema, registerAttestRoutes } from "./
 import type { CaptchaVerifier } from "./captcha.ts";
 import type { FrontConfig } from "./config.ts";
 import { HttpError, toProblem } from "./errors.ts";
-import type { IdentityVerifier } from "./identity.ts";
+import type { Identity, IdentityVerifier } from "./identity.ts";
 import { IntegrationConfigStore } from "./integrationConfig.ts";
+import { inviteHash, normalizeInviteCode, verifyInviteToken } from "./invite.ts";
 import {
   type EnqueueResult,
   type FailClosedReason,
@@ -352,14 +354,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       throw unavailable(rid, e, reason);
     }
   };
-  /** Runs one Lua script call on the room's instance, timed, with Redis failures failing closed. */
-  const withRedis = async <T>(
+  const runTimed = async <T>(
     rid: string,
+    routed: RoutedRedis,
     script: string,
     fn: (redis: RoutedRedis["redis"]) => Promise<T>,
   ): Promise<T> => {
-    const routed = await routeFor(rid);
-    if (!routed) throw new HttpError("ROOM_NOT_FOUND");
     const t0 = performance.now();
     try {
       return await fn(routed.redis);
@@ -371,6 +371,34 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         { instance: routed.instance, script },
         (performance.now() - t0) / 1000,
       );
+    }
+  };
+  // Overload shedding (runbook F19): at most `redisMaxInflight` concurrent script calls per Valkey
+  // instance and pod. Above it the request is refused (429 + jittered Retry-After), never admitted.
+  const inflightByInstance = new Map<string, number>();
+  /** Runs one Lua script call on the room's instance, timed, with Redis failures failing closed. */
+  const withRedis = async <T>(
+    rid: string,
+    script: string,
+    fn: (redis: RoutedRedis["redis"]) => Promise<T>,
+  ): Promise<T> => {
+    const routed = await routeFor(rid);
+    if (!routed) throw new HttpError("ROOM_NOT_FOUND");
+    // The CDN-cached room state read is exempt: it must keep answering while scripts are shed.
+    if (script === "state") return runTimed(rid, routed, script, fn);
+    const inflight = inflightByInstance.get(routed.instance) ?? 0;
+    if (inflight >= cfg.redisMaxInflight) {
+      metrics.shed.inc({ instance: routed.instance, route: script });
+      throw new HttpError("TOO_MANY_REQUESTS", {
+        message: "server busy, retry shortly",
+        retryAfterSec: randomInt(1, 4),
+      });
+    }
+    inflightByInstance.set(routed.instance, inflight + 1);
+    try {
+      return await runTimed(rid, routed, script, fn);
+    } finally {
+      inflightByInstance.set(routed.instance, (inflightByInstance.get(routed.instance) ?? 1) - 1);
     }
   };
   const requireRoom = async (rid: string): Promise<CachedRoom> => {
@@ -466,6 +494,27 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
   };
 
+  /** Precedence: token, then code, then the verified userId. No invite at all: Lua answers INVITE_REQUIRED. */
+  const resolveInvite = (
+    rid: string,
+    presented: EnqueueRequest["invite"],
+    identity: Identity | null,
+  ): { mode: "set" | "user"; hash?: string } => {
+    if (presented?.token) {
+      const ih = verifyInviteToken(presented.token, cfg.inviteKeyring, rid, nowSec());
+      if (!ih) throw new HttpError("INVITE_INVALID", { message: "invite token rejected" });
+      return { mode: "set", hash: ih };
+    }
+    if (presented?.code) {
+      const key = normalizeInviteCode(presented.code);
+      if (!key) throw new HttpError("INVITE_INVALID", { message: "invite code rejected" });
+      return { mode: "set", hash: inviteHash(cfg.hashPepper, rid, "code", key) };
+    }
+    if (identity)
+      return { mode: "user", hash: inviteHash(cfg.hashPepper, rid, "userId", identity.userId) };
+    return { mode: "set" };
+  };
+
   const ENQUEUE_RESULT: Partial<Record<ApiErrorCode, EnqueueResult>> = {
     CHALLENGE_FAILED: "challenge_failed",
     CAPTCHA_REQUIRED: "captcha_required",
@@ -482,6 +531,19 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     MAX_REDIRECTS: "invalid",
     CANCELLED: "invalid",
     ALREADY_USED: "invalid",
+  };
+  const capIgnoredLogged = new Set<string>();
+  /** The cap applies only to fixed sessions (the server cannot see a sliding session expire). */
+  const concurrencyCap = (rc: RoomConfigSnapshot) => {
+    if (rc.concurrencyCap == null) return undefined;
+    if (rc.sessionMode !== "f") {
+      if (!capIgnoredLogged.has(rc.rid)) {
+        capIgnoredLogged.add(rc.rid);
+        app.log.warn({ rid: rc.rid }, "concurrencyCap ignored: sessionMode is not fixed");
+      }
+      return undefined;
+    }
+    return { max: rc.concurrencyCap, sessionMs: rc.sessionValidityMin * 60_000 };
   };
   const countEnqueue = async (rid: string, fn: () => Promise<EnqueueResponse>) => {
     try {
@@ -576,6 +638,15 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
             target: { type: "string", maxLength: 2048 },
             idempotencyKey: { type: "string", minLength: 1, maxLength: 128 },
             locale: { enum: ["ar", "en"] },
+            invite: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                code: { type: "string", minLength: 1, maxLength: 64 },
+                token: { type: "string", minLength: 1, maxLength: MAX_JWS },
+              },
+            },
+            notify: { type: "boolean" },
           },
         },
       },
@@ -610,12 +681,20 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         }
 
         let idh: string | undefined;
+        let identity: Identity | null = null;
         if (rc.identityPolicy !== "none") {
           const token = bearer(req);
-          const id = token && deps.identity ? await deps.identity.verify(token) : null;
-          if (id) idh = hashIdentity(cfg.hashPepper, id.userId);
+          identity = token && deps.identity ? await deps.identity.verify(token) : null;
+          if (identity) idh = hashIdentity(cfg.hashPepper, identity.userId);
           else if (rc.identityPolicy === "required") throw new HttpError("ROOM_REQUIRES_LOGIN");
         }
+        // Invite-only rooms: resolve the single-use invite hash now (cheap, before the proof of work);
+        // the Lua call consumes it atomically. A verified login can also match a `userId` list.
+        const invite =
+          rc.access === "invite" ? resolveInvite(rid, body.invite, identity) : undefined;
+        // Notification opt-in needs a verified login and a room that offers it; otherwise ignored.
+        const notifyUid =
+          body.notify === true && rc.notify?.enabled && identity ? identity.userId : undefined;
 
         const allowed = verdict?.action === "allow";
         const diff = requiredDiff(ch, rc);
@@ -649,6 +728,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
             tgt: body.target,
             idh,
             iph: ch.ipp,
+            invite,
+            notifyUid,
             itemTtlMs: rc.itemTtlSec * 1000,
             pow: rc.pow.enabled
               ? { nonce: ch.nonce, ttlMs: Math.max(1, ch.exp - nowSec() + 5) * 1000 }
@@ -799,6 +880,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
             // The ticket is verified (signature + exp): a lost item is rebuilt from it (review #81).
             rebuildTtlMs: t.exp * 1000 - Date.now(),
             tgt: t.tgt,
+            cap: concurrencyCap(rc),
           }),
         );
         if (!r.ok) {

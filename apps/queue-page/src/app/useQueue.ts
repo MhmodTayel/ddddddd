@@ -15,7 +15,7 @@ import {
 } from "../domain/viewModel.ts";
 import { DEFAULT_LAYOUT } from "../layout/defaults.ts";
 import { safeLayout } from "../layout/validate.ts";
-import type { QueueController, RedeemError } from "./controller.ts";
+import type { JoinGate, QueueController, RedeemError } from "./controller.ts";
 
 const fallbackInfo = (rid: string): RoomInfo => ({
   rid,
@@ -50,8 +50,24 @@ function idempotencyKey(rid: string): string {
   }
 }
 
-export function useQueue(client: QueueClient, rid: string, target: string): QueueController {
+/** Invite code the visitor typed: normalised like the server does (case, spaces, dashes don't matter). */
+const cleanCode = (code: string) => code.trim();
+
+export function useQueue(
+  client: QueueClient,
+  rid: string,
+  target: string,
+  /** `inv` from the invite link (a signed token), if any. */
+  linkInviteToken: string | null = null,
+): QueueController {
   const [info, setInfo] = useState<RoomInfo>(() => fallbackInfo(rid));
+  // The join waits for the room info: whether it is invite-only decides what we send.
+  const [infoSettled, setInfoSettled] = useState(false);
+  const [inviteToken, setInviteToken] = useState<string | null>(linkInviteToken);
+  const [inviteCode, setInviteCode] = useState<string | null>(null);
+  const [inviteError, setInviteError] = useState<JoinGate["error"]>(null);
+  const [notify, setNotify] = useState(false);
+  const [gateDone, setGateDone] = useState(false);
   const [ticket, setTicket] = useState<QueueTicket | null>(
     () => loadPersisted(rid, Date.now())?.ticket ?? null,
   );
@@ -98,7 +114,8 @@ export function useQueue(client: QueueClient, rid: string, target: string): Queu
         setInfo(i);
         patch({ bookingWindowSec: i.bookingWindowSec });
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => live && setInfoSettled(true));
     return () => {
       live = false;
     };
@@ -150,9 +167,20 @@ export function useQueue(client: QueueClient, rid: string, target: string): Queu
     return () => clearTimeout(id);
   }, []);
 
+  // Join gate: an invite-only room needs a code (unless the link carried a token); a room offering
+  // notifications asks for the choice first, because the opt-in travels with the enqueue call.
+  const needsCode = info.access === "invite" && !inviteToken && !inviteCode;
+  const notifyOffered = info.notifyAvailable === true;
+  const gated = needsCode || (notifyOffered && !gateDone);
+
   // Join: no ticket → challenge (PoW) → enqueue.
   useEffect(() => {
     if (ticket || flags.ended || flags.cancelled || flags.fatalError) return;
+    if (!infoSettled) return;
+    if (gated) {
+      patch({ joinStatus: "invite" });
+      return;
+    }
     // joinNonce re-runs the effect after a retry / captcha token.
     void joinNonce;
     const attempt = ++joinAttempt.current;
@@ -173,6 +201,10 @@ export function useQueue(client: QueueClient, rid: string, target: string): Queu
           target,
           idempotencyKey: idempotencyKey(rid),
           locale: document.documentElement.lang === "ar" ? "ar" : "en",
+          ...(info.access === "invite" && (inviteToken || inviteCode)
+            ? { invite: inviteToken ? { token: inviteToken } : { code: inviteCode as string } }
+            : {}),
+          ...(notifyOffered && notify ? { notify: true } : {}),
         });
         if (attempt !== joinAttempt.current) return;
         const t: QueueTicket = { jws: res.ticket, claims: res.claims };
@@ -189,7 +221,13 @@ export function useQueue(client: QueueClient, rid: string, target: string): Queu
         setPowProgress(null);
         if (attempt !== joinAttempt.current) return;
         const code = e instanceof QueueApiError ? e.code : "NETWORK";
-        if (code === "CAPTCHA_REQUIRED") patch({ joinStatus: "captcha" });
+        if (code === "INVITE_REQUIRED" || code === "INVITE_INVALID") {
+          // Spent, expired or wrong: back to the gate with a clear message; the visitor types a code.
+          setInviteToken(null);
+          setInviteCode(null);
+          setInviteError(code === "INVITE_REQUIRED" ? "required" : "invalid");
+          patch({ joinStatus: "invite" });
+        } else if (code === "CAPTCHA_REQUIRED") patch({ joinStatus: "captcha" });
         else if (code === "ROOM_ENDED") patch({ ended: true });
         else if (code === "NETWORK" || code === "RATE_LIMITED" || code === "ROOM_NOT_OPEN") {
           patch({ offline: code === "NETWORK" });
@@ -207,6 +245,13 @@ export function useQueue(client: QueueClient, rid: string, target: string): Queu
     ticket,
     joinNonce,
     captchaToken,
+    infoSettled,
+    gated,
+    info.access,
+    inviteToken,
+    inviteCode,
+    notify,
+    notifyOffered,
     flags.ended,
     flags.cancelled,
     flags.fatalError,
@@ -302,6 +347,11 @@ export function useQueue(client: QueueClient, rid: string, target: string): Queu
     setK(null);
     setRedeemError(null);
     setCaptchaToken(undefined);
+    // An invite is single use: a new place in an invite-only room needs a new one.
+    setInviteToken(null);
+    setInviteCode(null);
+    setInviteError(null);
+    setGateDone(false);
     setFlags((f) => ({
       ...DEFAULT_FLAGS,
       bookingWindowSec: f.bookingWindowSec,
@@ -319,6 +369,22 @@ export function useQueue(client: QueueClient, rid: string, target: string): Queu
     setJoinNonce((n) => n + 1);
   }, []);
 
+  const submitGate = useCallback((choice: { code?: string; notify: boolean }) => {
+    const code = choice.code === undefined ? "" : cleanCode(choice.code);
+    if (code) {
+      setInviteToken(null);
+      setInviteCode(code);
+    }
+    setInviteError(null);
+    setNotify(choice.notify);
+    setGateDone(true);
+  }, []);
+
+  const gate = useMemo<JoinGate>(
+    () => ({ needsCode, notifyOffered, error: inviteError }),
+    [needsCode, notifyOffered, inviteError],
+  );
+
   return {
     vm,
     info,
@@ -332,6 +398,7 @@ export function useQueue(client: QueueClient, rid: string, target: string): Queu
     powProgress,
     layout,
     layoutReady,
-    actions: { redeem, leave, requeue, retry, submitCaptcha },
+    gate,
+    actions: { redeem, leave, requeue, retry, submitCaptcha, submitGate },
   };
 }

@@ -117,6 +117,22 @@ export const en = {
     captchaUnavailable: "The verification could not be loaded. Please reload the page.",
   },
 
+  invite: {
+    chip: "Invite only",
+    title: "This sale is by invitation",
+    body: "Enter the invite code you received to join the queue. Each code can be used once.",
+    label: "Invite code",
+    placeholder: "e.g. ABCD-1234",
+    join: "Join the queue",
+    required: "Enter your invite code to join.",
+    invalid:
+      "This invite code or link was not accepted. Check it and try again. It may already have been used or have expired.",
+    notifyTitle: "Join the queue",
+    notifyBody: "Choose whether you want a heads-up before your turn.",
+    notify: "Notify me when my turn is near",
+    notifyHint: "Sent to your Tazkarti account. You need to be logged in.",
+  },
+
   welcomeBack: {
     title: "Welcome back",
     body: "Your place in the queue is kept.",

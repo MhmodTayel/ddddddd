@@ -54,6 +54,7 @@ export function makeConfig(over: Record<string, string> = {}): FrontConfig {
     FLOWGATE_KEYS_STATE: ring("sk-1"),
     FLOWGATE_KEYS_CHALLENGE: ring("ck-1"),
     FLOWGATE_KEYS_SNAPSHOT: ring("nk-1"),
+    FLOWGATE_KEYS_INVITE: ring("ik-inv-1"),
     FLOWGATE_ROOM_SECRET: b64uEncode(randomBytes(32)),
     FLOWGATE_HASH_PEPPER: b64uEncode(randomBytes(32)),
     FRONT_INTEGRATION_KEYS: JSON.stringify({
@@ -313,6 +314,8 @@ export async function doEnqueue(
     headers?: Record<string, string>;
     captchaToken?: string;
     idempotencyKey?: string;
+    invite?: { code?: string; token?: string };
+    notify?: boolean;
   } = {},
 ) {
   const headers = { ...CF(o.ip ?? "203.0.113.7"), ...o.headers };
@@ -332,6 +335,8 @@ export async function doEnqueue(
       target: o.target ?? TARGET,
       idempotencyKey,
       ...(o.captchaToken ? { captchaToken: o.captchaToken } : {}),
+      ...(o.invite ? { invite: o.invite } : {}),
+      ...(o.notify !== undefined ? { notify: o.notify } : {}),
     },
   });
   return { res, challenge, solution, headers, idempotencyKey };
