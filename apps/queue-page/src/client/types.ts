@@ -37,6 +37,11 @@ export class QueueApiError extends Error {
 export interface SubscribeHandlers {
   onState(state: RoomStateDoc): void;
   onError(error: unknown, consecutiveFailures: number): void;
+  /**
+   * Seconds until the visitor's turn per the latest accepted state (null/absent = unknown). Review H16:
+   * the poller polls at `min(pollAfterSec, max(1, etaSec / 2))`.
+   */
+  etaSec?(state: RoomStateDoc): number | null;
 }
 export type Unsubscribe = () => void;
 

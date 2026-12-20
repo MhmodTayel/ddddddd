@@ -1,4 +1,5 @@
 import {
+  acceptState,
   backoffDelayMs,
   type ChallengeClaims,
   type ChallengeRequest,
@@ -12,6 +13,7 @@ import {
   type RedeemResponse,
   type RoomInfo,
   type RoomStateDoc,
+  type StateWatermark,
   solvePow,
   type TicketClaims,
   type TicketStatusResponse,
@@ -94,7 +96,7 @@ export class FlowGateClient {
   private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   private readonly retries: number;
   private keys: Promise<KeyMap> | null = null;
-  private highestVersion = new Map<string, number>();
+  private watermarks = new Map<string, StateWatermark>();
   private lastState = new Map<string, RoomStateDoc>();
 
   constructor(private readonly o: FlowGateClientOptions) {
@@ -193,16 +195,17 @@ export class FlowGateClient {
     return (await (await this.http(`/v1/rooms/${enc(rid)}/info`)).json()) as RoomInfo;
   }
 
-  /** Signed state from the CDN-cached endpoint, verified. States older than one already seen are ignored. */
+  /** Signed state from the CDN-cached endpoint, verified. A state with a lower `v` than one already seen is ignored (H5 rule, see `acceptState`). */
   async fetchState(rid: string, signal?: AbortSignal): Promise<RoomStateDoc> {
     const res = await this.http(`/v1/rooms/${enc(rid)}/state`, { signal });
     const token = (await res.text()).trim();
     const state = await this.verifyWithRefresh((k) => verifyStateJws(token, k, this.nowSec()));
     if (state.rid !== rid) throw new FlowGateError("BAD_RESPONSE", "state is for another room");
-    const seen = this.highestVersion.get(rid) ?? -1;
+    // Review H5: drop a lower `v` unless it was issued after the newest doc seen (DR restore).
     const last = this.lastState.get(rid);
-    if (state.v < seen && last) return last; // a stale CDN edge must not move us backwards
-    this.highestVersion.set(rid, state.v);
+    const verdict = acceptState(this.watermarks.get(rid) ?? null, state);
+    if (!verdict.accept && last) return last; // a stale CDN edge must not move us backwards
+    this.watermarks.set(rid, verdict.watermark);
     this.lastState.set(rid, state);
     return state;
   }
@@ -381,7 +384,8 @@ export class FlowGateClient {
         ) {
           return u.status;
         }
-        delay = nextPollDelayMs(u.state.pollAfterSec, this.random);
+        const etaSec = u.status.kind === "waiting" ? u.status.etaSec : null;
+        delay = nextPollDelayMs(u.state.pollAfterSec, this.random, etaSec); // H16
       } catch (e) {
         if (e instanceof FlowGateError && e.code === "ABORTED") throw e;
         if (!isTransient(e) && !(e instanceof FlowGateError && e.code === "BAD_SIGNATURE")) throw e;

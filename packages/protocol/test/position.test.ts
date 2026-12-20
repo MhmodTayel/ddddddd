@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { COHORT_SPACE, FIFO_BASE, type RoomStateDoc } from "../src/contract.ts";
+import { acceptState, pollIntervalSec } from "../src/poll.ts";
 import { computePosition } from "../src/position.ts";
 
 const base: RoomStateDoc = {
@@ -59,5 +60,28 @@ describe("computePosition", () => {
   });
   it("no ETA when no rate", () => {
     expect(computePosition(COHORT_SPACE / 2, { ...base, rateTargetPerMin: 0 }).etaSec).toBeNull();
+  });
+});
+
+describe("poll cadence and state watermark (H16 / H5)", () => {
+  it("pollIntervalSec = min(pollAfterSec, max(1, eta/2))", () => {
+    expect(pollIntervalSec(5, 4)).toBe(2);
+    expect(pollIntervalSec(5, 1)).toBe(1);
+    expect(pollIntervalSec(5, 100)).toBe(5);
+    expect(pollIntervalSec(5, null)).toBe(5);
+    expect(pollIntervalSec(0, undefined)).toBe(1);
+  });
+
+  it("acceptState drops a lower v unless issuedAt is newer than the newest seen", () => {
+    const a = acceptState(null, { v: 10, issuedAt: 100 });
+    expect(a.accept).toBe(true);
+    const stale = acceptState(a.watermark, { v: 9, issuedAt: 90 });
+    expect(stale.accept).toBe(false);
+    expect(stale.watermark).toEqual(a.watermark);
+    const restored = acceptState(a.watermark, { v: 3, issuedAt: 200 });
+    expect(restored.accept).toBe(true);
+    expect(restored.watermark).toEqual({ v: 3, issuedAt: 200 });
+    expect(acceptState(restored.watermark, { v: 4, issuedAt: 150 }).accept).toBe(true); // v >= watermark
+    expect(acceptState(restored.watermark, { v: 2, issuedAt: 150 }).accept).toBe(false);
   });
 });

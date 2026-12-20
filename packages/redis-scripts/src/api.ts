@@ -520,3 +520,19 @@ export async function notifyPop(
   }
   return out;
 }
+
+/**
+ * Review H14: compare-and-set push of a room config snapshot. Writes only when the stored version is
+ * missing or lower than `version`. Returns whether it wrote (false = an equal or newer one is stored).
+ */
+export async function configPush(
+  redis: Redis,
+  p: { rid: string; version: number; json: string },
+): Promise<boolean> {
+  const raw = await runScript(redis, "config-push", [
+    roomKeys(p.rid).config,
+    String(p.version),
+    p.json,
+  ]);
+  return raw[1] === "1";
+}

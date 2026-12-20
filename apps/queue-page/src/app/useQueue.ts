@@ -1,4 +1,4 @@
-import type { LayoutDoc, RoomStateDoc } from "@flowgate/protocol";
+import { computePosition, type LayoutDoc, type RoomStateDoc } from "@flowgate/protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clearPersisted, loadPersisted, savePersisted } from "../client/storage.ts";
 import {
@@ -122,8 +122,12 @@ export function useQueue(
   }, [client, rid, patch]);
 
   // State polling (also without a ticket: a finished room must say so).
+  const kRef = useRef(k);
+  kRef.current = k;
   useEffect(() => {
     return client.subscribe(rid, {
+      // Review H16: poll faster when the visitor's turn is near.
+      etaSec: (doc) => (kRef.current === null ? null : computePosition(kRef.current, doc).etaSec),
       onState: (doc) => {
         const clientNow = Date.now();
         if (Number.isFinite(doc.issuedAt) && Math.abs(doc.issuedAt - clientNow) < 24 * 3600_000) {

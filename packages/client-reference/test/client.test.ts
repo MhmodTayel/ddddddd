@@ -296,10 +296,27 @@ describe("state and waiting", () => {
   });
 
   it("ignores a state older than one already seen (stale CDN edge)", async () => {
-    const docs = [stateDoc({ v: 5, theta: 100 }), stateDoc({ v: 3, theta: 1 })];
+    const docs = [
+      stateDoc({ v: 5, theta: 100, issuedAt: 5000 }),
+      stateDoc({ v: 3, theta: 1, issuedAt: 4000 }),
+    ];
     const h = harness(() => new Response(signState(docs.shift() as RoomStateDoc, sign)));
     expect((await h.client.fetchState(RID)).v).toBe(5);
     expect((await h.client.fetchState(RID)).v).toBe(5);
+  });
+
+  it("accepts a lower v issued after the newest doc seen (DR restore, H5) and resets the watermark", async () => {
+    const docs = [
+      stateDoc({ v: 9, theta: 100, issuedAt: 5000 }),
+      stateDoc({ v: 2, theta: 50, issuedAt: 9000 }), // restore: lower v, newer issuedAt
+      stateDoc({ v: 1, theta: 10, issuedAt: 8000 }), // stale edge copy: lower v, older issuedAt
+      stateDoc({ v: 3, theta: 60, issuedAt: 9500 }),
+    ];
+    const h = harness(() => new Response(signState(docs.shift() as RoomStateDoc, sign)));
+    expect((await h.client.fetchState(RID)).v).toBe(9);
+    expect((await h.client.fetchState(RID)).v).toBe(2);
+    expect((await h.client.fetchState(RID)).v).toBe(2);
+    expect((await h.client.fetchState(RID)).v).toBe(3);
   });
 
   it("polls at pollAfterSec (jittered) until eligible, reporting usersAhead/ETA; backs off on errors", async () => {
@@ -330,7 +347,8 @@ describe("state and waiting", () => {
     expect(final.kind).toBe("eligible");
     expect(updates).toEqual(["waiting:19", "waiting:9", "eligible:"]);
     expect(errors).toEqual([1]);
-    expect(h.sleeps).toEqual([5000, 2000, 5000]); // pollAfter 5 s @ random 0.5; backoff(1) = 2 s
+    // pollAfter 5 s @ random 0.5; backoff(1) = 2 s; 3rd: eta ≈ 9 s → min(5, 9/2) = 4.5 s (H16)
+    expect(h.sleeps).toEqual([5000, 2000, 4500]);
   });
 
   it("aborts promptly", async () => {

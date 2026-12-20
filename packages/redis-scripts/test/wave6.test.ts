@@ -1,6 +1,6 @@
 import { FIFO_BASE } from "@flowgate/protocol";
 import { afterAll, describe, expect, it } from "vitest";
-import { itemKey, notifyPop, roomKeys, tick } from "../src/index.ts";
+import { configPush, itemKey, notifyPop, roomKeys, tick } from "../src/index.ts";
 import { connect, deleteRoom, doTick, enq, setupRoom } from "./helpers.ts";
 
 const redis = connect();
@@ -76,5 +76,27 @@ describe("tick ARGV 12 dynOutflow", () => {
     expect(await redis.hget(roomKeys(c.rid).state, "dynOutflowBase")).toBe("120");
     await tick(redis, { ...base, dynOutflowPerMin: 91 });
     expect(await redis.hget(roomKeys(c.rid).state, "dynOutflowBase")).toBe("120");
+  });
+});
+
+describe("config-push.lua (review H14)", () => {
+  const rid = `cfgpush-${Math.random().toString(36).slice(2, 10)}`;
+  afterAll(async () => {
+    await redis.del(roomKeys(rid).config);
+  });
+  const json = (version: number, tag = "x") => JSON.stringify({ rid, version, tag });
+
+  it("writes when missing or newer; older and equal pushes are no-ops", async () => {
+    expect(await configPush(redis, { rid, version: 3, json: json(3, "a") })).toBe(true);
+    expect(await configPush(redis, { rid, version: 2, json: json(2, "old") })).toBe(false);
+    expect(await configPush(redis, { rid, version: 3, json: json(3, "equal") })).toBe(false);
+    expect(JSON.parse((await redis.get(roomKeys(rid).config)) as string).tag).toBe("a");
+    expect(await configPush(redis, { rid, version: 4, json: json(4, "new") })).toBe(true);
+    expect(JSON.parse((await redis.get(roomKeys(rid).config)) as string).tag).toBe("new");
+  });
+
+  it("overwrites an unreadable stored value", async () => {
+    await redis.set(roomKeys(rid).config, "garbage");
+    expect(await configPush(redis, { rid, version: 1, json: json(1, "fix") })).toBe(true);
   });
 });

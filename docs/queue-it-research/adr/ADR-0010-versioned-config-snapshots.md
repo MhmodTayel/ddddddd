@@ -15,3 +15,10 @@
 ## Consequences
 - **+** Reproducible, auditable and safe rollbacks; control-plane outages are harmless.
 - **−** Changes are eventually consistent, taking at most about 1 s on the data plane and 30 s on connectors.
+
+## Amendment (review H14)
+*Architect-approved wording, taken from the `RoomConfigSnapshot` contract comment.*
+
+- The push into Redis is a **compare-and-set on `version`** (`config-push.lua`): a newer version is never overwritten by an older or equal one, so concurrent publishes and late republishes cannot roll the data plane back.
+- The Redis copy is **not signed**. Redis is inside the data-plane trust boundary: whoever can write it can already rewrite θ and the room state.
+- PostgreSQL `room_config_version` stays the **signed system of record**.

@@ -83,11 +83,15 @@ describe("x-flowgate-republish header (review #86)", () => {
 
 describe("failures are reported and retried in the background", () => {
   function service(redisFails: () => boolean, onSet: () => void) {
+    // The config push is the `config-push` script (review H14), registered through defineCommand.
     const flaky = {
-      set: async () => {
-        onSet();
-        if (redisFails()) throw new Error("redis down");
-        return "OK";
+      defineCommand(name: string) {
+        (this as Record<string, unknown>)[name] = async () => {
+          if (name !== "fg_config_push") return ["OK"];
+          onSet();
+          if (redisFails()) throw new Error("redis down");
+          return ["OK", "1"];
+        };
       },
       publish: async () => 1,
     } as unknown as Redis;

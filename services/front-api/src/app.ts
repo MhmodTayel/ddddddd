@@ -110,6 +110,8 @@ export interface AppDeps {
 const RID = "^[a-z0-9][a-z0-9-]{1,62}$";
 const QID = "^[A-Za-z0-9_-]{22}$";
 const MAX_JWS = 4096;
+/** Review H16: an unknown room is negatively cached for 30 s (state and info). */
+const NOT_FOUND_CACHE = "public, max-age=30";
 const STATE_CACHE = "public, max-age=1, stale-while-revalidate=2, stale-if-error=30";
 
 const ridParams = {
@@ -797,12 +799,24 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   );
 
   // ---------- state / info ----------
+  /** Marks a ROOM_NOT_FOUND from these two read routes as cacheable (negative caching, H16). */
+  const negativeCache = async <T>(reply: FastifyReply, fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 404)
+        reply.header("cache-control", NOT_FOUND_CACHE);
+      throw e;
+    }
+  };
   app.get<{ Params: { rid: string } }>(
     "/v1/rooms/:rid/state",
     { schema: { params: ridParams } },
     async (req, reply) => {
       const rid = req.params.rid;
-      const jws = await withRedis(rid, "state", (redis) => redis.get(roomKeys(rid).stateJws));
+      const jws = await negativeCache(reply, () =>
+        withRedis(rid, "state", (redis) => redis.get(roomKeys(rid).stateJws)),
+      );
       if (!jws) {
         failClosed(rid, "no_state");
         // Fail closed: never invent a state.
@@ -820,7 +834,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     "/v1/rooms/:rid/info",
     { schema: { params: ridParams } },
     async (req, reply): Promise<RoomInfo> => {
-      const c = (await requireRoom(req.params.rid)).config;
+      const c = (await negativeCache(reply, () => requireRoom(req.params.rid))).config;
       reply.header("cache-control", "public, max-age=60");
       return {
         rid: c.rid,

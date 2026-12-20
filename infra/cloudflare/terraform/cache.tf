@@ -23,6 +23,9 @@ resource "cloudflare_ruleset" "flowgate_cache" {
         edge_ttl = {
           mode    = "override_origin"
           default = 1
+          status_code_ttl = [
+            { status_code = 404, value = 30 }, # unknown room: negative caching, matches the origin's max-age=30
+          ]
         }
         browser_ttl = {
           mode = "respect_origin" # origin sends max-age=1, stale-while-revalidate=2, stale-if-error=30
@@ -52,6 +55,9 @@ resource "cloudflare_ruleset" "flowgate_cache" {
         edge_ttl = {
           mode    = "override_origin"
           default = 60
+          status_code_ttl = [
+            { status_code = 404, value = 30 }, # unknown room: negative caching, matches the origin's max-age=30
+          ]
         }
         browser_ttl = {
           mode = "respect_origin"

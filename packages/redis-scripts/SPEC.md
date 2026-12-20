@@ -259,6 +259,14 @@ rank `admittedCohort + n − 1` (`ZRANGE`) while the cohort is intact, `floor((a
 when `cohortQuantile = 1`; FIFO part = `FIFO_BASE + admittedSeq + (n − cohort remaining)`; `n = floor(leadSec × perMin / 60)`;
 never below θ.
 
+### config-push.lua (review H14; control plane, not on the data plane)
+
+KEYS: 1 config. ARGV: 1 version, 2 json. Compare-and-set: `GET config`; when it is missing (or not decodable) or
+its `version` is lower than ARGV 1, `SET config json` and return `{"OK","1"}`; otherwise (equal or newer stored)
+return `{"OK","0",<stored version>}` and leave the key untouched. So two concurrent publishes can never leave the
+older snapshot in Redis, and re-pushing the same version is a no-op. TS wrapper: `configPush(redis, {rid, version, json})`
+(used by `pushSnapshotToRedis`; the pub/sub announce stays in the caller and is sent either way).
+
 ### Dynamic outflow (controller)
 
 Effective outflow is persisted in the room state hash as `dynOutflow` (per minute, decimal string) by the tick

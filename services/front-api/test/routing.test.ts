@@ -91,6 +91,7 @@ describe("per-room instance routing", () => {
       const r = await env.app.inject({ url: `/v1/rooms/nope-room-xyz/${url}` });
       expect(r.statusCode).toBe(404);
       expect(r.json().code).toBe("ROOM_NOT_FOUND");
+      expect(r.headers["cache-control"]).toBe("public, max-age=30"); // negative caching (H16)
     }
   });
 
