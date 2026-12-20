@@ -105,6 +105,7 @@ describe("front metrics (doc 60 §5.1)", () => {
     expect(types.get("flowgate_fail_closed_total")).toBe("counter");
     expect(types.get("flowgate_redis_command_duration_seconds")).toBe("histogram");
     expect(types.get("flowgate_redis_errors_total")).toBe("counter");
+    expect(types.get("flowgate_identity_total")).toBe("counter");
 
     expect(
       find(samples, "flowgate_http_requests_total", {

@@ -1,7 +1,8 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   type AdmissionClaims,
   API_ERROR_STATUS,
+  b64uEncode,
   FIFO_BASE,
   type RedeemResponse,
   type RoomInfo,
@@ -12,6 +13,7 @@ import {
   publicKeyFromJwk,
   signChallenge,
   signConnectorRequest,
+  signIdentityHandoff,
   verifyAdmission,
   verifyState,
   verifyTicket,
@@ -269,6 +271,123 @@ describe("enqueue guards", () => {
     } finally {
       await env2.close();
     }
+  });
+
+  describe("web login hand-off (x-flowgate-identity)", () => {
+    const handoff = (
+      rid: string,
+      o: { sub?: string; iat?: number; exp?: number; secret?: string; kid?: string } = {},
+    ) =>
+      signIdentityHandoff({
+        iid: IID,
+        kid: o.kid ?? "ik1",
+        secret: o.secret ?? IK_SECRET,
+        claims: {
+          v: 1,
+          rid,
+          sub: o.sub ?? "web-user-1",
+          iat: o.iat ?? nowSec(),
+          exp: o.exp ?? nowSec() + 300,
+        },
+      });
+    const idh = (token: string) => ({ "x-flowgate-identity": token });
+    const identityCount = (source: string) => {
+      const m = new RegExp(`flowgate_identity_total\\{source="${source}"\\} (\\d+)`).exec(
+        env.app.metrics.render(),
+      );
+      return m ? Number(m[1]) : 0;
+    };
+
+    it("identifies a web visitor: same user dedupes to the same place; counts as handoff", async () => {
+      const s = await room({ identityPolicy: "required" });
+      const before = identityCount("handoff");
+      const h = idh(handoff(s.rid));
+      const a = await doEnqueue(env, s.rid, { headers: h });
+      expect(a.res.statusCode).toBe(201);
+      const b = await doEnqueue(env, s.rid, { headers: h });
+      expect(b.res.statusCode).toBe(200);
+      expect(b.res.json().existing).toBe(true);
+      expect(b.res.json().qid).toBe(a.res.json().qid);
+      const other = await doEnqueue(env, s.rid, { headers: idh(handoff(s.rid, { sub: "u-2" })) });
+      expect(other.res.json().qid).not.toBe(a.res.json().qid);
+      expect(identityCount("handoff") - before).toBe(3);
+    });
+
+    it("an invalid hand-off is no login, whatever the reason (same answer for all)", async () => {
+      const s = await room({ identityPolicy: "required" });
+      const before = identityCount("invalid");
+      const bad = [
+        handoff("some-other-room"),
+        handoff(s.rid, { exp: nowSec() - 1, iat: nowSec() - 301 }),
+        handoff(s.rid, { exp: nowSec() + 601 }),
+        handoff(s.rid, { secret: b64uEncode(randomBytes(32)) }),
+        handoff(s.rid, { kid: "ik-unknown" }),
+        `${handoff(s.rid).slice(0, -3)}AAA`,
+        "garbage",
+      ];
+      const answers = new Set<string>();
+      for (const token of bad) {
+        const r = await doEnqueue(env, s.rid, { headers: idh(token) });
+        expect(r.res.statusCode).toBe(403);
+        answers.add(r.res.body);
+      }
+      expect(answers.size).toBe(1);
+      expect(JSON.parse([...answers][0] as string).code).toBe("ROOM_REQUIRES_LOGIN");
+      expect(identityCount("invalid") - before).toBe(bad.length);
+    });
+
+    it("optional rooms treat an invalid hand-off as anonymous; none-policy rooms ignore it", async () => {
+      const opt = await room({ identityPolicy: "optional" });
+      const r = await doEnqueue(env, opt.rid, { headers: idh("garbage") });
+      expect(r.res.statusCode).toBe(201);
+      const none = await room({ identityPolicy: "none" });
+      const n = await doEnqueue(env, none.rid, { headers: idh(handoff(none.rid)) });
+      expect(n.res.statusCode).toBe(201);
+      expect(
+        verifyTicket(n.res.json().ticket, {
+          keys: env.config.keyrings.ticket.verify,
+          nowSec: nowSec(),
+        }).idh,
+      ).toBeUndefined();
+    });
+
+    it("a valid bearer JWT wins over the hand-off", async () => {
+      const { jwks, sign } = fakeJwks("ES256");
+      const identity = new JwksIdentityVerifier("http://jwks.test/k", () => env2.clock.now, jwks);
+      const env2 = await setupEnv({ identity });
+      try {
+        const s = await seedRoom(env2, { identityPolicy: "required" });
+        rooms.push(s.rid);
+        const jwt = sign({ sub: "jwt-user", exp: Math.floor(env2.clock.now / 1000) + 600 });
+        const viaJwt = await doEnqueue(env2, s.rid, {
+          headers: { authorization: `Bearer ${jwt}` },
+        });
+        const both = await doEnqueue(env2, s.rid, {
+          headers: { authorization: `Bearer ${jwt}`, ...idh(handoff(s.rid, { sub: "web-user" })) },
+        });
+        expect(both.res.statusCode).toBe(200);
+        expect(both.res.json().qid).toBe(viaJwt.res.json().qid);
+        // An invalid bearer does not block a valid hand-off.
+        const fallback = await doEnqueue(env2, s.rid, {
+          headers: {
+            authorization: "Bearer junk.x.y",
+            ...idh(handoff(s.rid, { sub: "web-user" })),
+          },
+        });
+        expect(fallback.res.statusCode).toBe(201);
+      } finally {
+        await env2.close();
+      }
+    });
+
+    it("CORS preflight allows the header", async () => {
+      const pre = await env.app.inject({
+        method: "OPTIONS",
+        url: "/v1/rooms/x/enqueue",
+        headers: { origin: "https://queue.example", "access-control-request-method": "POST" },
+      });
+      expect(pre.headers["access-control-allow-headers"]).toContain("x-flowgate-identity");
+    });
   });
 
   it("rejects a replayed PoW challenge", async () => {

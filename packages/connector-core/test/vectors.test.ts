@@ -1,5 +1,5 @@
 import type { IntegrationConfigSnapshot, TryPassRequest } from "@flowgate/protocol";
-import { hashIpPrefix, publicKeyFromJwk } from "@flowgate/protocol/node";
+import { hashIpPrefix, publicKeyFromJwk, verifyIdentityHandoff } from "@flowgate/protocol/node";
 import { describe, expect, it } from "vitest";
 import { buildVectors } from "../scripts/vectors-build.ts";
 import {
@@ -83,6 +83,18 @@ describe("decision conformance vectors", () => {
       }
       expect(consumed).toEqual(exp.consumed ?? []);
       expect(cancelled).toEqual(exp.cancelled ?? []);
+    });
+  }
+});
+
+describe("identity hand-off conformance vectors", () => {
+  const { keys, cases } = vectors.identityHandoff;
+  const keyMap = new Map([[keys.iid, keys.keys as ConnectorContext["integrationKeys"]]]);
+  for (const c of cases) {
+    it(c.name, () => {
+      expect(
+        verifyIdentityHandoff(c.token, { keys: keyMap, rid: c.rid, nowSec: vectors.nowSec }),
+      ).toEqual(c.expect);
     });
   }
 });

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { JWS_TYP } from "@flowgate/protocol";
-import { signJws, verifyTicket } from "@flowgate/protocol/node";
+import { signIdentityHandoff, signJws, verifyTicket } from "@flowgate/protocol/node";
 import { roomKeys } from "@flowgate/redis-scripts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { JwksIdentityVerifier } from "../src/identity.ts";
@@ -10,6 +10,8 @@ import {
   ctlTick,
   doEnqueue,
   type Env,
+  IID,
+  IK_SECRET,
   makeConfig,
   seedRoom,
   setupEnv,
@@ -252,6 +254,47 @@ describe("notify opt-in", () => {
       expect(r.res.statusCode).toBe(201);
       expect(await e.redis.zcard(roomKeys(rid).notify)).toBe(0);
     });
+  });
+});
+
+describe("web login hand-off feeds invites and notifications", () => {
+  const web = (rid: string, sub: string) => ({
+    "x-flowgate-identity": signIdentityHandoff({
+      iid: IID,
+      kid: "ik1",
+      secret: IK_SECRET,
+      claims: { v: 1, rid, sub, iat: nowSec(), exp: nowSec() + 300 },
+    }),
+  });
+
+  it("userId invite lists match a hand-off login", async () => {
+    const s = await room({ identityPolicy: "optional" });
+    await env.redis.sadd(invitesOf(s.rid), ih(s.rid, "userId", "u-listed"));
+    expect((await doEnqueue(env, s.rid)).res.json().code).toBe("INVITE_REQUIRED");
+    const stranger = await doEnqueue(env, s.rid, { headers: web(s.rid, "u-other") });
+    expect(stranger.res.json().code).toBe("INVITE_INVALID");
+    const ok = await doEnqueue(env, s.rid, { headers: web(s.rid, "u-listed") });
+    expect(ok.res.statusCode).toBe(201);
+    expect(await env.redis.scard(invitesOf(s.rid))).toBe(0);
+  });
+
+  it("a hand-off for another room does not match", async () => {
+    const s = await room({ identityPolicy: "optional" });
+    await env.redis.sadd(invitesOf(s.rid), ih(s.rid, "userId", "u-listed"));
+    const r = await doEnqueue(env, s.rid, { headers: web("another-room", "u-listed") });
+    expect(r.res.json().code).toBe("INVITE_REQUIRED");
+  });
+
+  it("notify opt-in works with a hand-off login", async () => {
+    const s = await seedRoom(env, {
+      identityPolicy: "optional",
+      notify: { enabled: true, leadSec: 60 },
+    });
+    rooms.push(s.rid);
+    const r = await doEnqueue(env, s.rid, { headers: web(s.rid, "user-9"), notify: true });
+    expect(r.res.statusCode).toBe(201);
+    const { qid } = r.res.json<{ qid: string }>();
+    expect(await env.redis.hget(`flowgate:{${s.rid}}:q:${qid}`, "uid")).toBe("user-9");
   });
 });
 

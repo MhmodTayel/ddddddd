@@ -103,6 +103,10 @@ export class FrontMetrics {
     "flowgate_shed_total",
     "Data-plane requests answered 429 because the per-instance in-flight limit was reached",
   );
+  readonly identity = new Counter(
+    "flowgate_identity_total",
+    "Enqueue identity resolution in rooms that use the login, by source (jwt, handoff, none, invalid)",
+  );
   readonly redisErrors = new Counter("flowgate_redis_errors_total", "Failed Redis script calls");
 
   render(): string {
@@ -117,6 +121,7 @@ export class FrontMetrics {
       this.redisErrors,
       this.shed,
       this.tryPass,
+      this.identity,
     ])
       m.render(out);
     return `${out.join("\n")}\n`;

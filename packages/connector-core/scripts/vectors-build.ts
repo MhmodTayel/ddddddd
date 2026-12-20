@@ -5,6 +5,8 @@ import {
   type ConnectorRoomConfig,
   cookieName,
   HEADERS,
+  IDENTITY_HANDOFF_FRAGMENT,
+  type IdentityHandoffClaims,
   type IntegrationConfigSnapshot,
   type IntegrationRule,
   queueUrl,
@@ -15,6 +17,7 @@ import {
   hashIdentity,
   jwks,
   signAdmission,
+  signIdentityHandoff,
 } from "@flowgate/protocol/node";
 
 const fill = (start: number, n = 32): Uint8Array =>
@@ -88,6 +91,8 @@ const snapshot: IntegrationConfigSnapshot = {
       room({ rid: "match-single", singleUseAdmission: true, consumeFailPolicy: "closed" }),
       room({ rid: "match-single-open", singleUseAdmission: true, consumeFailPolicy: "open" }),
       room({ rid: "match-ident", identityRequired: true }),
+      room({ rid: "match-handoff", identityHandoff: true }),
+      room({ rid: "match-handoff-req", identityRequired: true, identityHandoff: true }),
       room({ rid: "match-linked", linkedRoomIds: ["match-1"] }),
       room({ rid: "match-disabled", enabled: false }),
       room({ rid: "match-safety", mode: "safety_net", safetyNet: SAFETY_OPEN }),
@@ -119,6 +124,8 @@ const snapshot: IntegrationConfigSnapshot = {
     prefixRule("single", "/single/", { type: "queue", rid: "match-single" }),
     prefixRule("single-open", "/single-open/", { type: "queue", rid: "match-single-open" }),
     prefixRule("ident", "/ident/", { type: "queue", rid: "match-ident" }),
+    prefixRule("handoff", "/handoff/", { type: "queue", rid: "match-handoff" }),
+    prefixRule("handoff-req", "/handoff-req/", { type: "queue", rid: "match-handoff-req" }),
     prefixRule("linked", "/linked/", { type: "queue", rid: "match-linked" }),
     prefixRule("disabled", "/disabled/", { type: "queue", rid: "match-disabled" }),
     prefixRule("safety-done", "/safety-done", { type: "cancel", rid: "match-safety" }),
@@ -168,6 +175,11 @@ const snapshot: IntegrationConfigSnapshot = {
     },
   ],
 };
+
+const vectorKeys = () => [
+  { kid: "ik-1", secret: b64uEncode(ik1), status: "active" as const },
+  { kid: "ik-0", secret: b64uEncode(ik0), status: "retired" as const },
+];
 
 // ---------- helpers that build expectations independently of the engine ----------
 const cookieValue = (
@@ -735,6 +747,86 @@ export function buildVectors() {
     expect: { decision: PASS },
   });
 
+  // --- web login hand-off (wave 7): #idt=<token> on the queue URL, never for native clients ---
+  const handoff = (rid: string, sub = "user-42") =>
+    `#${IDENTITY_HANDOFF_FRAGMENT}=${signIdentityHandoff({
+      iid: snapshot.iid,
+      kid: "ik-1",
+      secret: b64uEncode(ik1),
+      claims: { v: 1, rid, sub, iat: NOW, exp: NOW + 300 },
+    })}`;
+  const H = `${BASE}/handoff/book`;
+  add({
+    name: "hand-off: browser redirect carries #idt for a logged-in user",
+    request: nav(H, { userId: "user-42" }),
+    expect: {
+      decision: {
+        ...redirectQueue("match-handoff", H),
+        location: toQueue("match-handoff", H) + handoff("match-handoff"),
+      },
+    },
+  });
+  add({
+    name: "hand-off: AJAX x-flowgate-redirect carries #idt",
+    request: api(`${BASE}/handoff/api/seats`, {
+      headers: { accept: "application/json", [HEADERS.ajax]: `${BASE}/handoff/page` },
+      userId: "user-42",
+    }),
+    expect: {
+      decision: {
+        type: "ajax-queue",
+        status: 200,
+        responseHeaders: {
+          ...NO_STORE,
+          [HEADERS.redirect]:
+            toQueue("match-handoff", `${BASE}/handoff/page`) + handoff("match-handoff"),
+          "access-control-expose-headers": HEADERS.redirect,
+        },
+      },
+    },
+  });
+  add({
+    name: "hand-off: native client gets no #idt (it sends its bearer JWT)",
+    request: api(`${BASE}/handoff/api/seats`, {
+      headers: { accept: "application/json", "x-flowgate-client": "native" },
+      userId: "user-42",
+    }),
+    expect: {
+      decision: {
+        type: "native-queue",
+        status: 403,
+        responseHeaders: { ...NO_STORE, [HEADERS.queue]: "match-handoff" },
+        body: {
+          code: "QUEUE_REQUIRED",
+          rid: "match-handoff",
+          enqueueUrl: `${QBASE}/v1/rooms/match-handoff/enqueue`,
+        },
+      },
+    },
+  });
+  add({
+    name: "hand-off: visitor not logged in → plain queue URL",
+    request: nav(H),
+    expect: { decision: redirectQueue("match-handoff", H) },
+  });
+  add({
+    name: "hand-off: room without identityHandoff never gets #idt",
+    request: nav(M1, { userId: "user-42" }),
+    expect: { decision: redirectQueue("match-1", M1) },
+  });
+  add({
+    name: "hand-off: identity-required room, same user id as claims.sub",
+    request: nav(`${BASE}/handoff-req/book`, { userId: "user-7" }),
+    expect: {
+      decision: {
+        ...redirectQueue("match-handoff-req", `${BASE}/handoff-req/book`),
+        location:
+          toQueue("match-handoff-req", `${BASE}/handoff-req/book`) +
+          handoff("match-handoff-req", "user-7"),
+      },
+    },
+  });
+
   // --- cancel ---
   const D = `${BASE}/order/done`;
   add({
@@ -969,6 +1061,85 @@ export function buildVectors() {
     },
   });
 
+  const claimsOf = (
+    rid: string,
+    over: Partial<IdentityHandoffClaims> = {},
+  ): IdentityHandoffClaims => ({
+    v: 1,
+    rid,
+    sub: "user-42",
+    iat: NOW - 10,
+    exp: NOW + 290,
+    ...over,
+  });
+  const idt = (c: IdentityHandoffClaims, o: { kid?: string; secret?: Uint8Array } = {}): string =>
+    signIdentityHandoff({
+      iid: "tz-web",
+      kid: o.kid ?? "ik-1",
+      secret: b64uEncode(o.secret ?? ik1),
+      claims: c,
+    });
+  const [h0, h1, h2, h3] = idt(claimsOf("match-handoff")).split(".") as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  // Expectations are written by hand (`ok` = the claims that were signed), not read back from the verifier.
+  const forged = b64uEncode(
+    new TextEncoder().encode(JSON.stringify(claimsOf("match-handoff", { sub: "admin" }))),
+  );
+  const hcase = (
+    name: string,
+    token: string,
+    ok: IdentityHandoffClaims | null,
+    rid = "match-handoff",
+  ) => ({ name, rid, token, expect: ok });
+  const identityHandoff = {
+    description:
+      "Wave 7 web login hand-off: verify `token` for room `rid` at `nowSec` with `keys` (iid, kid, secret). expect = claims, or null for anything invalid. MAC input = 'flowgate-idt.v1.' + iid + '.' + kid + '.' + b64u(claims JSON), HMAC-SHA256 with the base64url-decoded secret.",
+    keys: { iid: "tz-web", keys: vectorKeys() },
+    cases: [
+      hcase("valid, active key", idt(claimsOf("match-handoff")), claimsOf("match-handoff")),
+      hcase(
+        "valid, retired key",
+        idt(claimsOf("match-handoff"), { kid: "ik-0", secret: ik0 }),
+        claimsOf("match-handoff"),
+      ),
+      hcase(
+        "valid at exp",
+        idt(claimsOf("match-handoff", { exp: NOW })),
+        claimsOf("match-handoff", { exp: NOW }),
+      ),
+      hcase("expired by one second", idt(claimsOf("match-handoff", { exp: NOW - 1 })), null),
+      hcase("other room", idt(claimsOf("match-handoff")), null, "match-1"),
+      hcase(
+        "lifetime 601 s",
+        idt(claimsOf("match-handoff", { iat: NOW - 1, exp: NOW + 600 })),
+        null,
+      ),
+      hcase(
+        "lifetime 600 s",
+        idt(claimsOf("match-handoff", { iat: NOW, exp: NOW + 600 })),
+        claimsOf("match-handoff", { iat: NOW, exp: NOW + 600 }),
+      ),
+      hcase("exp not after iat", idt(claimsOf("match-handoff", { iat: NOW, exp: NOW })), null),
+      hcase("empty sub", idt(claimsOf("match-handoff", { sub: "" })), null),
+      hcase("unknown kid", idt(claimsOf("match-handoff"), { kid: "ik-9" }), null),
+      hcase(
+        "signed with another secret",
+        idt(claimsOf("match-handoff"), { secret: ikStranger }),
+        null,
+      ),
+      hcase("unknown integration", `other.${h1}.${h2}.${h3}`, null),
+      hcase("tampered claims", `${h0}.${h1}.${forged}.${h3}`, null),
+      hcase("three segments", `${h0}.${h1}.${h2}`, null),
+      hcase("five segments", `${h0}.${h1}.${h2}.${h3}.x`, null),
+      hcase("padded base64url", `${h0}.${h1}.${h2}=.${h3}`, null),
+      hcase("not a token", "garbage", null),
+    ],
+  };
+
   return {
     description:
       "FlowGate connector-core decision conformance vectors. Generated by scripts/gen-vectors.ts. Do not edit by hand. Adapters (NGINX, Workers) must produce the same decision for each case.",
@@ -985,5 +1156,6 @@ export function buildVectors() {
     },
     snapshot,
     cases,
+    identityHandoff,
   };
 }

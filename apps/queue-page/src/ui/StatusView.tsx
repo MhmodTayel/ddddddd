@@ -419,13 +419,16 @@ function Offline() {
   const vm = ctrl.vm;
   if (vm.kind !== "error_offline") return null;
   const fatal = vm.reason === "fatal";
+  const login = fatal && vm.code === "ROOM_REQUIRES_LOGIN";
+  const fatalTitle = login ? t.offline.loginTitle : t.offline.fatalTitle;
+  const fatalBody = login ? t.offline.loginBody : t.offline.fatalBody;
   return (
-    <div className="space-y-4">
+    <div className="space-y-4" data-error-code={fatal ? (vm.code ?? undefined) : undefined}>
       <Alert status="warning">
         <Alert.Indicator />
         <Alert.Content>
-          <Alert.Title>{fatal ? t.offline.fatalTitle : copy("offline.title")}</Alert.Title>
-          <Alert.Description>{fatal ? t.offline.fatalBody : t.offline.body}</Alert.Description>
+          <Alert.Title>{fatal ? fatalTitle : copy("offline.title")}</Alert.Title>
+          <Alert.Description>{fatal ? fatalBody : t.offline.body}</Alert.Description>
         </Alert.Content>
       </Alert>
       {vm.lastUsersAhead !== null && ctrl.info.showUsersAhead ? (

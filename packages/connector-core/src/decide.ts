@@ -5,6 +5,7 @@ import {
   type ConnectorRoomConfig,
   cookieName,
   HEADERS,
+  IDENTITY_HANDOFF_FRAGMENT,
   QUERY_TOKEN,
   queueUrl,
   type TryPassRequest,
@@ -15,6 +16,7 @@ import {
   hashIpPrefix,
   parseSessionCookie,
   type SessionCookieFields,
+  signIdentityHandoff,
   verifyAdmission,
 } from "@flowgate/protocol/node";
 import { clearCookie, serializeSetCookie } from "./cookie.ts";
@@ -30,6 +32,9 @@ import {
 } from "./types.ts";
 
 const NO_STORE = { "cache-control": "no-store" } as const;
+
+/** Lifetime of the web login hand-off appended to the queue URL (contract max is 600). */
+const IDENTITY_HANDOFF_TTL_SEC = 300;
 
 /** Linked-room pass (double-queue exemption, F15). */
 const EXEMPT_REASON: AdmissionReason = "exempt";
@@ -65,18 +70,20 @@ function readToken(req: ConnectorRequest, url: URL): string | undefined {
 interface Keys {
   activeKid: string;
   activeKey: Uint8Array;
+  /** The active secret as configured (base64url), for the identity hand-off. */
+  activeSecret: string;
   verify: Map<string, Uint8Array>;
 }
 function buildKeys(ctx: ConnectorContext): Keys {
   const verify = new Map<string, Uint8Array>();
-  let active: { kid: string; key: Uint8Array } | undefined;
+  let active: { kid: string; key: Uint8Array; secret: string } | undefined;
   for (const s of ctx.integrationKeys) {
     const key = b64uDecode(s.secret);
     verify.set(s.kid, key);
-    if (s.status === "active") active = { kid: s.kid, key };
+    if (s.status === "active") active = { kid: s.kid, key, secret: s.secret };
   }
   if (!active) throw new Error("integrationKeys has no active key");
-  return { activeKid: active.kid, activeKey: active.key, verify };
+  return { activeKid: active.kid, activeKey: active.key, activeSecret: active.secret, verify };
 }
 
 interface Env {
@@ -160,7 +167,36 @@ const pass = (
 ): Decision => ({ type: "pass", ...s });
 
 // ---------- queue ----------
-function toQueue(env: Env, rid: string, layoutId?: string, locale?: "ar" | "en"): Decision {
+/**
+ * `#idt=<token>` for the queue page (wave 7, review #112): who the visitor is, signed with the
+ * integration's active connector key. A URL fragment never reaches servers, CDNs or logs, and
+ * the page removes it right after reading. Native apps send their own bearer JWT instead.
+ */
+function identityFragment(env: Env, rid: string, room: ConnectorRoomConfig): string {
+  const sub = env.req.userId;
+  if (!room.identityHandoff || !sub || env.native) return "";
+  const token = signIdentityHandoff({
+    iid: env.ctx.snapshot.iid,
+    kid: env.keys.activeKid,
+    secret: env.keys.activeSecret,
+    claims: {
+      v: 1,
+      rid,
+      sub,
+      iat: env.ctx.nowSec,
+      exp: env.ctx.nowSec + IDENTITY_HANDOFF_TTL_SEC,
+    },
+  });
+  return `#${IDENTITY_HANDOFF_FRAGMENT}=${token}`;
+}
+
+function toQueue(
+  env: Env,
+  rid: string,
+  room: ConnectorRoomConfig,
+  layoutId?: string,
+  locale?: "ar" | "en",
+): Decision {
   const ajaxHeader = env.req.headers[HEADERS.ajax];
   let target = env.cleanUrl;
   if (ajaxHeader && !env.native) {
@@ -171,10 +207,11 @@ function toQueue(env: Env, rid: string, layoutId?: string, locale?: "ar" | "en")
       // keep the request URL
     }
   }
-  const qUrl = queueUrl(env.ctx.snapshot.queueBaseUrl, rid, target, {
-    ...(layoutId ? { layoutId } : {}),
-    ...(locale ? { locale } : {}),
-  });
+  const qUrl =
+    queueUrl(env.ctx.snapshot.queueBaseUrl, rid, target, {
+      ...(layoutId ? { layoutId } : {}),
+      ...(locale ? { locale } : {}),
+    }) + identityFragment(env, rid, room);
   if (env.native) {
     // ASSUMPTION: the Front API lives on the same base URL as the queue page (doc 40 §4).
     const enqueueUrl = new URL(
@@ -353,7 +390,7 @@ async function doQueue(
   }
 
   // 6. queue
-  return detail(toQueue(env, rid, layoutId, locale), rid, reason);
+  return detail(toQueue(env, rid, room, layoutId, locale), rid, reason);
 }
 
 // ---------- safety net (doc 30 §4.7, §4.8, §5.4) ----------
@@ -416,7 +453,7 @@ async function safetyNetTryPass(
     failure = "bad_token";
   } else if (out.kind === "queue") {
     // The connector builds the queue URL itself (it knows the rule's layout and locale).
-    return detail(toQueue(env, rid, layoutId, locale), rid, "try_pass_queue");
+    return detail(toQueue(env, rid, room, layoutId, locale), rid, "try_pass_queue");
   } else {
     failure = out.status ? `${out.reason}:${out.status}` : out.reason;
     if (out.status === 401 || out.status === 403) {
