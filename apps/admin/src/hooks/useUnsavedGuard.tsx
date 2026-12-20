@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../i18n/index.ts";
+import { setNavGuard } from "../lib/router.ts";
 import { type GuardState, onHashChange } from "../lib/unsavedGuard.ts";
 import { ConfirmDialog } from "../ui/controls.tsx";
 
@@ -20,20 +21,20 @@ export function useUnsavedGuard(dirty: boolean): { dialog: React.ReactNode } {
       e.preventDefault();
       e.returnValue = "";
     };
-    const onHash = () => {
-      const r = onHashChange(state.current, location.hash, dirtyRef.current);
+    // Vetoes the router's navigation while dirty: the URL goes back, the dialog asks.
+    const guard = (next: string): boolean => {
+      const r = onHashChange(state.current, next, dirtyRef.current);
       state.current = r.state;
-      if (r.revertTo !== null) {
-        // No new history entry, no extra hashchange: put the URL back synchronously.
-        history.replaceState(history.state, "", r.revertTo);
-        setPending(r.state.pending);
-      }
+      if (r.revertTo === null) return true;
+      history.replaceState(history.state, "", r.revertTo);
+      setPending(r.state.pending);
+      return false;
     };
+    const release = setNavGuard(guard);
     window.addEventListener("beforeunload", onBeforeUnload);
-    window.addEventListener("hashchange", onHash);
     return () => {
+      release();
       window.removeEventListener("beforeunload", onBeforeUnload);
-      window.removeEventListener("hashchange", onHash);
     };
   }, []);
 
@@ -41,7 +42,10 @@ export function useUnsavedGuard(dirty: boolean): { dialog: React.ReactNode } {
     const target = pending;
     setPending(null);
     dirtyRef.current = false;
-    if (target) location.hash = target;
+    if (target) {
+      state.current = { current: target, pending: null };
+      location.hash = target;
+    }
   }, [pending]);
 
   const L = t.layoutEditor;

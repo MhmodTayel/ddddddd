@@ -43,6 +43,9 @@ if (!API !== !TOKEN) {
   process.exit(2);
 }
 let apiProc = null;
+// Rooms this run created: archived at the end (retireRoom, review #127) so the shared dev DB stays clean.
+// Ids start with `e2e-`, which TEST_ROOM_ID_PATTERNS (packages/db/src/devClean.ts) already matches.
+const createdRooms = [];
 
 const freePort = () =>
   new Promise((resolve, reject) => {
@@ -183,7 +186,7 @@ try {
     bucketBurstSec: 10,
     queueNumberValiditySec: 3600,
     maxRedirects: 3,
-    itemTtlSec: 900,
+    itemTtlSec: 4500,
     session: { validityMin: 15, mode: "f" },
     admissionTtlSec: 60,
     singleUseAdmission: true,
@@ -211,8 +214,9 @@ try {
   check(
     "create room (POST /rooms)",
     created.status === 201 || created.status === 200,
-    `status ${created.status}`,
+    `status ${created.status} ${JSON.stringify(created.json?.issues ?? "")}`,
   );
+  createdRooms.push(id);
   const revision = created.json.revision;
   check("room has an integer revision", Number.isInteger(revision), String(revision));
 
@@ -493,7 +497,7 @@ try {
     },
   });
   check("create an invite-only room", created2.status === 201, `status ${created2.status}`);
-  const rev2 = created2.json.revision;
+  createdRooms.push(id2);
 
   // draft rooms are not in the "no CAPTCHA key" list
   const mck2 = await api("GET", "/rooms?missingCaptchaKey=true");
@@ -622,7 +626,7 @@ try {
 
   // dynamic outflow through the console (Flow tab), then the API's range validation
   await page.getByRole("tab", { name: "Flow" }).click();
-  await page.getByRole("switch", { name: /Adjust outflow from checkout health/ }).click();
+  await page.getByText("Adjust outflow from checkout health", { exact: true }).click();
   await page.getByRole("textbox", { name: /Back-end name/ }).fill("checkout-main");
   await page.getByRole("button", { name: "Save draft" }).click();
   await page.getByText("Draft saved").first().waitFor({ timeout: 10000 });
@@ -706,5 +710,20 @@ try {
   process.exitCode = 1;
 } finally {
   await browser?.close();
+  if (createdRooms.length > 0 && !process.env.E2E_KEEP_ROOMS) {
+    const r = spawnSync(
+      "pnpm",
+      [
+        "--filter",
+        "@flowgate/e2e",
+        "exec",
+        "tsx",
+        `${adminDir}scripts/retire-rooms.ts`,
+        ...createdRooms,
+      ],
+      { cwd: repoRoot, stdio: "inherit" },
+    );
+    if (r.status !== 0) console.error("WARNING: could not archive the e2e rooms");
+  }
   cleanup();
 }
