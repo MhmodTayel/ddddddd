@@ -1,0 +1,69 @@
+import type {
+  AdminUser,
+  AssetKind,
+  AssetUploadResponse,
+  AuditEntry,
+  BroadcastRequest,
+  CreateLayoutRequest,
+  LayoutDetail,
+  LayoutPresetSummary,
+  LayoutSummary,
+  LayoutValidationResult,
+  LayoutVersionSummary,
+  OutflowRequest,
+  Page,
+  PublishLayoutResponse,
+  PublishRoomResponse,
+  RoomCommandRequest,
+  RoomDetail,
+  RoomDraft,
+  RoomLive,
+  RoomStatsPoint,
+  RoomStatus,
+  RoomSummary,
+  RoomVersionSummary,
+} from "@flowgate/protocol";
+import type { LayoutDoc } from "@flowgate/protocol";
+
+export interface ListRoomsQuery {
+  status?: RoomStatus;
+  q?: string;
+  cursor?: string;
+}
+export interface AuditQuery {
+  entity?: string;
+  entityId?: string;
+  cursor?: string;
+}
+
+/** One method per `admin.ts` endpoint. Implemented by `HttpAdminClient` and `MockAdminClient`. */
+export interface AdminClient {
+  me(): Promise<AdminUser>;
+
+  listRooms(q?: ListRoomsQuery): Promise<Page<RoomSummary>>;
+  createRoom(draft: RoomDraft): Promise<RoomDetail>;
+  getRoom(id: string): Promise<RoomDetail>;
+  /** `revision` is sent as `If-Match: "<revision>"`; a stale one is a 409 CONFLICT. */
+  patchRoom(id: string, patch: Partial<RoomDraft>, revision: number): Promise<RoomDetail>;
+  publishRoom(id: string): Promise<PublishRoomResponse>;
+  listRoomVersions(id: string): Promise<RoomVersionSummary[]>;
+  getLive(id: string): Promise<RoomLive>;
+  sendCommand(id: string, req: RoomCommandRequest): Promise<void>;
+  setOutflow(id: string, req: OutflowRequest): Promise<PublishRoomResponse>;
+  setBroadcast(id: string, req: BroadcastRequest): Promise<PublishRoomResponse>;
+  getStats(id: string, range?: { from?: string; to?: string }): Promise<RoomStatsPoint[]>;
+
+  listLayouts(cursor?: string): Promise<Page<LayoutSummary>>;
+  listPresets(): Promise<LayoutPresetSummary[]>;
+  createLayout(req: CreateLayoutRequest): Promise<LayoutDetail>;
+  getLayout(id: string): Promise<LayoutDetail>;
+  putLayoutDraft(id: string, doc: LayoutDoc): Promise<LayoutDetail>;
+  validateLayout(id: string, doc?: LayoutDoc): Promise<LayoutValidationResult>;
+  approveLayout(id: string): Promise<LayoutDetail>;
+  publishLayout(id: string): Promise<PublishLayoutResponse>;
+  listLayoutVersions(id: string): Promise<LayoutVersionSummary[]>;
+  rollbackLayout(id: string, version: number): Promise<PublishLayoutResponse>;
+
+  uploadAsset(file: File, kind: AssetKind): Promise<AssetUploadResponse>;
+  listAudit(q?: AuditQuery): Promise<Page<AuditEntry>>;
+}
