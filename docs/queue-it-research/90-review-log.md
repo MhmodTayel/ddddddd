@@ -359,3 +359,13 @@ PostgreSQL aggregates; ClickHouse is not added (ADR-0011 "later if needed"). D13
 | 104 | (Raised by the runbook writer) A restore loses `thetalog`, so already-eligible visitors got `ELIGIBILITY_EXPIRED` until θ next moved | **major** | **Fixed**: `restore.lua` seeds `thetalog` with (θ, restore time); the window counts from `max(restore, lastResumeAt)`. Test added |
 | 105 | (Raised by the runbook writer) A restore loses the cohort set: at T0, `cohortN = ZCARD` dropped the lost members, and rank-based θ skipped them, so they became eligible all at once when FIFO started | **major (fairness)** | **Fixed**: restore marks `cohortQuantile` (and `cohortBase` before T0); T0 freezes `ZCARD + cohortBase`; θ advances by quantile (k is uniform), so order holds. `usersAhead` is an estimate in that mode. Tests added |
 | 106 | `safetynet.test.ts` "activates at the threshold" failed once under a full parallel run and passed alone | minor (flaky) | Watch; timing-sensitive under load |
+
+## Wave 5 review: admin console (architect) — 2026-12-20
+
+Merged the safety-net and attested-PoW room settings, the access-rules screen (CIDR validation mirrors the server), the per-room abuse tab (accessible SVG stacked bars, table fallback, RTL), Arabic strings, mock endpoints and the #85 CAPTCHA-key warnings. Builder-run: 139 unit tests; real-API console e2e 21/21; screenshots 32–38 (EN/AR).
+
+| # | Finding | Severity | Resolution |
+|---|---------|----------|------------|
+| 107 | Access-rule records have no revision and `PUT` takes no `If-Match`, so the last write wins. The console's re-fetch check is not atomic | minor | Open → architect adds `revision` + `If-Match` (409/428) to the rules contract after the wave 6 admin-api merge |
+| 108 | `attestedPowDiff` may equal `pow.diff` (the server rejects only `>`) | note | Accepted: equal is harmless |
+| 109 | No API to list rooms without a CAPTCHA key; the "all rooms" warning fetches up to 50 rooms | minor | Open → wave 7 polish |

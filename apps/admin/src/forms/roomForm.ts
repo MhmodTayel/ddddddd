@@ -46,6 +46,11 @@ export function defaultRoomDraft(id = ""): RoomDraft {
     redisInstance: "default",
     safetyNet: null,
     attestedPowDiff: null,
+    access: "public",
+    dynamicOutflow: null,
+    concurrencyCap: null,
+    notify: { enabled: false, leadSec: 0 },
+    tazkartiEventId: null,
   };
 }
 
