@@ -25,6 +25,8 @@ This folder holds three things:
 | 70 | [Risks, unknowns & open decisions](70-risks-unknowns-open-decisions.md) | The inputs we need from you before finalising |
 | 80 | [Implementation roadmap](80-implementation-roadmap.md) | Phased plan only; no implementation yet |
 | 90 | [Review log](90-review-log.md) | Independent review findings and how each was resolved |
+| Ops | [Operations runbooks](runbooks/README.md) | Seven runbooks (mega on-sale, Valkey failover, controller incident, incident response, key rotation, backup and restore, release and deploy) plus a table of places where the code and these docs disagree. Every step is marked as checked against the repository or not yet run on a real cluster |
+| Ops | [Theme porting guide](theme-porting-guide.md) | How Tazkarti moves the waiting-room themes it owns from Queue-it into FlowGate's theme, blocks or HTML layouts (Layouts phase 2), with a legal note, a worked example and a checklist |
 | ADR | [Architecture Decision Records](adr/README.md) | One record per significant decision (all currently *Proposed*) |
 | R1 | [research/01 – SDK/connector source analysis](research/01-sdk-connector-source-analysis.md) | Primary source: Queue-it's open-source connector code, with file:line citations |
 | R2 | [research/02 – Product docs & APIs](research/02-product-docs-and-apis.md) | Documented behaviour, configuration, APIs, bot features |
