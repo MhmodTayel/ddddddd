@@ -122,8 +122,110 @@ export function validateSafetyNet(r: Pick<RoomRow, "mode" | "safetyNet">): strin
   return issues;
 }
 
+const isNum = (v: unknown, min: number, max: number): v is number =>
+  typeof v === "number" && Number.isFinite(v) && v >= min && v <= max;
+
+const DYNAMIC_OUTFLOW_KEYS = [
+  "backend",
+  "minPerMin",
+  "maxPerMin",
+  "increasePct",
+  "decreaseFactor",
+  "stepSec",
+  "sloP95Ms",
+  "sloErrorRate",
+  "staleAfterSec",
+];
+
+/**
+ * Shape and range problems of a `DynamicOutflowConfig` (contract.ts comments), plus the
+ * relation to the room: outflowPerMin within [minPerMin, maxPerMin] and the redeem-bucket rule
+ * (`bucketBurstSec × minPerMin ≥ 60`) at the minimum. Pure; messages are prefixed with a code.
+ */
+export function dynamicOutflowProblems(
+  v: unknown,
+  room: { outflowPerMin: number; bucketBurstSec: number },
+): string[] {
+  const shape = dynamicOutflowShape(v);
+  if (shape.length > 0) return shape;
+  const d = v as Record<string, unknown>;
+  const out: string[] = [];
+  const min = d.minPerMin as number;
+  const max = d.maxPerMin as number;
+  if (min > max) out.push("dynamicOutflow.minPerMin must be <= maxPerMin");
+  else if (room.outflowPerMin < min || room.outflowPerMin > max)
+    out.push("dynamicOutflow: outflowPerMin must be within [minPerMin, maxPerMin]");
+  if (room.bucketBurstSec * min < 60)
+    out.push(
+      `bucket.capacity: dynamicOutflow.minPerMin x bucketBurstSec must be >= 60 (got ${min} x ${room.bucketBurstSec})`,
+    );
+  return out;
+}
+
+/** Shape and per-field range problems of a `DynamicOutflowConfig` (no relation to the room). */
+export function dynamicOutflowShape(v: unknown): string[] {
+  if (typeof v !== "object" || v === null || Array.isArray(v))
+    return ["dynamicOutflow must be an object or null"];
+  const d = v as Record<string, unknown>;
+  const out: string[] = [];
+  if (typeof d.backend !== "string" || d.backend.trim() === "" || d.backend.length > 64)
+    out.push("dynamicOutflow.backend must be a non-empty string (max 64 chars)");
+  if (!isInt(d.minPerMin, 1, 1e9)) out.push("dynamicOutflow.minPerMin must be an integer >= 1");
+  if (!isInt(d.maxPerMin, 1, 1e9)) out.push("dynamicOutflow.maxPerMin must be an integer >= 1");
+  if (!isNum(d.increasePct, 1, 50)) out.push("dynamicOutflow.increasePct must be 1..50");
+  if (!isNum(d.decreaseFactor, 0.3, 0.95))
+    out.push("dynamicOutflow.decreaseFactor must be 0.3..0.95");
+  if (!isInt(d.stepSec, 10, 300)) out.push("dynamicOutflow.stepSec must be an integer 10..300");
+  if (!isNum(d.sloP95Ms, 1, 3_600_000)) out.push("dynamicOutflow.sloP95Ms must be > 0");
+  if (!isNum(d.sloErrorRate, 0, 1)) out.push("dynamicOutflow.sloErrorRate must be 0..1");
+  if (!isInt(d.staleAfterSec, 30, 600))
+    out.push("dynamicOutflow.staleAfterSec must be an integer 30..600");
+  const extra = Object.keys(d).filter((k) => !DYNAMIC_OUTFLOW_KEYS.includes(k));
+  if (extra.length > 0) out.push(`dynamicOutflow has unknown field(s): ${extra.join(", ")}`);
+  return out;
+}
+
+/** Shape problems of `NotifyConfig`. */
+export function notifyProblems(v: unknown): string[] {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return ["notify must be an object"];
+  const n = v as Record<string, unknown>;
+  const out: string[] = [];
+  if (typeof n.enabled !== "boolean") out.push("notify.enabled must be boolean");
+  if (!isInt(n.leadSec, 0, 3600)) out.push("notify.leadSec must be an integer 0..3600");
+  const extra = Object.keys(n).filter((k) => k !== "enabled" && k !== "leadSec");
+  if (extra.length > 0) out.push(`notify has unknown field(s): ${extra.join(", ")}`);
+  return out;
+}
+
+/** Wave 6 room rules (admin.ts "Wave 6 rules"). Messages that carry a code are `code: text`. */
+export function validateWave6(r: RoomRow): string[] {
+  const issues: string[] = [];
+  if (r.access !== undefined && r.access !== "public" && r.access !== "invite")
+    issues.push("access must be public or invite");
+  if (r.dynamicOutflow != null) issues.push(...dynamicOutflowProblems(r.dynamicOutflow, r));
+  if (r.concurrencyCap != null) {
+    if (!isInt(r.concurrencyCap, 1, 1e9)) issues.push("concurrencyCap must be an integer >= 1");
+    else if (r.sessionMode !== "f")
+      issues.push(
+        'concurrencyCap.sliding: concurrencyCap needs sessionMode "f" (a sliding session has no fixed end)',
+      );
+  }
+  if (r.notify !== undefined) {
+    const np = notifyProblems(r.notify);
+    issues.push(...np);
+    if (np.length === 0 && r.notify.enabled && r.identityPolicy === "none")
+      issues.push('notify.identity: notify.enabled needs identityPolicy other than "none"');
+  }
+  if (
+    r.tazkartiEventId != null &&
+    (typeof r.tazkartiEventId !== "string" || r.tazkartiEventId.length > 64)
+  )
+    issues.push("tazkartiEventId must be a string of at most 64 chars");
+  return issues;
+}
+
 export function validateRoomRow(r: RoomRow): string[] {
-  const issues: string[] = validateSafetyNet(r);
+  const issues: string[] = [...validateSafetyNet(r), ...validateWave6(r)];
   if (!(r.outflowPerMin > 0)) issues.push("outflowPerMin must be > 0");
   // The redeem bucket must hold at least one whole token (review #65): burst seconds x per-minute
   // rate >= 60, otherwise capacity < 1 and nobody could ever be admitted.

@@ -1,5 +1,6 @@
 export * from "./accessRules.ts";
 export * from "./audit-context.ts";
+export * from "./invites.ts";
 export { MIGRATIONS_DIR, type MigrateResult, migrate } from "./migrate.ts";
 export { makePool } from "./pool.ts";
 export * from "./publish.ts";

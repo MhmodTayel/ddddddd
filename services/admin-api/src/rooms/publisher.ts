@@ -24,6 +24,12 @@ import { BUCKET_CAPACITY, loadDraft } from "./draft.ts";
 export type SnapshotPatch =
   Partial<RoomConfigSnapshot> | ((c: PoolClient) => Promise<Partial<RoomConfigSnapshot>>);
 
+/** Config problems from `@flowgate/db` may start with their own code: `access.noLists: text`. */
+function configIssue(m: string) {
+  const x = /^([A-Za-z]+(?:\.[A-Za-z]+)+): (.*)$/s.exec(m);
+  return x ? issue("", x[1] as string, x[2] as string) : issue("", "config", m);
+}
+
 const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
 
 /**
@@ -47,26 +53,35 @@ export class RoomPublisher implements OnModuleDestroy {
     this.timers.clear();
   }
 
-  /** Retries `republishRoom` with exponential backoff until Redis accepts the snapshot. */
-  private scheduleRetry(rid: string, attempt = 1): void {
+  /**
+   * Runs `task` again with exponential backoff (ADMIN_REPUBLISH_*) until it resolves `true`
+   * (done); a throw or `false` means "try again". Gives up after `republishMaxAttempts`.
+   */
+  retryInBackground(label: string, task: () => Promise<boolean>, attempt = 1): void {
     if (this.closed || attempt > this.cfg.republishMaxAttempts) {
-      if (!this.closed) this.log.error({ rid }, "giving up pushing room config to Redis");
+      if (!this.closed) this.log.error({ label }, "giving up on background retry");
       return;
     }
     const delay = this.cfg.republishBaseMs * 2 ** (attempt - 1);
     const timer = setTimeout(() => {
       this.timers.delete(timer);
-      this.redis
-        .forRoom(rid)
-        .then((r) => republishRoom(this.pool, r, rid))
-        .then((r) => {
-          if (!r.redisPushed) this.scheduleRetry(rid, attempt + 1);
-          else this.log.info({ rid, version: r.version }, "room config pushed to Redis on retry");
+      task()
+        .then((done) => {
+          if (!done) this.retryInBackground(label, task, attempt + 1);
+          else this.log.info({ label, attempt }, "background retry succeeded");
         })
-        .catch(() => this.scheduleRetry(rid, attempt + 1));
+        .catch(() => this.retryInBackground(label, task, attempt + 1));
     }, delay);
     timer.unref();
     this.timers.add(timer);
+  }
+
+  /** Retries `republishRoom` until Redis accepts the snapshot. */
+  private scheduleRetry(rid: string): void {
+    this.retryInBackground(`push ${rid}`, async () => {
+      const r = await republishRoom(this.pool, await this.redis.forRoom(rid), rid);
+      return r.redisPushed;
+    });
   }
 
   private result(r: { version: number; hash: string; redisPushed: boolean }, rid: string) {
@@ -176,8 +191,7 @@ export class RoomPublisher implements OnModuleDestroy {
       if (err.code === "ROOM_NOT_FOUND") return new AdminError("NOT_FOUND", err.message);
       return new AdminError("CONFLICT", err.message);
     }
-    if (err instanceof ConfigValidationError)
-      return validationFailed(err.issues.map((m) => issue("", "config", m)));
+    if (err instanceof ConfigValidationError) return validationFailed(err.issues.map(configIssue));
     return err;
   }
 }

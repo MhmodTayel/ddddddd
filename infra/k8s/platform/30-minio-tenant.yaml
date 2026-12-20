@@ -36,6 +36,7 @@ spec:
   features:
     bucketDNS: false
   prometheusOperator: false
-# Public read of `flowgate-assets` (only the published/ and uploads/ prefixes, never the bucket root listing) is
+# Public read of `flowgate-assets` (only the assets/, layouts/ and presets/ prefixes that the admin API writes:
+# assets/<sha256>.<ext>, layouts/<id>/<version>.json, presets/thumbnails/<id>.webp; never the bucket root listing) is
 # what lets Cloudflare serve it at ASSETS_PUBLIC_BASE_URL. Prefer fronting MinIO with an ingress that exposes ONLY
 # GET on those prefixes, instead of an anonymous bucket policy, and cache it in Cloudflare (see infra/cloudflare).

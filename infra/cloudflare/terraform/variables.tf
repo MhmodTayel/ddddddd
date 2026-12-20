@@ -38,7 +38,7 @@ variable "origin_service" {
 }
 
 variable "assets_origin_service" {
-  description = "In-cluster URL serving the assets bucket (read-only GET on published/ and uploads/)."
+  description = "In-cluster URL serving the assets bucket (read-only GET on assets/, layouts/ and presets/)."
   type        = string
   default     = "http://ingress-nginx-controller.ingress-nginx.svc.cluster.local:80"
 }

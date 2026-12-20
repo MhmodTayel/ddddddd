@@ -1,4 +1,4 @@
-import { createSign, generateKeyPairSync, type KeyObject } from "node:crypto";
+import { createSign, generateKeyPairSync, type KeyObject, randomBytes } from "node:crypto";
 import { newKeyringEntry } from "@flowgate/protocol/node";
 import { describe, expect, it } from "vitest";
 import { OidcVerifier } from "../src/auth/oidc.ts";
@@ -151,9 +151,15 @@ describe("loadConfig", () => {
       ADMIN_OIDC_ISSUER: `${ISS}/`,
     };
     expect(() => loadConfig(prod)).toThrow(/FLOWGATE_KEYS_SNAPSHOT/);
-    const c = loadConfig({
+    const withSnap = {
       ...prod,
       FLOWGATE_KEYS_SNAPSHOT: JSON.stringify([newKeyringEntry("snap-1")]),
+    };
+    expect(() => loadConfig(withSnap)).toThrow(/FLOWGATE_HASH_PEPPER/);
+    expect(() => loadConfig({ ...withSnap, FLOWGATE_HASH_PEPPER: "AAAA" })).toThrow(/32 bytes/);
+    const c = loadConfig({
+      ...withSnap,
+      FLOWGATE_HASH_PEPPER: randomBytes(32).toString("base64url"),
       ADMIN_DEV_TOKENS: '{"t":{"id":"x","roles":["admin"]}}',
     });
     expect(c.devTokens).toEqual({});
