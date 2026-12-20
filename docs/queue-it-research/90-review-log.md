@@ -419,3 +419,12 @@ Merged the wave 6 console: access mode, dynamic outflow with a back-end health p
 | 129 | Console limits differed from the server: back-end name and event id 100 chars (server 64), SLO p95 ≤ 600,000 ms (server 3,600,000) | minor | **Fixed** in `roomForm.ts`, tests and EN/AR messages |
 | 130 | 422 issue paths for `access.noLists`, `concurrencyCap.sliding`, `notify.identity` were guessed by the console | minor | Wave 7 console e2e against the real API checks them |
 | 131 | `GET /rooms/:id/report` has no documented `from`/`to` | note | Accepted: whole-room report; the CSV carries every minute |
+
+## Wave 7 review: admin API (architect) — 2026-12-20
+
+Merged access-rule revisions with If-Match (428/409, `ETag`), `RepublishResult` in `x-flowgate-republish` for access rules and now layout publishes/rollbacks too, the outflow range rule (`perMin.range`), the item-TTL archive rule (`itemTtlSec.archive`, `ITEM_TTL_ARCHIVE_GRACE_SEC`), and `GET /rooms?missingCaptchaKey=true`. Architect rerun: admin-api 138, db 48, flow-controller 51 tests; migration 0010 applied and idempotent. Closes #107 (API side), #109 (API side), #117, #119, #125.
+
+| # | Finding | Severity | Resolution |
+|---|---------|----------|------------|
+| 132 | e2e controllers log "kek-test not in keyring" for rooms other test suites left published under their own KEK | minor (dev hygiene) | Covered by #127 (test harness cleanup + `pnpm dev:clean`, in progress) |
+| 133 | `RoomSummary` does not show a missing CAPTCHA key | note | Accepted: the filter is enough for the warning |
