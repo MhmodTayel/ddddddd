@@ -91,9 +91,11 @@ describe("fg_use key purposes (Review H13)", () => {
     const b = { kid: "b", fg_use: "admission" as const };
     expect(W.keysForUse([a, b], "state")).toEqual({ keys: [a], legacy: false });
     expect(W.keysForUse([a, b], "snapshot")).toEqual({ keys: [], legacy: false });
-    const c = { kid: "c" };
-    expect(W.keysForUse([c, { kid: "d" }], "state")).toEqual({
-      keys: [c, { kid: "d" }],
+    type K = { kid: string; fg_use?: "state" | "admission" | "snapshot" };
+    const c: K = { kid: "c" };
+    const d: K = { kid: "d" };
+    expect(W.keysForUse([c, d], "state")).toEqual({
+      keys: [c, d],
       legacy: true,
     });
   });
