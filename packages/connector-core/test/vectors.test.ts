@@ -5,6 +5,7 @@ import { buildVectors } from "../scripts/vectors-build.ts";
 import {
   type ConnectorContext,
   type ConnectorRequest,
+  type Decision,
   decide,
   type FrontApiPort,
 } from "../src/index.ts";
@@ -66,8 +67,11 @@ describe("decision conformance vectors", () => {
         consumed?: string[];
         cancelled?: unknown[];
         tryPass?: Array<{ rid: string; url: string; ua: string; idh?: string }>;
+        visitor?: unknown;
       };
-      expect(decision).toEqual(exp.decision);
+      const { visitor, ...rest } = decision as Decision & { visitor?: unknown };
+      expect(rest).toEqual(exp.decision);
+      expect(visitor).toEqual(exp.visitor);
       expect(
         tryPassCalls.map(({ rid, body }) => ({
           rid,

@@ -168,6 +168,8 @@ async function sampleApp(
   });
   app.get("/book/:id", async () => ({ ok: true }));
   app.get("/open", async () => ({ open: true }));
+  app.get("/book/who", async (req) => ({ visitor: req.flowgate ?? null }));
+  app.get("/open/who", async (req) => ({ visitor: req.flowgate ?? null }));
   app.get("/done", async () => "bye");
   await app.ready();
   apps.push(app);
@@ -487,6 +489,60 @@ describe("connector-fastify", () => {
       expect(app.flowgate.counters()).toContainEqual(
         expect.objectContaining({ reason: "would_try_pass", mode: "shadow" }),
       );
+    });
+  });
+});
+
+describe("request.flowgate (visitor accessor)", () => {
+  const JSON_ACCEPT = { accept: "application/json" };
+  const REAL = "Q7mK2xT9bVwL4nR8sD1fGh";
+
+  it("is undefined on requests no rule matched", async () => {
+    const app = await sampleApp(snapshot());
+    const res = await get(app, "/open/who", JSON_ACCEPT);
+    expect(res.json()).toEqual({ visitor: null });
+  });
+
+  it("exposes rid, real qid, reason and via after token redemption and on the session cookie", async () => {
+    const app = await sampleApp(snapshot());
+    const t = token({ qid: REAL, tgt: `${BASE}/book/who` });
+    const first = await get(app, `/book/who?flowgate_token=${t}`, JSON_ACCEPT);
+    expect(first.json()).toEqual({
+      visitor: { rid: "r1", qid: REAL, reason: "queue", via: "cookie" },
+    });
+    const setCookie = ([] as string[]).concat(
+      first.headers["set-cookie"] as string | string[],
+    )[0] as string;
+    const again = await get(app, "/book/who", {
+      ...JSON_ACCEPT,
+      cookie: setCookie.split(";")[0] as string,
+    });
+    expect(again.json()).toEqual({
+      visitor: { rid: "r1", qid: REAL, reason: "queue", via: "cookie" },
+    });
+  });
+
+  it("leaves qid out for pseudo qids (timeout session after a failed try-pass)", async () => {
+    const sn = snapshot({
+      mode: "safety_net",
+      safetyNet: { timeoutPolicy: "open", timeoutSessionMin: 3, tryPassTimeoutMs: 200 },
+    });
+    fake.tryPass.status = 503;
+    const app = await sampleApp(sn);
+    const res = await get(app, "/book/who", JSON_ACCEPT);
+    expect(res.json()).toEqual({ visitor: { rid: "r1", reason: "timeout", via: "cookie" } });
+  });
+
+  it("is reported via header for the x-flowgate-session header", async () => {
+    const app = await sampleApp(snapshot());
+    const t = token({ qid: REAL, tgt: `${BASE}/book/who` });
+    const res = await get(app, "/book/who", {
+      ...JSON_ACCEPT,
+      "x-flowgate-client": "native",
+      [HEADERS.token]: t,
+    });
+    expect(res.json()).toEqual({
+      visitor: { rid: "r1", qid: REAL, reason: "queue", via: "header" },
     });
   });
 });

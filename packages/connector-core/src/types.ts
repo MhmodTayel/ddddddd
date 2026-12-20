@@ -1,4 +1,9 @@
-import { HEADERS, type IntegrationConfigSnapshot, type TryPassRequest } from "@flowgate/protocol";
+import {
+  type AdmissionReason,
+  HEADERS,
+  type IntegrationConfigSnapshot,
+  type TryPassRequest,
+} from "@flowgate/protocol";
 import type { ConnectorSecret } from "@flowgate/protocol/node";
 import type { ConnectorCrypto, VerifyKey } from "./crypto.ts";
 import type { CompiledRules } from "./matcher.ts";
@@ -81,8 +86,37 @@ export interface ConnectorContext {
 
 export type ResponseHeaders = Record<string, string>;
 
+/**
+ * Queue ids the downstream event-bridge accepts (`flowgateQid` in `order.completed` /
+ * `order.abandoned`). Keep in sync with `QID` in `services/event-bridge/src/messages.ts`
+ * (a connector-core test enforces it). Pseudo qids such as `"timeout"` do not match.
+ */
+export const QID_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
+
+/** True when `qid` is a real queue id (see {@link QID_PATTERN}). */
+export const isRealQid = (qid: string): boolean => QID_PATTERN.test(qid);
+
+/**
+ * Who the connector let through, for the host application (e.g. to put `flowgateQid` into
+ * `order.completed` events). Only present on passes backed by a valid or just-issued session.
+ */
+export interface FlowGateVisitor {
+  rid: string;
+  /** Present only when it is a real queue id; absent for pseudo qids like `"timeout"`. */
+  qid?: string;
+  /** How the visitor was admitted (the session's `rt`). */
+  reason: AdmissionReason;
+  /** Where the session came from: the room cookie or the `x-flowgate-session` header. */
+  via: "cookie" | "header";
+}
+
 export type Decision =
-  | { type: "pass"; setCookies: string[]; responseHeaders: ResponseHeaders }
+  | {
+      type: "pass";
+      setCookies: string[];
+      responseHeaders: ResponseHeaders;
+      visitor?: FlowGateVisitor;
+    }
   | {
       type: "redirect";
       status: 302;

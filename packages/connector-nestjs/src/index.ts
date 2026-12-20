@@ -1,8 +1,15 @@
 import "reflect-metadata";
 import type { ServerResponse } from "node:http";
-import { type ConnectorOptions, FlowGateConnector, type Outcome } from "@flowgate/connector-core";
 import {
+  type ConnectorOptions,
+  FlowGateConnector,
+  type Outcome,
+  type FlowGateVisitor as Visitor,
+} from "@flowgate/connector-core";
+import {
+  createParamDecorator,
   type DynamicModule,
+  type ExecutionContext,
   Inject,
   Injectable,
   type MiddlewareConsumer,
@@ -24,6 +31,24 @@ export type {
   DecisionRecord,
 } from "@flowgate/connector-core";
 export { FlowGateConnector } from "@flowgate/connector-core";
+
+/** `request.flowgate`: set by the connector on requests it let through with a session. */
+export type FlowGateVisitor = Visitor;
+
+/**
+ * Param decorator: the {@link FlowGateVisitor} of the current request (`rid`, real `qid` when
+ * there is one, `reason`, `via`), or `undefined` when the request carries no FlowGate session
+ * (no rule matched, disabled room, fail-open pass). Works on Express and Fastify.
+ *
+ * ```ts
+ * @Post("orders/:id/complete")
+ * complete(@FlowGateVisitor() visitor: FlowGateVisitor | undefined) { ... }
+ * ```
+ */
+export const FlowGateVisitor = createParamDecorator(
+  (_data: unknown, ctx: ExecutionContext): Visitor | undefined =>
+    ctx.switchToHttp().getRequest<{ flowgate?: Visitor }>().flowgate,
+);
 
 export interface FlowGateModuleOptions extends ConnectorOptions {
   /**
@@ -93,7 +118,10 @@ export class FlowGateMiddleware implements NestMiddleware {
       ),
     );
     applyRaw(res, outcome);
-    if (outcome.kind === "continue") return next();
+    if (outcome.kind === "continue") {
+      req.flowgate = outcome.visitor;
+      return next();
+    }
     res.statusCode = outcome.status;
     const body = bodyOf(outcome);
     if (body !== undefined) res.setHeader("content-type", "application/json; charset=utf-8");
@@ -104,6 +132,7 @@ export class FlowGateMiddleware implements NestMiddleware {
 /** Minimal structural view of a Fastify instance/request/reply (no hard dependency on fastify). */
 interface FastifyLikeRequest extends RequestView {
   raw: { url?: string };
+  flowgate?: Visitor | undefined;
 }
 interface FastifyLikeReply {
   header(k: string, v: string | string[]): unknown;
@@ -139,7 +168,10 @@ function installFastifyHook(
     );
     for (const [k, v] of Object.entries(outcome.headers)) reply.header(k, v);
     if (outcome.setCookies.length) reply.header("set-cookie", outcome.setCookies);
-    if (outcome.kind === "continue") return;
+    if (outcome.kind === "continue") {
+      req.flowgate = outcome.visitor;
+      return;
+    }
     reply.code(outcome.status);
     if (outcome.body !== undefined) reply.type("application/json");
     return reply.send(outcome.body);

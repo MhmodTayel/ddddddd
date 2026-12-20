@@ -2,13 +2,13 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { DecisionRecord } from "@flowgate/connector-core";
 import type { IntegrationConfigSnapshot } from "@flowgate/protocol";
-import { All, Controller, type INestApplication, Module, type Type } from "@nestjs/common";
+import { All, Controller, type INestApplication, Module, Res, type Type } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { ExpressAdapter } from "@nestjs/platform-express";
 import { FastifyAdapter } from "@nestjs/platform-fastify";
 import request from "supertest";
 import vectors from "../../connector-core/test/vectors/decisions.json" with { type: "json" };
-import { FlowGateModule, type FlowGateModuleOptions } from "../src/index.ts";
+import { FlowGateModule, type FlowGateModuleOptions, FlowGateVisitor } from "../src/index.ts";
 
 export { vectors };
 export type Platform = "express" | "fastify";
@@ -112,10 +112,29 @@ export async function startFrontApi(): Promise<FakeFrontApi> {
   };
 }
 
+/** Test-only response header carrying what `@FlowGateVisitor()` injected (JSON; absent when undefined). */
+export const VISITOR_ECHO_HEADER = "x-test-visitor";
+
+/** Express `res` has `setHeader`, Fastify's `reply` has `header`. */
+type EchoRes = {
+  setHeader?: (k: string, v: string) => unknown;
+  header?: (k: string, v: string) => unknown;
+};
+function echo(res: EchoRes, visitor: FlowGateVisitor | undefined): void {
+  if (!visitor) return;
+  const v = JSON.stringify(visitor);
+  if (res.setHeader) res.setHeader(VISITOR_ECHO_HEADER, v);
+  else res.header?.(VISITOR_ECHO_HEADER, v);
+}
+
 @Controller()
 class CatchAllExpress {
   @All("{*path}")
-  any(): string {
+  any(
+    @FlowGateVisitor() visitor: FlowGateVisitor | undefined,
+    @Res({ passthrough: true }) res: EchoRes,
+  ): string {
+    echo(res, visitor);
     return APP_MARKER;
   }
 }
@@ -123,7 +142,11 @@ class CatchAllExpress {
 @Controller()
 class CatchAllFastify {
   @All("*")
-  any(): string {
+  any(
+    @FlowGateVisitor() visitor: FlowGateVisitor | undefined,
+    @Res({ passthrough: true }) res: EchoRes,
+  ): string {
+    echo(res, visitor);
     return APP_MARKER;
   }
 }

@@ -287,6 +287,11 @@ interface Case {
     cancelled?: Array<{ rid: string; qid: string }>;
     /** try-pass calls made (clientIpHash and the timeout are asserted by the core runner only). */
     tryPass?: Array<{ rid: string; url: string; ua: string; idh?: string }>;
+    /**
+     * `decision.visitor` of a pass (runners compare it separately and strip it from `decision`).
+     * Absent = the pass carries no visitor. `qid` appears only for real queue ids (16-64 chars).
+     */
+    visitor?: { rid: string; qid?: string; reason: string; via: "cookie" | "header" };
   };
   /** Shadow mode never calls the Front API; set when its decision differs from enforce mode. */
   shadow?: { decision: string; reason: string };
@@ -1060,6 +1065,134 @@ export function buildVectors() {
       cancelled: [],
     },
   });
+
+  // --- visitor accessor (review #137): `qid` only when it is a real queue id ---
+  const RQ = "Q7mK2xT9bVwL4nR8sD1fGh"; // 22 chars: a real queue id
+  const RQ2 = "Zp3Yc6Hn0JqU5eWd8AtB-_";
+  add({
+    name: "visitor: own session with a real qid exposes it",
+    request: nav(M1, { cookies: cookies("match-1", cookieValue("match-1", { qid: RQ })) }),
+    expect: {
+      decision: PASS,
+      visitor: { rid: "match-1", qid: RQ, reason: "queue", via: "cookie" },
+    },
+  });
+  add({
+    name: "visitor: sliding re-issue keeps the real qid",
+    request: nav(`${BASE}/sliding/x`, {
+      cookies: cookies(
+        "match-sliding",
+        cookieValue("match-sliding", { sm: "s", rt: "queue", qid: RQ }),
+      ),
+    }),
+    expect: {
+      decision: {
+        type: "pass",
+        setCookies: [setCookie("match-sliding", issued("match-sliding", { sm: "s", qid: RQ }))],
+        responseHeaders: {},
+      },
+      visitor: { rid: "match-sliding", qid: RQ, reason: "queue", via: "cookie" },
+    },
+  });
+  add({
+    name: "visitor: linked-room exemption carries the real qid with reason exempt",
+    request: nav(`${BASE}/linked/x`, {
+      cookies: cookies("match-1", cookieValue("match-1", { qid: RQ })),
+    }),
+    expect: {
+      decision: {
+        type: "pass",
+        setCookies: [setCookie("match-linked", issued("match-linked", { qid: RQ, rt: "exempt" }))],
+        responseHeaders: {},
+      },
+      visitor: { rid: "match-linked", qid: RQ, reason: "exempt", via: "cookie" },
+    },
+  });
+  const tVis = token("match-1", `${BASE}/m1/api/seats`, { qid: RQ2 });
+  add({
+    name: "visitor: token redemption exposes the token's real qid",
+    request: api(`${BASE}/m1/api/seats?flowgate_token=${tVis.jws}`),
+    expect: {
+      decision: {
+        type: "pass",
+        setCookies: [setCookie("match-1", issued("match-1", { qid: RQ2 }))],
+        responseHeaders: {},
+      },
+      visitor: { rid: "match-1", qid: RQ2, reason: "queue", via: "cookie" },
+    },
+  });
+  const tVisNative = token("match-1", `${BASE}/m1/api/seats`, { qid: RQ2 });
+  add({
+    name: "visitor: native token redemption reports via=header",
+    request: api(`${BASE}/m1/api/seats`, {
+      headers: {
+        accept: "application/json",
+        "x-flowgate-client": "native",
+        [HEADERS.token]: tVisNative.jws,
+      },
+    }),
+    expect: {
+      decision: {
+        type: "pass",
+        setCookies: [],
+        responseHeaders: { [HEADERS.session]: issued("match-1", { qid: RQ2 }) },
+      },
+      visitor: { rid: "match-1", qid: RQ2, reason: "queue", via: "header" },
+    },
+  });
+
+  // Every pass that is backed by a session carries a visitor; the rest (disabled room) carries none.
+  const V = (rid: string, reason: string, via: "cookie" | "header" = "cookie") => ({
+    rid,
+    reason,
+    via,
+  });
+  const visitorByName: Record<string, ReturnType<typeof V> | null> = {
+    "valid session cookie passes": V("match-1", "queue"),
+    "session signed by a retired key still verifies": V("match-1", "queue"),
+    "sliding session is re-issued on activity": V("match-sliding", "queue"),
+    "x-flowgate-session header is accepted as a session": V("match-1", "queue", "header"),
+    "linked room session passes and issues a cookie for this room": V("match-linked", "exempt"),
+    "disabled room passes without a cookie": null,
+    "valid token on a non-navigation request → cookie + pass": V("match-1", "queue"),
+    "native token → pass with x-flowgate-session (no cookie)": V("match-1", "queue", "header"),
+    "identity required: session of the same user passes": V("match-ident", "queue"),
+    "safety net dormant: try-pass PASS → session cookie (rt=safetynet) and pass, no redirect": V(
+      "match-safety",
+      "safetynet",
+    ),
+    "safety net PASS on a native client → x-flowgate-session header": V(
+      "match-safety",
+      "safetynet",
+      "header",
+    ),
+    "safety net try-pass timeout + open policy → short rt=timeout session (3 min) and pass": V(
+      "match-safety",
+      "timeout",
+    ),
+    "safety net try-pass 503 + open policy → short rt=timeout session and pass": V(
+      "match-safety",
+      "timeout",
+    ),
+    "safety net PASS with a badly signed admission token is an error (open → timeout session)": V(
+      "match-safety",
+      "timeout",
+    ),
+    "safety net: valid safetynet session is reused, no try-pass call": V(
+      "match-safety",
+      "safetynet",
+    ),
+    "safety net: valid rt=timeout session is reused, no try-pass call": V(
+      "match-safety",
+      "timeout",
+    ),
+  };
+  for (const c of cases) {
+    if ((c.expect.decision as { type: string }).type !== "pass" || c.expect.visitor) continue;
+    if (!(c.name in visitorByName)) throw new Error(`visitor expectation missing for "${c.name}"`);
+    const v = visitorByName[c.name];
+    if (v) c.expect.visitor = v;
+  }
 
   const claimsOf = (
     rid: string,

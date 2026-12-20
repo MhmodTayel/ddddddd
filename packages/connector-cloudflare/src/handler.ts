@@ -4,6 +4,7 @@ import {
   consoleLogger,
   FAIL_CLOSED,
   FlowGateConnector,
+  type FlowGateVisitor,
   isNavigationRequest,
   type Outcome,
   parseCookieHeader,
@@ -93,6 +94,31 @@ export function decorate(origin: Response, o: Extract<Outcome, { kind: "continue
   for (const [k, v] of Object.entries(o.headers)) res.headers.set(k, v);
   for (const c of o.setCookies) res.headers.append("set-cookie", c);
   return res;
+}
+
+/** Request headers the Worker sets on the origin request (and strips from the client's). */
+export const VISITOR_HEADER_PREFIX = "x-flowgate-visitor-";
+export const VISITOR_HEADERS = {
+  rid: `${VISITOR_HEADER_PREFIX}rid`,
+  qid: `${VISITOR_HEADER_PREFIX}qid`,
+  reason: `${VISITOR_HEADER_PREFIX}reason`,
+} as const;
+
+/**
+ * The request to send to the origin: every client-supplied `x-flowgate-visitor-*` header is
+ * removed (spoofing), then the connector's visitor, if any, is added. `qid` only when present.
+ */
+export function forwardRequest(request: Request, visitor?: FlowGateVisitor): Request {
+  const headers = new Headers(request.headers);
+  for (const name of [...headers.keys()]) {
+    if (name.toLowerCase().startsWith(VISITOR_HEADER_PREFIX)) headers.delete(name);
+  }
+  if (visitor) {
+    headers.set(VISITOR_HEADERS.rid, visitor.rid);
+    if (visitor.qid) headers.set(VISITOR_HEADERS.qid, visitor.qid);
+    headers.set(VISITOR_HEADERS.reason, visitor.reason);
+  }
+  return new Request(request, { headers });
 }
 
 export function toConnectorRequest(request: Request, userId: string | undefined): ConnectorRequest {
@@ -211,7 +237,7 @@ export function createFlowGateWorker(opts: FlowGateWorkerOptions = {}): {
     } catch (err) {
       // Misconfigured bindings: enforce fails closed; an explicit shadow Worker keeps serving.
       logger.error({ err: String(err) }, "flowgate: invalid Worker configuration");
-      return isShadow(env) ? origin(request) : failClosed();
+      return isShadow(env) ? origin(forwardRequest(request)) : failClosed();
     }
     await ensureFresh(s, ctx);
     if (!s.loaded && s.parsed.mode === "enforce") {
@@ -224,7 +250,7 @@ export function createFlowGateWorker(opts: FlowGateWorkerOptions = {}): {
     if (outcome.kind === "respond") return toResponse(outcome);
     let res: Response;
     try {
-      res = await origin(request);
+      res = await origin(forwardRequest(request, outcome.visitor));
     } catch (err) {
       logger.error({ err: String(err) }, "flowgate: origin fetch failed");
       return jsonResponse(502, { "cache-control": "no-store" }, { code: "ORIGIN_UNREACHABLE" });

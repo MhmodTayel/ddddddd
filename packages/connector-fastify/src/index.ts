@@ -2,6 +2,7 @@ import {
   type ConnectorOptions,
   type ConnectorRequest,
   FlowGateConnector,
+  type FlowGateVisitor,
   isNavigationRequest,
   type Outcome,
   parseCookieHeader,
@@ -12,6 +13,7 @@ export type {
   ConnectorMode,
   DecisionCounter,
   DecisionRecord,
+  FlowGateVisitor,
 } from "@flowgate/connector-core";
 
 export interface FlowGateConnectorOptions extends ConnectorOptions {
@@ -23,6 +25,13 @@ declare module "fastify" {
   interface FastifyInstance {
     /** Present after registering the plugin: counters etc. */
     flowgate: FlowGateConnector;
+  }
+  interface FastifyRequest {
+    /**
+     * Who the connector let through (`rid`, real `qid` when there is one, `reason`, `via`).
+     * `undefined` for requests no rule matched, disabled rooms and fail-open passes without a session.
+     */
+    flowgate: FlowGateVisitor | undefined;
   }
 }
 
@@ -59,6 +68,7 @@ async function flowgateConnector(app: FastifyInstance, o: FlowGateConnectorOptio
     ...o,
   });
   app.decorate("flowgate", connector);
+  app.decorateRequest("flowgate", undefined);
 
   app.addHook("onReady", () => connector.start());
   app.addHook("onClose", async () => connector.stop());
@@ -68,6 +78,7 @@ async function flowgateConnector(app: FastifyInstance, o: FlowGateConnectorOptio
       toConnectorRequest(req, o.getUserId ? await o.getUserId(req) : undefined),
     );
     apply(reply, outcome);
+    if (outcome.kind === "continue") req.flowgate = outcome.visitor;
     if (outcome.kind === "respond") return reply.send(outcome.body);
   });
 }
