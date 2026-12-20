@@ -134,3 +134,16 @@ New open questions: D15–D19. New risks: on-prem elasticity, self-run HA operat
 | D16: DC failure-domain layout | **Open.** You will tell us once the DC team confirms. The design still assumes 3 failure domains; needed before phase 1 load tests. |
 | Native apps on React Native? | **Open.** Native screens follow doc 45 §6 and the theme tokens either way; the HeroUI Native choice waits for this answer. |
 | Arabic product name | **Decided:** "FlowGate" in Latin letters in the Arabic UI too. |
+
+## Round 8 — Name casing (2026-12-20)
+
+- **Your decision:** the product is **FlowGate**, with a capital G, everywhere (English and Arabic UI).
+- Applied to:
+  - every human-readable text: docs, ADRs, UI strings, logo wordmark, comments, conformance-vector descriptions;
+  - the four architecture diagrams and six mockups, which were re-rendered.
+- Machine identifiers stay lowercase so nothing breaks:
+  - packages: `@flowgate/*`;
+  - Redis keys: `flowgate:{R}:`;
+  - headers: `x-flowgate-*`;
+  - cookie and query names: `flowgate_token`, `flowgate_s_{rid}`;
+  - env names: `FLOWGATE_*`.
