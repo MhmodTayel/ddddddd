@@ -5,6 +5,10 @@ import type { Redis } from "ioredis";
 export interface InstanceDirectory {
   /** Instance name, or null if the room does not exist. Throws `DirectoryUnavailableError`. */
   instanceFor(rid: string): Promise<string | null>;
+  /** Optional: false until the directory can answer (readiness). Absent = always ready. */
+  ready?(): boolean;
+  /** Optional: load the directory now (readiness probe warms it). */
+  refresh?(strict?: boolean): Promise<void>;
 }
 
 export interface RoutedRedis {
@@ -31,6 +35,18 @@ export class RedisRouter {
 
   names(): string[] {
     return this.pool.names();
+  }
+
+  /**
+   * Readiness of THIS pod: the room directory can answer. Deliberately independent of any single
+   * Valkey instance and of PostgreSQL after the first load (review #82): rooms on a failed instance
+   * fail closed per request (503), while pods keep serving rooms on healthy instances.
+   */
+  async ready(): Promise<boolean> {
+    const d = this.directory;
+    if (!d.ready || d.ready()) return true;
+    await d.refresh?.(false);
+    return d.ready();
   }
 
   /** The default instance (readiness probe only; never used for room data). */

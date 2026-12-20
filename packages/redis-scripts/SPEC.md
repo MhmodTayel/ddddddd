@@ -40,10 +40,16 @@ the same idempotency key therefore returns the same place; any other replay fail
 ## redeem.lua
 
 KEYS: 1 state, 2 item, 3 cohort, 4 thetalog, 5 bucket
-ARGV: 1 qid, 2 ticketK ("" when the ticket carries `ke` and the API has not decrypted it), 3 validityMs, 4 maxRedirects
+ARGV: 1 qid, 2 ticketK ("" when the ticket carries `ke` and the API has not decrypted it), 3 validityMs, 4 maxRedirects,
+5 rebuildTtlMs ("" = never rebuild), 6 tgt (wave 4, review #81)
 
 1. phase: nil → `ROOM_NOT_FOUND`; `paused` → `ROOM_PAUSED`; `post` → `ROOM_ENDED`; `pre`/`idle`/`dormant` → `NOT_YET_ELIGIBLE`.
-2. Item missing → `INVALID_TICKET`. If ticketK ≠ "" and ≠ item.k → `INVALID_TICKET`.
+2. Item missing: if rebuildTtlMs = "" or ticketK = "" → `INVALID_TICKET`. Otherwise **rebuild from the signed
+   ticket** (the API has verified its signature and expiry, so the item was lost to a failover or wipe):
+   `HSET item k=ticketK ph=(pre|q) status=waiting redirects=0 tgt rebuilt=1`, `PEXPIRE item rebuildTtlMs`,
+   cohort tickets also `ZADD cohort NX ticketK qid`, `HINCRBY state rebuilt 1`; then continue as `waiting`.
+   Known trade-off: an item cancelled and then lost comes back (rare; accepted).
+   If ticketK ≠ "" and ≠ item.k → `INVALID_TICKET`.
    If `k < FIFO_BASE` and `ZSCORE cohort qid` ≠ k → `INVALID_TICKET`.
 3. status `cancelled` → `CANCELLED`; `blocked` → `BLOCKED_BY_RULE`; `completed` → `ALREADY_USED`.
    `waiting` and `redeemed` continue (re-redeem = "token lost" fallback).

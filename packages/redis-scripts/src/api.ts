@@ -96,6 +96,13 @@ export interface RedeemParams {
   ticketK?: number | string;
   validityMs: number;
   maxRedirects: number;
+  /**
+   * Set (ms until the signed ticket expires) to rebuild a lost item from the verified ticket.
+   * Only pass it after verifying the ticket's signature and expiry.
+   */
+  rebuildTtlMs?: number;
+  /** Ticket target, stored on a rebuilt item. */
+  tgt?: string;
 }
 export type RedeemResult =
   | { ok: true; k: number; redirects: number; first: boolean }
@@ -109,7 +116,14 @@ export async function redeem(redis: Redis, p: RedeemParams): Promise<RedeemResul
     redis,
     "redeem",
     [keys.state, itemKey(p.rid, p.qid), keys.cohort, keys.thetalog, keys.bucket],
-    [p.qid, p.ticketK === undefined ? "" : String(p.ticketK), p.validityMs, p.maxRedirects],
+    [
+      p.qid,
+      p.ticketK === undefined ? "" : String(p.ticketK),
+      p.validityMs,
+      p.maxRedirects,
+      p.rebuildTtlMs === undefined ? "" : String(Math.max(1, Math.ceil(p.rebuildTtlMs))),
+      p.tgt ?? "",
+    ],
   );
   const f = r.fields;
   switch (r.status) {

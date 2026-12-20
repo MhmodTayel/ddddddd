@@ -408,6 +408,44 @@ describe("redeem", () => {
     expect(await redis.hget(itemKey(c.rid, first), "status")).toBe("redeemed");
   });
 
+  it("rebuilds a lost item from the verified ticket only when asked (review #81)", async () => {
+    const { c, qids } = await eligibleRoom(2);
+    await doTick(c, { advanceN: 2 });
+    const [cohortQid, other] = qids as [string, string];
+    const k = Number(await redis.hget(itemKey(c.rid, cohortQid), "k"));
+    // Simulate loss on failover: the item and its cohort entry are gone.
+    await redis.del(itemKey(c.rid, cohortQid));
+    await redis.zrem(roomKeys(c.rid).cohort, cohortQid);
+    expect(await redeemOf(c, cohortQid, { ticketK: k })).toMatchObject({ code: "INVALID_TICKET" });
+    const r = await redeem(redis, {
+      rid: c.rid,
+      qid: cohortQid,
+      ticketK: k,
+      validityMs: 60_000,
+      maxRedirects: 5,
+      rebuildTtlMs: 30_000,
+      tgt: "https://t.example/book",
+    });
+    expect(r).toMatchObject({ ok: true, k, first: true });
+    const item = await redis.hgetall(itemKey(c.rid, cohortQid));
+    expect(item).toMatchObject({ k: String(k), ph: "pre", status: "redeemed", rebuilt: "1" });
+    expect(await redis.pttl(itemKey(c.rid, cohortQid))).toBeGreaterThan(0);
+    expect(Number(await redis.zscore(roomKeys(c.rid).cohort, cohortQid))).toBe(k);
+    expect(await redis.hget(roomKeys(c.rid).state, "rebuilt")).toBe("1");
+    // A present item is never overwritten by the rebuild path.
+    const ko = Number(await redis.hget(itemKey(c.rid, other), "k"));
+    await redis.hset(itemKey(c.rid, other), "status", "cancelled");
+    const rc = await redeem(redis, {
+      rid: c.rid,
+      qid: other,
+      ticketK: ko,
+      validityMs: 60_000,
+      maxRedirects: 5,
+      rebuildTtlMs: 30_000,
+    });
+    expect(rc).toMatchObject({ ok: false, code: "CANCELLED" });
+  });
+
   it("pre-queue phases map to NOT_YET_ELIGIBLE, paused to ROOM_PAUSED, post to ROOM_ENDED", async () => {
     const pre = await room("pre");
     const { qid } = await enq(pre);

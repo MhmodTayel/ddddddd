@@ -124,5 +124,7 @@ describe("per-room instance routing", () => {
     expect(r.statusCode).toBe(503);
     expect(r.json().code).toBe("UNAVAILABLE");
     expect(counter("flowgate_redis_errors_total", { instance: "dead", script: "state" })).toBe(1);
+    // Review #82: one dead instance must not pull the pod out of service for every other room.
+    expect((await env.app.inject({ url: "/readyz" })).statusCode).toBe(200);
   }, 20_000);
 });

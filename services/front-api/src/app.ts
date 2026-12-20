@@ -458,21 +458,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   // ---------- health ----------
   app.get("/healthz", async () => ({ ok: true }));
+  // Readiness = this pod can route rooms. Not tied to any Valkey instance or to PostgreSQL after the
+  // directory's first load: one failed instance must not take every room offline (review #82).
+  // Per-instance health is in /metrics and alerts; affected rooms answer 503 (fail closed).
   app.get("/readyz", async (_req, reply) => {
-    const within = <T>(p: Promise<T>) =>
-      Promise.race([
-        p,
-        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), 1000).unref()),
-      ]);
-    try {
-      await Promise.all([
-        ...router.names().map((n) => within(router.pool.get(n).ping())),
-        within(deps.pg.query("SELECT 1")),
-      ]);
-      return { ready: true };
-    } catch {
-      return reply.code(503).send({ ready: false });
-    }
+    const ok = await router.ready().catch(() => false);
+    if (!ok) return reply.code(503).send({ ready: false });
+    return { ready: true };
   });
 
   // ---------- challenge ----------
@@ -718,6 +710,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
             ticketK: k,
             validityMs: rc.queueNumberValiditySec * 1000,
             maxRedirects: rc.maxRedirects,
+            // The ticket is verified (signature + exp): a lost item is rebuilt from it (review #81).
+            rebuildTtlMs: t.exp * 1000 - Date.now(),
+            tgt: t.tgt,
           }),
         );
         if (!r.ok) {

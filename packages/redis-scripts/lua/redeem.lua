@@ -1,5 +1,5 @@
 -- redeem.lua: see SPEC.md. KEYS: state, item, cohort, thetalog, bucket
--- ARGV: qid, ticketK, validityMs, maxRedirects
+-- ARGV: qid, ticketK, validityMs, maxRedirects, rebuildTtlMs ("" = no rebuild), tgt
 local FIFO_BASE = 4503599627370496
 
 local phase = redis.call("HGET", KEYS[1], "phase")
@@ -19,7 +19,22 @@ end
 local item = redis.call("HMGET", KEYS[2], "k", "status", "redirects")
 local kStr = item[1]
 if not kStr then
-  return { "INVALID_TICKET" }
+  -- Rebuild from the signed ticket (doc 60 §1.2): the API verified the ticket signature and expiry,
+  -- so a missing item means it was lost (failover before replication, or a wiped instance).
+  if ARGV[5] == nil or ARGV[5] == "" or ARGV[2] == "" then
+    return { "INVALID_TICKET" }
+  end
+  local rk = tonumber(ARGV[2])
+  local ph = "q"
+  if rk < FIFO_BASE then
+    ph = "pre"
+    redis.call("ZADD", KEYS[3], "NX", rk, ARGV[1])
+  end
+  redis.call("HSET", KEYS[2], "k", ARGV[2], "ph", ph, "status", "waiting", "redirects", "0", "tgt", ARGV[6] or "", "rebuilt", "1")
+  redis.call("PEXPIRE", KEYS[2], ARGV[5])
+  redis.call("HINCRBY", KEYS[1], "rebuilt", 1)
+  item = { ARGV[2], "waiting", "0" }
+  kStr = ARGV[2]
 end
 local k = tonumber(kStr)
 if ARGV[2] ~= "" and tonumber(ARGV[2]) ~= k then

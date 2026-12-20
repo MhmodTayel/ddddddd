@@ -192,8 +192,10 @@ async function main(): Promise<boolean> {
             : `first enqueue 201 ${recoveryMs} ms after the fault (primary :${oldPort} → :${newPort}, elected after ${electedMs} ms)`,
       },
       {
-        name: "/readyz reports 503 during the gap and 200 after",
-        pass: sawNotReady && lastReady === 200,
+        // Review #82: readiness must NOT follow one Valkey instance, or a single failure would pull
+        // every pod (and every room on healthy instances) out of service. The room fails closed per request.
+        name: "/readyz stays 200 (pods stay in service; the room fails closed per request)",
+        pass: !sawNotReady && lastReady === 200,
         detail: `saw non-200: ${sawNotReady}; last status ${lastReady}`,
       },
       {

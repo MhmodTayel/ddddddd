@@ -57,6 +57,11 @@ export class RoomDirectory {
     return this.map?.get(roomId) ?? null;
   }
 
+  /** true once a map has loaded (later PostgreSQL outages keep it true: the last map keeps serving). */
+  ready(): boolean {
+    return this.map !== null;
+  }
+
   /** Rooms currently mapped to an instance (for controllers and tests). */
   snapshot(): ReadonlyMap<string, string> {
     return this.map ?? new Map();
