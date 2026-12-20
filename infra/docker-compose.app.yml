@@ -2,7 +2,7 @@
 #   infra/docker/build.sh                       # builds flowgate/<image>:dev
 #   cp .env.example .env  &&  edit the keys     # `pnpm --filter @flowgate/protocol keygen` prints keyrings
 #   docker compose -f infra/docker-compose.yml -f infra/docker-compose.app.yml --env-file .env up -d
-# Front API: http://localhost:8080 · Controller: http://localhost:9100 · Queue page: http://localhost:8081
+# Front API: http://localhost:8080 · Controller: http://localhost:9100 · Event bridge: http://localhost:9102 · Queue page: http://localhost:8081
 name: flowgate
 x-service-env: &service-env # In-network endpoints override the localhost values from .env.
   REDIS_URL: redis://valkey:6379
@@ -45,6 +45,18 @@ services:
     depends_on:
       db-migrate: { condition: service_completed_successfully }
       valkey: { condition: service_started }
+  event-bridge:
+    image: flowgate/event-bridge:${TAG:-dev}
+    <<: *hardening
+    env_file: [../.env]
+    environment:
+      <<: *service-env
+      AMQP_URL: amqp://rabbitmq:5672
+    ports: ["9102:9102"]
+    depends_on:
+      db-migrate: { condition: service_completed_successfully }
+      valkey: { condition: service_started }
+      rabbitmq: { condition: service_started }
   queue-page:
     image: flowgate/queue-page:${TAG:-dev}
     read_only: true

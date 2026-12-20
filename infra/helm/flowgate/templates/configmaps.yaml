@@ -16,7 +16,7 @@ data:
   {{- if ne $c.name "queue-page" }}{{ if ne $c.name "admin" }}
   NODE_ENV: production
   {{- end }}{{ end }}
-  {{- if has $c.key (list "frontApi" "flowController" "adminApi") }}
+  {{- if has $c.key (list "frontApi" "flowController" "adminApi" "eventBridge") }}
   FLOWGATE_REDIS_INSTANCES: {{ $.Values.redis.instances | toJson | quote }}
   {{- end }}
   {{- range $k, $val := $v.env }}

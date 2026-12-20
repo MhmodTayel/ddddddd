@@ -272,6 +272,27 @@ export async function cancel(
   return r.status === "OK" ? { ok: true, previous: r.fields.previous ?? "" } : fail(r);
 }
 
+/** Previous item status, or "missing" when the item does not exist. */
+export type CompleteResult = { ok: true; was: string } | ScriptError;
+
+/**
+ * order.completed (wave 6): frees the concurrency slot and notification opt-in; marks a redeemed
+ * item `completed` (a waiting one `cancelled`). Idempotent.
+ */
+export async function complete(
+  redis: Redis,
+  p: { rid: string; qid: string },
+): Promise<CompleteResult> {
+  const k = roomKeys(p.rid);
+  const r = await call(
+    redis,
+    "complete",
+    [k.state, itemKey(p.rid, p.qid), k.active, k.cohort, k.notify],
+    [p.qid],
+  );
+  return r.status === "OK" ? { ok: true, was: r.fields.was ?? "missing" } : fail(r);
+}
+
 export type RankResult = { ok: true; ahead: number } | ScriptError;
 
 export async function rank(redis: Redis, p: { rid: string; qid: string }): Promise<RankResult> {

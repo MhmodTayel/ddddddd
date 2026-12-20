@@ -101,6 +101,7 @@ listen port from; `probe` paths: liveness / readiness.
 {{- define "fg.components" -}}
 - {key: frontApi, name: front-api, uid: 10001, portEnv: FRONT_PORT, live: /healthz, ready: /readyz, tmp: false}
 - {key: flowController, name: flow-controller, uid: 10001, portEnv: CONTROLLER_PORT, live: /healthz, ready: /healthz, tmp: false}
+- {key: eventBridge, name: event-bridge, uid: 10001, portEnv: EVENT_BRIDGE_PORT, live: /healthz, ready: /readyz, tmp: false}
 - {key: adminApi, name: admin-api, uid: 10001, portEnv: ADMIN_PORT, live: /healthz, ready: /healthz, tmp: true}
 - {key: queuePage, name: queue-page, uid: 101, portEnv: "", live: /healthz, ready: /healthz, tmp: true}
 - {key: admin, name: admin, uid: 101, portEnv: "", live: /healthz, ready: /healthz, tmp: true}

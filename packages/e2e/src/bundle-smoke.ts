@@ -1,6 +1,6 @@
 /**
  * Production bundle smoke: starts the esbuild bundles (each service dist/main.mjs, run `pnpm -r build` first) with
- * real env against the local stack and checks Front API /readyz and Flow Controller /healthz.
+ * real env against the local stack and checks Front API /readyz, Flow Controller /healthz and Event Bridge /readyz (RabbitMQ consumer subscribed).
  * Run from the repository root: pnpm --filter @flowgate/e2e bundle-smoke
  */
 
@@ -31,12 +31,15 @@ const env = {
   FRONT_METRICS_PORT: "28091",
   CONTROLLER_ID: "bundle-smoke",
   CONTROLLER_PORT: "29101",
+  AMQP_URL: "amqp://localhost:5672",
+  EVENT_BRIDGE_PORT: "29102",
 };
 const ROOT = new URL("../../../", import.meta.url).pathname;
 const run = (f: string) => spawn("node", [`${ROOT}${f}`], { env, stdio: "inherit" });
 const kids = [
   run("services/front-api/dist/main.mjs"),
   run("services/flow-controller/dist/main.mjs"),
+  run("services/event-bridge/dist/main.mjs"),
 ];
 await new Promise((r) => setTimeout(r, 4000));
 let failed = false;
@@ -45,6 +48,8 @@ for (const u of [
   "http://localhost:28091/metrics",
   "http://localhost:29101/healthz",
   "http://localhost:29101/metrics",
+  "http://localhost:29102/readyz",
+  "http://localhost:29102/metrics",
 ]) {
   const r = await fetch(u).catch(() => null);
   console.log(u, r?.status ?? "unreachable");
