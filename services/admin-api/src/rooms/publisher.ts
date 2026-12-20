@@ -1,0 +1,162 @@
+import { createHash } from "node:crypto";
+import {
+  ConfigValidationError,
+  getRoom,
+  PublishError,
+  type PublishRoomResult,
+  publishRoom,
+  pushSnapshotToRedis,
+  republishRoom,
+  writeAudit,
+} from "@flowgate/db";
+import type { PublishRoomResponse, RoomConfigSnapshot } from "@flowgate/protocol";
+import { Inject, Injectable, type OnModuleDestroy } from "@nestjs/common";
+import type { Redis } from "ioredis";
+import type { Pool, PoolClient } from "pg";
+import type { Logger } from "pino";
+import type { AdminConfig } from "../config.ts";
+import { AdminError, issue, validationFailed } from "../errors.ts";
+import { CONFIG, LOGGER, POOL, REDIS } from "../tokens.ts";
+import { inTx } from "../util.ts";
+
+const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+
+/**
+ * Publishing of room config versions, plus the background retry of failed Redis pushes.
+ */
+@Injectable()
+export class RoomPublisher implements OnModuleDestroy {
+  private readonly timers = new Set<NodeJS.Timeout>();
+  private closed = false;
+
+  constructor(
+    @Inject(POOL) private readonly pool: Pool,
+    @Inject(REDIS) private readonly redis: Redis,
+    @Inject(CONFIG) private readonly cfg: AdminConfig,
+    @Inject(LOGGER) private readonly log: Logger,
+  ) {}
+
+  onModuleDestroy(): void {
+    this.closed = true;
+    for (const t of this.timers) clearTimeout(t);
+    this.timers.clear();
+  }
+
+  /** Retries `republishRoom` with exponential backoff until Redis accepts the snapshot. */
+  private scheduleRetry(rid: string, attempt = 1): void {
+    if (this.closed || attempt > this.cfg.republishMaxAttempts) {
+      if (!this.closed) this.log.error({ rid }, "giving up pushing room config to Redis");
+      return;
+    }
+    const delay = this.cfg.republishBaseMs * 2 ** (attempt - 1);
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      republishRoom(this.pool, this.redis, rid)
+        .then((r) => {
+          if (!r.redisPushed) this.scheduleRetry(rid, attempt + 1);
+          else this.log.info({ rid, version: r.version }, "room config pushed to Redis on retry");
+        })
+        .catch(() => this.scheduleRetry(rid, attempt + 1));
+    }, delay);
+    timer.unref();
+    this.timers.add(timer);
+  }
+
+  private result(r: { version: number; hash: string; redisPushed: boolean }, rid: string) {
+    if (!r.redisPushed) this.scheduleRetry(rid);
+    const out: PublishRoomResponse = {
+      version: r.version,
+      hash: r.hash,
+      redisPushed: r.redisPushed,
+    };
+    return out;
+  }
+
+  /** Publishes the full current draft as the next version. */
+  async publishDraft(rid: string, actor: string): Promise<PublishRoomResponse> {
+    let r: PublishRoomResult;
+    try {
+      r = await publishRoom(this.pool, this.redis, rid, actor);
+    } catch (err) {
+      throw this.mapError(err);
+    }
+    return this.result(r, rid);
+  }
+
+  /**
+   * Publishes a new version built from the LATEST PUBLISHED snapshot with `patch` applied, so
+   * unrelated unpublished draft edits are not published by an operator action or a layout publish.
+   * Falls back to publishing the draft when the room has never been published.
+   * `rowUpdate` runs in the same transaction (draft column changes + audit).
+   */
+  async publishPatched(
+    rid: string,
+    actor: string,
+    action: string,
+    patch: Partial<RoomConfigSnapshot>,
+    rowUpdate?: (c: PoolClient) => Promise<void>,
+  ): Promise<PublishRoomResponse> {
+    const done = await inTx(this.pool, async (c) => {
+      const room = await getRoom(c, rid, true);
+      if (!room) throw new AdminError("NOT_FOUND", `room ${rid} not found`);
+      if (room.status === "archived") throw new AdminError("CONFLICT", "room is archived");
+      if (rowUpdate) await rowUpdate(c);
+      if (room.version === 0) return null; // never published
+      const { rows } = await c.query(
+        "SELECT snapshot FROM room_config_version WHERE room_id = $1 AND version = $2",
+        [rid, room.version],
+      );
+      const base = rows[0]?.snapshot as RoomConfigSnapshot | undefined;
+      if (!base) return null;
+      const version = room.version + 1;
+      const snapshot: RoomConfigSnapshot = {
+        ...base,
+        ...patch,
+        version,
+        publishedAt: new Date().toISOString(),
+      };
+      const json = JSON.stringify(snapshot);
+      const hash = sha(json);
+      await c.query(
+        `INSERT INTO room_config_version (room_id, version, snapshot, hash, published_by)
+         VALUES ($1,$2,$3::jsonb,$4,$5)`,
+        [rid, version, json, hash, actor],
+      );
+      await c.query("UPDATE room SET version = $2, updated_at = now() WHERE id = $1", [
+        rid,
+        version,
+      ]);
+      await writeAudit(c, {
+        actor,
+        action,
+        entity: "room",
+        entityId: rid,
+        before: { version: room.version },
+        after: { version, hash, patch },
+      });
+      return { snapshot, hash };
+    });
+    if (done === null) return this.publishDraft(rid, actor);
+    let pushed = true;
+    try {
+      await pushSnapshotToRedis(this.redis, done.snapshot);
+    } catch (err) {
+      pushed = false;
+      this.log.warn({ rid, err }, "redis push failed after publish; will retry");
+    }
+    return this.result(
+      { version: done.snapshot.version, hash: done.hash, redisPushed: pushed },
+      rid,
+    );
+  }
+
+  private mapError(err: unknown): unknown {
+    if (err instanceof PublishError) {
+      if (err.code === "ROOM_NOT_FOUND") return new AdminError("NOT_FOUND", err.message);
+      return new AdminError("CONFLICT", err.message);
+    }
+    if (err instanceof ConfigValidationError)
+      return validationFailed(err.issues.map((m) => issue("", "config", m)));
+    return err;
+  }
+}
