@@ -80,6 +80,7 @@ export async function seedRoom(redis: Redis, pool: pg.Pool, o: SeedOptions = {})
     captcha: { mode: "off", siteKey: null },
     targetAllowlist: ["https://tazkarti.example/"],
     afterRedirectUrl: null,
+    showUsersAhead: true,
     usersAheadCap: null,
     pollAfterSec: 5,
     noShow: { enabled: true, alpha: 0.5, beta: 0.5 },
