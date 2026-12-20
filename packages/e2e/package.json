@@ -1,0 +1,23 @@
+{
+  "name": "@flowgate/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "FlowGate end-to-end smoke test on the local stack (pnpm infra:up)",
+  "scripts": {
+    "smoke": "tsx src/smoke.ts",
+    "test": "echo 'run pnpm --filter @flowgate/e2e smoke (needs the local stack)'",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@flowgate/connector-core": "workspace:*",
+    "@flowgate/db": "workspace:*",
+    "@flowgate/protocol": "workspace:*",
+    "@flowgate/redis-scripts": "workspace:*",
+    "ioredis": "6.2.0",
+    "pg": "8.16.3"
+  },
+  "devDependencies": {
+    "@types/pg": "8.15.5"
+  }
+}

@@ -123,6 +123,31 @@ importers:
         specifier: 8.15.5
         version: 8.15.5
 
+  packages/e2e:
+    dependencies:
+      '@flowgate/connector-core':
+        specifier: workspace:*
+        version: link:../connector-core
+      '@flowgate/db':
+        specifier: workspace:*
+        version: link:../db
+      '@flowgate/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      '@flowgate/redis-scripts':
+        specifier: workspace:*
+        version: link:../redis-scripts
+      ioredis:
+        specifier: 6.2.0
+        version: 6.2.0
+      pg:
+        specifier: 8.16.3
+        version: 8.16.3
+    devDependencies:
+      '@types/pg':
+        specifier: 8.15.5
+        version: 8.15.5
+
   packages/protocol:
     dependencies:
       '@noble/hashes':
