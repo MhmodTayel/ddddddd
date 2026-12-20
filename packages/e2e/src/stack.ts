@@ -1,0 +1,198 @@
+/**
+ * Shared helpers for the e2e scripts (`smoke.ts`, `browser.ts`): spawns the real Front API and Flow
+ * Controller against the local stack (`pnpm infra:up`) with freshly generated keys, and offers small
+ * helpers for publishing rooms and integrations.
+ */
+
+import { type ChildProcess, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  getIntegration,
+  insertIntegrationIfAbsent,
+  insertRoomIfAbsent,
+  publishIntegration,
+  publishRoom,
+  setIntegrationRules,
+  upsertTenant,
+} from "@flowgate/db";
+import { b64uEncode, type IntegrationRule } from "@flowgate/protocol";
+import { type ConnectorSecret, newKeyringEntry, parseKeyring } from "@flowgate/protocol/node";
+import type { Redis } from "ioredis";
+import type { Pool } from "pg";
+
+export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export const secret = () => b64uEncode(crypto.getRandomValues(new Uint8Array(32)));
+const ring = (p: string) => JSON.stringify([newKeyringEntry(`${p}-1`)]);
+
+export function check(cond: unknown, msg: string): asserts cond {
+  if (!cond) throw new Error(`FAILED: ${msg}`);
+}
+
+export interface StackOptions {
+  frontPort: number;
+  controllerPort: number;
+  /** Origins allowed by the Front API's CORS (the queue page). */
+  corsOrigins?: string[];
+}
+
+export interface Stack {
+  front: string;
+  env: NodeJS.ProcessEnv;
+  pepper: string;
+  integrationKeys: ConnectorSecret[];
+  start(): Promise<void>;
+  stop(): void;
+}
+
+export function createStack(o: StackOptions): Stack {
+  const pepper = secret();
+  const integrationKeys: ConnectorSecret[] = [{ kid: "ik-1", secret: secret(), status: "active" }];
+  const front = `http://localhost:${o.frontPort}`;
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    NODE_ENV: "development",
+    LOG_LEVEL: "warn",
+    REDIS_URL: "redis://localhost:6379",
+    DATABASE_URL: "postgres://flowgate:flowgate@localhost:5432/flowgate",
+    FLOWGATE_KEYS_TICKET: ring("tk"),
+    FLOWGATE_KEYS_ADMISSION: ring("adm"),
+    FLOWGATE_KEYS_STATE: ring("st"),
+    FLOWGATE_KEYS_CHALLENGE: ring("ch"),
+    FLOWGATE_KEYS_SNAPSHOT: ring("snap"),
+    FLOWGATE_ROOM_SECRET: secret(),
+    FLOWGATE_HASH_PEPPER: pepper,
+    // Stable across runs: rooms left in PostgreSQL by earlier runs keep decrypting their reveal keys.
+    FLOWGATE_KEK: b64uEncode(createHash("sha256").update("flowgate-e2e-kek").digest()),
+    FLOWGATE_KEK_ID: "kek-e2e",
+    FRONT_PORT: String(o.frontPort),
+    FRONT_CORS_ORIGINS: (o.corsOrigins ?? []).join(","),
+    FRONT_INTEGRATION_KEYS: JSON.stringify({ "tz-web": integrationKeys }),
+    CONTROLLER_ID: "e2e-controller",
+    CONTROLLER_PORT: String(o.controllerPort),
+    CONTROLLER_LEASE_TTL_MS: "3000",
+  };
+  const procs: ChildProcess[] = [];
+  // Never leave services running if the script is killed or crashes.
+  process.on("exit", () => {
+    for (const p of procs) p.kill("SIGTERM");
+  });
+  for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => process.exit(130));
+  const spawnTsx = (dir: string, entry: string) => {
+    const p = spawn(resolve(ROOT, "node_modules/.bin/tsx"), [entry], {
+      cwd: resolve(ROOT, dir),
+      env,
+      stdio: ["ignore", "inherit", "inherit"],
+    });
+    procs.push(p);
+  };
+  return {
+    front,
+    env,
+    pepper,
+    integrationKeys,
+    async start() {
+      spawnTsx("services/flow-controller", "src/main.ts");
+      spawnTsx("services/front-api", "src/server.ts");
+      for (let i = 0; ; i++) {
+        const r = await fetch(`${front}/readyz`).catch(() => null);
+        if (r?.ok) break;
+        check(i < 60, "front-api did not become ready");
+        await sleep(250);
+      }
+    },
+    stop() {
+      for (const p of procs) p.kill("SIGTERM");
+    },
+  };
+}
+
+export interface E2eRoom {
+  rid: string;
+  t0: Date;
+  /** Origin and path prefix visitors are sent to after the queue. */
+  targetAllowlist: string[];
+  displayNameEn?: string;
+  displayNameAr?: string;
+  powDiff?: number;
+  tickMs?: number;
+  outflowPerMin?: number;
+  pollAfterSec?: number;
+  burstSec?: number;
+}
+
+/** Creates the tenant and a room in PostgreSQL and publishes it to Valkey. */
+export async function createAndPublishRoom(pool: Pool, redis: Redis, r: E2eRoom): Promise<void> {
+  await upsertTenant(pool, "tazkarti", "Tazkarti");
+  await insertRoomIfAbsent(pool, {
+    id: r.rid,
+    tenantId: "tazkarti",
+    displayNameEn: r.displayNameEn ?? "E2E final",
+    displayNameAr: r.displayNameAr ?? "نهائي تجريبي",
+    prequeueStartAt: new Date(Date.now() - 60_000),
+    startAt: r.t0,
+    outflowPerMin: r.outflowPerMin ?? 600,
+    targetUrlAllowlist: r.targetAllowlist,
+    pollAfterSec: r.pollAfterSec,
+    createdBy: "e2e",
+  });
+  await pool.query(
+    "UPDATE room SET pow_diff = $2, tick_ms = $3, bucket_burst_sec = $4, captcha_mode = 'off' WHERE id = $1",
+    [r.rid, r.powDiff ?? 4, r.tickMs ?? 500, r.burstSec ?? 10],
+  );
+  await publishRoom(pool, redis, r.rid, "e2e");
+}
+
+/**
+ * Registers integration `tz-web` with a queue rule for `rid` and publishes its snapshot, so the
+ * Front API accepts that integration's consume and cancel calls for the room (finding #37).
+ */
+export async function publishIntegrationFor(
+  pool: Pool,
+  stack: Stack,
+  rid: string,
+  queueBaseUrl: string,
+  pathPrefix: string,
+): Promise<void> {
+  const iid = "tz-web";
+  await upsertTenant(pool, "tazkarti", "Tazkarti");
+  await insertIntegrationIfAbsent(pool, {
+    id: iid,
+    tenantId: "tazkarti",
+    name: "Tazkarti web",
+    hmacKid: "ik-1",
+    readKeyHash: createHash("sha256").update("e2e-read-key").digest("hex"),
+    rules: [],
+    queueBaseUrl,
+    cookieDomain: null,
+  });
+  const rule: IntegrationRule = {
+    name: "book",
+    triggers: [
+      {
+        logic: "and",
+        parts: [
+          {
+            validator: "path",
+            operator: "starts-with",
+            values: [pathPrefix],
+            negate: false,
+            ignoreCase: false,
+          },
+        ],
+      },
+    ],
+    action: { type: "queue", rid },
+  };
+  const existing = await getIntegration(pool, iid);
+  await setIntegrationRules(pool, iid, [...(existing?.rules ?? []), rule]);
+  await pool.query("UPDATE integration SET queue_base_url = $2 WHERE id = $1", [iid, queueBaseUrl]);
+  await publishIntegration(
+    pool,
+    iid,
+    "e2e",
+    parseKeyring(stack.env.FLOWGATE_KEYS_SNAPSHOT, "FLOWGATE_KEYS_SNAPSHOT"),
+  );
+}

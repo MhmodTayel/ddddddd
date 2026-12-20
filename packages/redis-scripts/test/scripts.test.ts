@@ -109,6 +109,31 @@ describe("enqueue", () => {
     expect(await redis.pttl(powKey(c.rid, "n1"))).toBeGreaterThan(0);
   });
 
+  it("wave 3 order: a retry of the same qid dedupes before the PoW check, a new qid fails it", async () => {
+    const c = await room("pre");
+    const qid = newQid();
+    const p = { rid: c.rid, tgt: "x", itemTtlMs: 60_000, pow: { nonce: "n2", ttlMs: 30_000 } };
+    const a = await enqueue(redis, { ...p, qid, kRand: kRand() });
+    const again = await enqueue(redis, { ...p, qid, kRand: kRand() });
+    expect(a.ok).toBe(true);
+    expect(!again.ok && again.code).toBe("ALREADY_IN_QUEUE");
+    expect(again).toMatchObject({ k: (a as { k: number }).k });
+    const other = await enqueue(redis, { ...p, qid: newQid(), kRand: kRand() });
+    expect(!other.ok && other.code).toBe("CHALLENGE_FAILED");
+    // Phase errors win over PoW: nothing is consumed for a room that is not open.
+    const idle = await room("idle");
+    const pw = { nonce: "n3", ttlMs: 30_000 };
+    await enqueue(redis, {
+      rid: idle.rid,
+      qid: newQid(),
+      kRand: kRand(),
+      tgt: "x",
+      itemTtlMs: 1,
+      pow: pw,
+    });
+    expect(await redis.exists(powKey(idle.rid, "n3"))).toBe(0);
+  });
+
   it("idle -> ROOM_NOT_OPEN, post -> ROOM_ENDED, unknown -> ROOM_NOT_FOUND, paused accepts", async () => {
     const idle = await room("idle");
     expect((await enq(idle)).r).toMatchObject({ ok: false, code: "ROOM_NOT_OPEN" });

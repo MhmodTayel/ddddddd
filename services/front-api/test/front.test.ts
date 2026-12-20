@@ -57,13 +57,41 @@ const redeemReq = (rid: string, ticket: string) =>
 const clearOutcomes = (rid: string) =>
   env.pool.query("DELETE FROM queue_item_outcome WHERE room_id=$1", [rid]);
 
+const readKey = `rk-${randomUUID()}`;
 beforeAll(async () => {
   env = await setupEnv();
+  await env.pool.query(
+    "INSERT INTO tenant (id, name) VALUES ('front-test','front-test') ON CONFLICT DO NOTHING",
+  );
+  await env.pool.query(
+    "INSERT INTO integration (id, tenant_id, name, hmac_kid, read_key_hash) VALUES ($1,'front-test','t','ik1',$2)",
+    [IID, createHash("sha256").update(readKey).digest("hex")],
+  );
+  for (const v of [1, 2]) {
+    await env.pool.query(
+      `INSERT INTO integration_config_version (integration_id, version, snapshot, jws, hash, published_by)
+       VALUES ($1,$2,'{"rooms":{}}'::jsonb,$3,'h','test')`,
+      [IID, v, `jws-v${v}`],
+    );
+  }
 });
 afterAll(async () => {
   for (const rid of rooms) await cleanupRoom(env, rid);
+  await env.pool.query("DELETE FROM integration_config_version WHERE integration_id=$1", [IID]);
+  await env.pool.query("DELETE FROM integration WHERE id=$1", [IID]);
   await env.close();
 });
+
+/** Adds the room to the integration's latest snapshot and lets the 5 s snapshot cache expire. */
+async function grantRoom(rid: string): Promise<void> {
+  await env.pool.query(
+    `UPDATE integration_config_version
+        SET snapshot = jsonb_set(snapshot, ARRAY['rooms', $2::text], '{}'::jsonb)
+      WHERE integration_id = $1 AND version = 2`,
+    [IID, rid],
+  );
+  env.clock.now += 6000;
+}
 
 describe("end to end (pre-queue → T0 → redeem → consume)", () => {
   it("runs the whole flow with one Redis command per data-plane request", async () => {
@@ -148,6 +176,7 @@ describe("end to end (pre-queue → T0 → redeem → consume)", () => {
 
     const payload = JSON.stringify({ rid: s.rid });
     const path = `/v1/admissions/${adm.jti}/consume`;
+    await grantRoom(s.rid);
     env.commands.length = 0;
     const c1 = await env.app.inject({
       method: "POST",
@@ -259,6 +288,40 @@ describe("enqueue guards", () => {
     });
     expect(replay.statusCode).toBe(403);
     expect(replay.json().code).toBe("CHALLENGE_FAILED");
+  });
+
+  it("anonymous retry with the same challenge and idempotency key returns the same place (#35)", async () => {
+    const s = await room();
+    const first = await doEnqueue(env, s.rid);
+    expect(first.res.statusCode).toBe(201);
+    const retry = (idempotencyKey: string) =>
+      env.app.inject({
+        method: "POST",
+        url: `/v1/rooms/${s.rid}/enqueue`,
+        headers: first.headers,
+        payload: {
+          challenge: first.challenge,
+          solution: first.solution,
+          target: TARGET,
+          idempotencyKey,
+        },
+      });
+    const a = first.res.json<{ qid: string; ticket: string }>();
+    const same = await retry(first.idempotencyKey);
+    expect(same.statusCode).toBe(200);
+    const b = same.json<{ qid: string; existing: boolean; ticket: string }>();
+    expect(b.existing).toBe(true);
+    expect(b.qid).toBe(a.qid);
+    const keyOf = (ticket: string) =>
+      verifyTicket(ticket, {
+        keys: env.config.keyrings.ticket.verify,
+        nowSec: nowSec(),
+      });
+    expect(keyOf(b.ticket).ke).toBeTypeOf("string"); // pre-queue: encrypted k, same position
+    expect(await env.redis.zcard(`flowgate:{${s.rid}}:cohort`)).toBe(1);
+    const other = await retry("a-different-key");
+    expect(other.statusCode).toBe(403);
+    expect(other.json().code).toBe("CHALLENGE_FAILED");
   });
 
   it("rejects a challenge issued to another IP prefix", async () => {
@@ -528,6 +591,7 @@ describe("cancel and consume auth", () => {
     const e = (await doEnqueue(env, s.rid)).res.json<{ qid: string }>();
     const path = `/v1/rooms/${s.rid}/tickets/${e.qid}/cancel`;
     const payload = JSON.stringify({ reason: "completed" });
+    await grantRoom(s.rid);
     const bad = await env.app.inject({
       method: "POST",
       url: path,
@@ -562,28 +626,45 @@ describe("cancel and consume auth", () => {
   });
 });
 
+describe("connector room scope (#37)", () => {
+  it("consume and connector cancel require the room in the latest published snapshot", async () => {
+    const s = await room();
+    const e = (await doEnqueue(env, s.rid)).res.json<{ qid: string }>();
+    const jti = "C".repeat(22);
+    const consumePath = `/v1/admissions/${jti}/consume`;
+    const consumeBody = JSON.stringify({ rid: s.rid });
+    const cancelPath = `/v1/rooms/${s.rid}/tickets/${e.qid}/cancel`;
+    const cancelBody = JSON.stringify({ reason: "completed" });
+    const callConsume = () =>
+      env.app.inject({
+        method: "POST",
+        url: consumePath,
+        headers: connector("POST", consumePath, consumeBody),
+        payload: consumeBody,
+      });
+    const callCancel = () =>
+      env.app.inject({
+        method: "POST",
+        url: cancelPath,
+        headers: connector("POST", cancelPath, cancelBody),
+        payload: cancelBody,
+      });
+
+    const c1 = await callConsume();
+    expect(c1.statusCode).toBe(401);
+    expect(c1.json().code).toBe("UNAUTHORIZED");
+    expect((await callCancel()).statusCode).toBe(401);
+    expect(await env.redis.hget(`flowgate:{${s.rid}}:q:${e.qid}`, "status")).toBe("waiting");
+
+    await grantRoom(s.rid);
+    expect((await callConsume()).statusCode).toBe(204);
+    expect((await callCancel()).statusCode).toBe(204);
+    await env.app.outbox.flush();
+    await clearOutcomes(s.rid);
+  });
+});
+
 describe("integration config", () => {
-  const readKey = `rk-${randomUUID()}`;
-  beforeAll(async () => {
-    await env.pool.query(
-      "INSERT INTO tenant (id, name) VALUES ('front-test','front-test') ON CONFLICT DO NOTHING",
-    );
-    await env.pool.query(
-      "INSERT INTO integration (id, tenant_id, name, hmac_kid, read_key_hash) VALUES ($1,'front-test','t','ik1',$2)",
-      [IID, createHash("sha256").update(readKey).digest("hex")],
-    );
-    for (const v of [1, 2]) {
-      await env.pool.query(
-        `INSERT INTO integration_config_version (integration_id, version, snapshot, jws, hash, published_by)
-         VALUES ($1,$2,'{}'::jsonb,$3,'h','test')`,
-        [IID, v, `jws-v${v}`],
-      );
-    }
-  });
-  afterAll(async () => {
-    await env.pool.query("DELETE FROM integration_config_version WHERE integration_id=$1", [IID]);
-    await env.pool.query("DELETE FROM integration WHERE id=$1", [IID]);
-  });
   const url = `/v1/integrations/${IID}/config`;
   const auth = () => ({ authorization: `Bearer ${readKey}` });
 

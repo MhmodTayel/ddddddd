@@ -26,6 +26,8 @@ beforeAll(async () => {
   // Leftovers of crashed earlier runs would otherwise be discovered and led too.
   await pool.query("DELETE FROM room_checkpoint WHERE room_id LIKE 'fc-%'");
   await pool.query("DELETE FROM room_checkpoint_latest WHERE room_id LIKE 'fc-%'");
+  await pool.query("DELETE FROM room_secret WHERE room_id LIKE 'fc-%'");
+  await pool.query("DELETE FROM room_config_version WHERE room_id LIKE 'fc-%'");
   await pool.query("DELETE FROM room WHERE id LIKE 'fc-%'");
 });
 

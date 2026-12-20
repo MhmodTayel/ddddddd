@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import type { RoomConfigSnapshot } from "@flowgate/protocol";
 import { newKeyringEntry, parseKeyring } from "@flowgate/protocol/node";
@@ -13,6 +13,7 @@ export const DATABASE_URL =
   process.env.DATABASE_URL ?? "postgres://flowgate:flowgate@localhost:5432/flowgate";
 
 export const keyring = parseKeyring(JSON.stringify([newKeyringEntry("st-test")]), "TEST");
+export const testKek = { key: new Uint8Array(randomBytes(32)), id: "kek-test" };
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const newRid = () => `fc-${randomUUID().slice(0, 12)}`;
 
@@ -96,6 +97,8 @@ export async function cleanupRoom(redis: Redis, pool: pg.Pool, rid: string) {
   await deleteRoom(redis, rid);
   await pool.query("DELETE FROM room_checkpoint WHERE room_id=$1", [rid]);
   await pool.query("DELETE FROM room_checkpoint_latest WHERE room_id=$1", [rid]);
+  await pool.query("DELETE FROM room_secret WHERE room_id=$1", [rid]);
+  await pool.query("DELETE FROM room_config_version WHERE room_id=$1", [rid]);
   await pool.query("DELETE FROM room WHERE id=$1", [rid]);
 }
 
@@ -111,6 +114,7 @@ export function makeController(
     pool,
     log: pino({ level: process.env.TEST_LOG ?? "silent" }),
     stateKeyring: keyring,
+    kek: testKek,
     leaseTtlMs: 1000,
     waitReplicas: 0,
     restoreSeqMargin: 1000,

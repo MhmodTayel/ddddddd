@@ -1,3 +1,4 @@
+import { newKeyringEntry } from "@flowgate/protocol/node";
 import { describe, expect, it } from "vitest";
 import { targetAllowed } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
@@ -120,5 +121,16 @@ describe("Outbox", () => {
     await ob.flush();
     expect(ob.pending).toBe(0);
     expect(calls[0]?.[1]).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("keyring kids (#36)", () => {
+  it("rejects a kid that appears in two keyrings", () => {
+    const entry = (kid: string) => JSON.stringify([newKeyringEntry(kid)]);
+    const shared = entry("shared-1");
+    expect(() =>
+      makeConfig({ FLOWGATE_KEYS_TICKET: shared, FLOWGATE_KEYS_ADMISSION: shared }),
+    ).toThrow(/kid "shared-1" appears in both ticket and admission keyrings/);
+    expect(() => makeConfig()).not.toThrow();
   });
 });

@@ -72,6 +72,18 @@ function parseIntegrationKeys(raw: string | undefined, errors: string[]) {
   return out;
 }
 
+/** One JWKS namespace serves all purposes, so a kid may appear in only one keyring (finding #36). */
+function rejectSharedKids(rings: FrontConfig["keyrings"], errors: string[]): void {
+  const owner = new Map<string, string>();
+  for (const [purpose, ring] of Object.entries(rings)) {
+    for (const kid of ring?.verify.keys() ?? []) {
+      const first = owner.get(kid);
+      if (first) errors.push(`kid "${kid}" appears in both ${first} and ${purpose} keyrings`);
+      else owner.set(kid, purpose);
+    }
+  }
+}
+
 const bool = (v: string | undefined) => v === "true" || v === "1";
 
 /** Parses the environment. Throws one error listing every problem (fail fast). */
@@ -120,6 +132,7 @@ export function loadConfig(env: Env = process.env): FrontConfig {
       errors.push("TAZKARTI_JWKS_URL is not a URL");
     }
   }
+  rejectSharedKids(cfg.keyrings, errors);
   if (errors.length > 0)
     throw new Error(`Invalid front-api configuration:\n - ${errors.join("\n - ")}`);
   return cfg;
