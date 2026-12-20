@@ -17,6 +17,7 @@ This folder holds three things:
 | 10 | [Queue-it architecture reconstruction](10-queue-it-architecture-reconstruction.md) | How Queue-it works, with an evidence label on every claim |
 | 20 | [Requirements & capacity model](20-requirements-and-capacity.md) | Functional and non-functional requirements and sizing maths |
 | 30 | [Proposed architecture](30-proposed-architecture.md) | Our design: diagrams, components, workflows, technology comparisons, Tazkarti integration |
+| — | [Diagrams](diagrams/) | Rendered views of the proposed TWR design: [high-level](diagrams/01-high-level.png) · [logical](diagrams/02-logical.png) · [low-level](diagrams/03-low-level.png) · [physical](diagrams/04-physical.png). Sources in `diagrams/src/` (HTML/CSS) |
 | 40 | [Data model & API contracts](40-data-model-and-api.md) | Redis and PostgreSQL models, token formats, data-plane and control-plane APIs |
 | 50 | [Security architecture](50-security-architecture.md) | Tokens, cryptography, anti-bot measures, threat model |
 | 60 | [Scalability, infrastructure & deployment](60-scalability-infrastructure-deployment.md) | Scaling, cells, high availability and disaster recovery, observability, failure modes |

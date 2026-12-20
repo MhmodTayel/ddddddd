@@ -1,0 +1,87 @@
+<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="diagram.css"><script src="wires.js"></script>
+<style>
+.band{display:flex;gap:0;align-items:stretch}
+.rail{display:flex;gap:28px;padding:6px 0 6px 210px;font-size:12.5px;color:#3e4c59}
+.rail span{display:flex;align-items:center;gap:6px;background:#fff;border:1px solid #ced4da;border-radius:14px;padding:3px 11px}
+.rail b{font-size:15px}
+.bl{width:190px;border-radius:12px 0 0 12px;padding:14px 14px;color:#fff;font-weight:700;font-size:15px;display:flex;flex-direction:column;justify-content:center}
+.bl small{font-weight:400;font-size:11.5px;opacity:.92;margin-top:4px;display:block}
+.bb{flex:1;border:2px solid;border-left:none;border-radius:0 12px 12px 0;padding:14px;display:flex;gap:16px;align-items:stretch}
+.bb .box{width:250px}
+.ctx{border:1.5px dashed #2f9e44;border-radius:10px;padding:24px 10px 10px;display:flex;gap:12px;position:relative;background:#fbfffb}
+.ctx>.ct{position:absolute;top:5px;left:10px;font-size:11px;font-weight:700;color:#2b8a3e;letter-spacing:.4px;text-transform:uppercase}
+.ctx .box{width:205px}
+</style></head><body>
+<div id="canvas" style="padding-right:60px">
+<h1>TWR — Logical Architecture</h1>
+<div class="sub">Layers, bounded contexts and responsibilities · technology-neutral view · revision 2 (proposed)</div>
+
+<div class="band"><div class="bl" style="background:#e8590c">① Experience<small>what people see</small></div>
+ <div class="bb" style="border-color:#f8c9a0;background:#fffaf3">
+  <div class="box c-user" id="ui"><b>Waiting-room UI</b><small>pre-queue countdown · queue · post-queue · error<br>AR/EN, RTL, themes</small></div>
+  <div class="box c-user" id="eta"><b>Status &amp; ETA</b><small>verifies signed room state · decrypts own key at T0<br>client-side eligibility <span class="mono">k ≤ θ</span> · users ahead · ETA</small></div>
+  <div class="box c-user" id="mob"><b>Mobile queue flow</b><small>WebView + API header protocol<br>verified App / Universal Links</small></div>
+  <div class="box c-user" id="con1"><b>Admin console</b><small>rooms · live operations · dashboards</small></div>
+ </div></div>
+
+<div class="rail"><span><b style="color:#1c7ed6">↑</b> needs queue → redirect to waiting room</span><span><b>↓</b> enqueue · poll state · redeem (data-plane API)</span><span><b style="color:#2f9e44">↓</b> admission token handed back to Tazkarti</span></div>
+<div class="band"><div class="bl" style="background:#1c7ed6">② Enforcement<small>in front of Tazkarti apps · no I/O per request</small></div>
+ <div class="bb" style="border-color:#a5d8ff;background:#f3f9ff">
+  <div class="box c-edge" id="trg"><b>Trigger matching</b><small>URL · host · path · cookie · header · UA · body<br>ordered rules, first match wins</small></div>
+  <div class="box c-edge" id="act"><b>Actions</b><small>Queue · Cancel · Ignore · Exempt (linked rooms)<br>302 or 200 + X-TWR-Redirect (AJAX)</small></div>
+  <div class="box c-edge" id="adv"><b>Admission verification</b><small>Ed25519 token · kid · rid · tgt · exp<br>identity hash vs logged-in user · single-use jti</small></div>
+  <div class="box c-edge" id="ses"><b>Session management</b><small>HMAC cookie per room · fixed / sliding</small></div>
+ </div></div>
+
+<div class="rail"><span><b style="color:#2f9e44">↑</b> signed admission token → verified locally by Enforcement</span><span><b style="color:#1c7ed6">↑</b> signed integration config (pulled, cached)</span></div>
+<div class="band"><div class="bl" style="background:#2f9e44">③ Queue engine<small>core domain</small></div>
+ <div class="bb" style="border-color:#b2f2bb;background:#f4fcf5;gap:18px">
+  <div class="ctx"><div class="ct">Entry context</div>
+   <div class="box c-dp" id="ent"><b>Entry &amp; abuse gate</b><small>access rules · memory-hard PoW<br>risk-based CAPTCHA · login</small></div>
+   <div class="box c-dp" id="ord"><b>Ordering</b><small>pre-queue: random key, encrypted until T0<br>after start: dense FIFO sequence<br>one place per account</small></div>
+  </div>
+  <div class="ctx"><div class="ct">Flow context</div>
+   <div class="box c-dp" id="lif"><b>Room lifecycle</b><small>idle → pre → queue → post<br>pause · resume · end · safety-net</small></div>
+   <div class="box c-dp" id="flo"><b>Flow control</b><small>θ eligibility advance (rate)<br>no-show compensation · AIMD</small></div>
+  </div>
+  <div class="ctx"><div class="ct">Admission context</div>
+   <div class="box c-dp" id="adm"><b>Admission</b><small>redeem token bucket (hard cap)<br>validity window · max redirects<br>issues signed admission token</small></div>
+  </div>
+ </div></div>
+
+<div class="rail"><span><b style="color:#e67700">↑</b> immutable signed snapshots: room config · keys (no live calls)</span><span><b style="color:#7048e8">↑</b> commands: pause · resume · end</span><span><b>↓</b> statistics · phase changes</span></div>
+<div class="band"><div class="bl" style="background:#e67700">④ Control &amp; governance<small>low volume, correctness-first</small></div>
+ <div class="bb" style="border-color:#ffe066;background:#fffdf0">
+  <div class="box c-cp" id="cfg"><b>Room &amp; integration configuration</b><small>schedules · outflow · policies · rules</small></div>
+  <div class="box c-cp" id="pubv"><b>Versioned publishing</b><small>immutable signed snapshots · rollback<br>last-known-good everywhere</small></div>
+  <div class="box c-cp" id="key"><b>Key management</b><small>per-purpose Ed25519 keys · reveal keys<br>rotation · JWKS</small></div>
+  <div class="box c-cp" id="gov"><b>Audit · RBAC · SSO</b><small>every change audited · MFA</small></div>
+  <div class="box c-cp" id="ana"><b>Analytics &amp; reporting</b><small>per-minute statistics · history</small></div>
+ </div></div>
+
+<div class="rail"><span><b style="color:#7048e8">↑</b> event.soldout · order.completed · checkout health → ③ via control plane</span><span><b>↓</b> outbound events · identity check (JWKS)</span></div>
+<div class="band"><div class="bl" style="background:#7048e8">⑤ Integration<small>Tazkarti ecosystem</small></div>
+ <div class="bb" style="border-color:#d0bfff;background:#faf8ff">
+  <div class="box c-tz" id="dom"><b>Domain events</b><small>event.soldout → end room<br>order.completed → cancel / free session</small></div>
+  <div class="box c-tz" id="hl"><b>Checkout health</b><small>latency · errors · seat locks<br>→ dynamic outflow, concurrency cap</small></div>
+  <div class="box c-tz" id="idp"><b>Identity</b><small>Tazkarti Auth JWT / JWKS</small></div>
+  <div class="box c-tz" id="out"><b>Outbound events</b><small>phase changes · minute statistics</small></div>
+ </div></div>
+
+<div class="rail"><span><b style="color:#c92a2a">↓</b> ③ owns live queue state (hot, per room)</span><span><b style="color:#1971c2">↓</b> ③ writes 1 s checkpoints + outcome outbox</span><span><b style="color:#e67700">↓</b> ④ owns configuration &amp; audit</span></div>
+<div class="band" style="margin-bottom:0"><div class="bl" style="background:#495057">⑥ Data<small>logical stores</small></div>
+ <div class="bb" style="border-color:#ced4da;background:#fafafa">
+  <div class="box c-red db" id="d1"><b>Live queue state</b><small>room state · items · cohort · θ log · bucket<br>(hot, per room)</small></div>
+  <div class="box c-pg db" id="d3"><b>Checkpoints &amp; outcomes</b><small>1 s θ / sequence floor · redeemed / cancelled outbox</small></div>
+  <div class="box c-pg db" id="d2"><b>Configuration &amp; audit</b><small>system of record · config versions</small></div>
+  <div class="box c-gray db" id="d4"><b>Event history</b><small>statistics · archives</small></div>
+ </div></div>
+
+<div class="legend"><div>Rails between layers show the main dependencies (↑ / ↓ = direction of the call or data). The Queue engine (③) depends only on published snapshots from ④, never on live control-plane calls.</div></div>
+</div>
+<script>
+const K='#3e4c59',B='#1c7ed6',G='#2f9e44',O='#e67700',P='#7048e8';
+drawWires([
+ ['ent','ord',{color:G}],['ord','lif',{color:G}],['lif','flo',{color:G}],['flo','adm',{color:G}],
+]);
+</script></body></html>

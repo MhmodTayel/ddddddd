@@ -1,0 +1,80 @@
+<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="diagram.css"><script src="wires.js"></script>
+<style>.w170{width:170px}.w230{width:235px}.w250{width:255px}</style></head><body>
+<div id="canvas" style="padding-right:90px">
+<h1>TWR — High-Level Architecture</h1>
+<div class="sub">Tazkarti Waiting Room · revision 2 (proposed, not approved) · out-of-band, redirect-based waiting room with a separate data plane and control plane</div>
+<div class="row" style="gap:80px;align-items:flex-start;margin-top:40px">
+  <div class="zone z-user col" style="margin-top:110px"><div class="zt">Visitors</div>
+    <div class="box c-user w170" id="br"><b>Web browser</b><small>queue page SPA, cookies</small></div>
+    <div style="height:150px"></div>
+    <div class="box c-user w170" id="ma"><b>Mobile app</b><small>WebView queue + API header protocol</small></div>
+  </div>
+
+  <div class="col" style="gap:60px">
+    <div class="zone z-tz" id="tzz"><div class="zt">Tazkarti ecosystem (existing)</div>
+      <div class="row" style="gap:120px;align-items:center">
+        <div class="box c-tz w230" id="con"><b>TWR Connector</b><small>middleware / gateway / edge adapter<br>trigger match · local token &amp; cookie check<br>no network call per request</small></div>
+        <div class="box c-tz w230" id="bk"><b>Booking · Checkout · Inventory</b><small>NestJS / Fastify services<br>(protected origin)</small></div>
+        <div class="col" style="gap:18px">
+          <div class="box c-tz" style="width:200px" id="auth"><b>Tazkarti Auth</b><small>JWT / JWKS (identity binding)</small></div>
+          <div class="box c-gray db" style="width:200px" id="mq"><b>RabbitMQ</b><small>domain events bus</small></div>
+        </div>
+      </div>
+    </div>
+    <div class="zone z-edge col" style="align-self:flex-start"><div class="zt">CDN / WAF</div>
+      <div class="box c-edge w230" id="spa"><b>Queue page SPA</b><small>static, AR/EN RTL, themes</small></div>
+      <div class="box c-edge w230" id="st"><b>Signed room state</b><small>GET /rooms/{id}/state · TTL 1 s<br>2M pollers ≈ origin load of a few req/s</small></div>
+      <div class="box c-edge w230" id="waf"><b>WAF · rate limits</b><small>API pass-through to Front API</small></div>
+    </div>
+  </div>
+
+  <div class="zone z-dp col" style="margin-top:300px;gap:30px"><div class="zt">TWR Data plane — hot path</div>
+    <div class="box c-dp w250" id="fa"><b>Front API</b><small>challenge · enqueue · redeem · try-pass · cancel<br>stateless, Ed25519 signer</small></div>
+    <div class="box c-dp w250" id="fc"><b>Flow Controller</b><small>fenced lease per room · 1 s tick<br>θ eligibility + redeem token bucket</small></div>
+    <div class="box c-red db w250" id="rr"><b>Room Redis</b><small>one managed primary per room<br>atomic Lua enqueue / redeem</small></div>
+  </div>
+
+  <div class="zone z-cp col" style="gap:22px"><div class="zt">TWR Control plane</div>
+    <div class="box c-cp w230" id="adm"><b>Admin API + UI</b><small>NestJS · RBAC · SSO · audit · live ops</small></div>
+    <div class="box c-cp w230" id="pub"><b>Config Publisher</b><small>versioned, signed snapshots</small></div>
+    <div class="box c-cp w230" id="kms"><b>Key service</b><small>KMS/Vault · Ed25519 keys · JWKS</small></div>
+    <div class="box c-pg db w230" id="pg"><b>PostgreSQL</b><small>config · audit · 1 s checkpoints · outcome outbox</small></div>
+    <div class="box c-cp w230" id="an"><b>Analytics</b><small>PostgreSQL aggregates → ClickHouse (later)</small></div>
+  </div>
+</div>
+<div class="legend">
+ <div><span class="num">1</span>protected request</div><div><span class="num">2</span>302 / x-twr-redirect to queue</div><div><span class="num">3</span>load queue page</div><div><span class="num">4</span>poll state (CDN hit)</div><div><span class="num">5</span>enqueue / redeem</div><div><span class="num">6</span>return with admission token → session cookie → pass</div>
+ <div>— — dashed = conditional / asynchronous</div>
+</div>
+</div>
+<script>
+const K='#3e4c59',B='#1c7ed6',G='#2f9e44',O='#e67700',P='#7048e8';
+const yTop=R('tzz').t-22, gapY=(R('tzz').b+R('spa').t)/2-20;
+drawWires([
+ ['br','con',{fs:'r',ts:'l',fo:-12,to:-14,label:'<span class="num">1</span>',color:K,lpos:.15}],
+ ['con','br',{fs:'l',ts:'r',fo:14,to:10,dash:1,label:'<span class="num">2</span>',color:K,lpos:.85}],
+ ['br','spa',{fs:'b',ts:'l',fo:-40,label:'<span class="num">3</span>',color:B,lpos:.5}],
+ ['ma','st',{fs:'r',ts:'l',fo:-12,label:'<span class="num">4</span>',color:B,lpos:.8}],
+ ['ma','waf',{fs:'r',ts:'l',fo:12,label:'<span class="num">5</span>',color:B,lpos:.85}],
+ ['con','bk',{label:'<span class="num">6</span> pass',color:P}],
+ ['bk','mq',{fs:'r',ts:'l',mx:40,label:'events',color:P,lpos:.2}],
+ ['st','fa',{fs:'r',ts:'l',to:-10,label:'cache miss ≈ 1/s',color:B,lpos:.25}],
+ ['waf','fa',{fs:'r',ts:'l',to:12,label:'enqueue · redeem',color:B,lpos:.25}],
+ ['con','fa',{fs:'b',ts:'l',dash:1,color:K,label:'try-pass (safety-net only)',to:-38,
+   pts:[[p=>p[0],gapY],[p=>R('fa').l-40,gapY],[p=>R('fa').l-40,(a,b)=>b[1]]],lpos:.3}],
+ ['fa','rr',{fs:'b',ts:'t',fo:90,to:90,both:1,color:G}],
+ ['fc','rr',{fs:'l',ts:'l',mx:-28,both:1,color:G}],
+ ['fa','auth',{fs:'t',ts:'r',fo:115,color:P,label:'verify login (JWKS)',lpos:.3,pts:[[p=>p[0],p=>R('auth').cy]]}],
+ ['adm','pg',{fs:'r',ts:'r',mx:28,color:O}],
+ ['adm','pub',{fs:'b',ts:'t',color:O}],
+ ['pub','fa',{fs:'l',ts:'r',to:-14,label:'room config',color:O,lpos:.25}],
+ ['pub','con',{fs:'r',ts:'r',to:-38,dash:1,color:O,label:'integration config (HTTP pull)',lpos:.45,
+   pts:[[p=>R('pub').r+52,p=>p[1]],[p=>R('pub').r+52,yTop],[p=>R('con').r+45,yTop],[p=>R('con').r+45,(a,b)=>b[1]]]}],
+ ['kms','fa',{fs:'l',ts:'r',to:14,label:'signing keys',color:O,lpos:.25}],
+ ['fc','pg',{fs:'r',ts:'l',label:'checkpoint 1 s',color:O,lpos:.3}],
+ ['rr','an',{fs:'r',ts:'l',dash:1,label:'events',color:O,lpos:.3}],
+ ['mq','adm',{fs:'r',ts:'l',to:14,label:'sold-out · order.completed',color:P,lpos:.3,
+   pts:[[p=>R('adm').l-45,p=>p[1]],[p=>R('adm').l-45,(a,b)=>b[1]]]}],
+]);
+function p2x(p){return R('con').cx}
+</script></body></html>
