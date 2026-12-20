@@ -7,7 +7,7 @@ import {
   type RoomInfo,
   solvePow,
 } from "@flowgate/protocol";
-import { hashIdentity, verifyAdmission, verifyTicket } from "@flowgate/protocol/node";
+import { hashIdentity, verifyAdmission, verifyPow, verifyTicket } from "@flowgate/protocol/node";
 import { itemKey } from "@flowgate/redis-scripts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { JwksIdentityVerifier } from "../src/identity.ts";
@@ -65,10 +65,20 @@ const challenge = (rid: string, ip: string, extra: Record<string, string> = {}) 
     headers: { ...CF(ip), ...extra },
   });
 
+function failingSolution(nonce: string, diff: number): string {
+  for (let i = 0; ; i++) if (!verifyPow(nonce, String(i), diff)) return String(i);
+}
+
 async function rawEnqueue(
   rid: string,
   ip: string,
-  o: { extra?: Record<string, string>; solution?: string; captchaToken?: string } = {},
+  o: {
+    extra?: Record<string, string>;
+    solution?: string;
+    /** Send a solution guaranteed to fail (test diff is 2 bits, so a fixed guess passes 1 in 4). */
+    badPow?: boolean;
+    captchaToken?: string;
+  } = {},
 ) {
   const ch = await challenge(rid, ip, o.extra);
   if (ch.statusCode !== 200) return ch;
@@ -80,7 +90,9 @@ async function rawEnqueue(
     headers: { ...CF(ip), ...o.extra },
     payload: {
       challenge: jws,
-      solution: o.solution ?? solvePow(claims.nonce, claims.diff),
+      solution: o.badPow
+        ? failingSolution(claims.nonce, claims.diff)
+        : (o.solution ?? solvePow(claims.nonce, claims.diff)),
       target: TARGET,
       idempotencyKey: randomUUID(),
       ...(o.captchaToken ? { captchaToken: o.captchaToken } : {}),
@@ -200,7 +212,7 @@ describe("allow action", () => {
     expect(phase).toBe("pre");
     expect(await env.redis.exists(itemKey(s.rid, qid))).toBe(1); // a real queue place
     // another network still faces both
-    const other = await rawEnqueue(s.rid, "198.51.100.77", { solution: "0" });
+    const other = await rawEnqueue(s.rid, "198.51.100.77", { badPow: true });
     expect(other.statusCode).toBe(403);
     expect(other.json().code).toBe("CHALLENGE_FAILED");
   });
@@ -243,7 +255,7 @@ describe("abuse analytics", () => {
     for (const last of [1, 2, 3])
       await challenge(s.rid, `203.0.113.${last}`, { "cf-ipcountry": "ru" });
     // pow_failed x1
-    await rawEnqueue(s.rid, "198.51.100.5", { solution: "0" });
+    await rawEnqueue(s.rid, "198.51.100.5", { badPow: true });
     // captcha_failed x1 (token present but bad)
     await rawEnqueue(s.rid, "198.51.100.6", { captchaToken: "bad" });
     // challenge_reuse x1 (spent nonce)

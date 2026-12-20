@@ -369,3 +369,15 @@ Merged the safety-net and attested-PoW room settings, the access-rules screen (C
 | 107 | Access-rule records have no revision and `PUT` takes no `If-Match`, so the last write wins. The console's re-fetch check is not atomic | minor | Open → architect adds `revision` + `If-Match` (409/428) to the rules contract after the wave 6 admin-api merge |
 | 108 | `attestedPowDiff` may equal `pow.diff` (the server rejects only `>`) | note | Accepted: equal is harmless |
 | 109 | No API to list rooms without a CAPTCHA key; the "all rooms" warning fetches up to 50 rooms | minor | Open → wave 7 polish |
+
+## Wave 6 review: data plane (architect) — 2026-12-20
+
+Merged invite-only enqueue (code, signed token, userId list; single use inside the enqueue call, PoW failure puts the invite back), notification opt-in, the concurrency cap in redeem, per-instance overload shedding (`FRONT_REDIS_MAX_INFLIGHT`, 429 + jittered Retry-After, `flowgate_shed_total`), and the queue-page invite gate and notify checkbox. Architect rerun: redis-scripts 79, front-api 111, queue-page 130, controller 38 tests; e2e smoke 15/15, invite 16/16.
+
+| # | Finding | Severity | Resolution |
+|---|---------|----------|------------|
+| 110 | Cap-full redeem returns 425 `RATE_LIMITED` (the contract status), not 429 as the brief said | note | Accepted: the contract wins (finding #34); only shedding uses 429 |
+| 111 | A qid already in `active` is not counted against itself, so a lost-token retry still works while the room is full | note | Accepted; SPEC updated in spirit (documented here) |
+| 112 | **The web queue page sends no Tazkarti login**, so `notify` and `userId` invite lists only work for callers that send `Authorization` (native apps, client-reference) | **major (product gap)** | Open → wave 7: login hand-off for the web page (connector-issued short-lived identity assertion on the queue redirect, or a shared-domain cookie; to be decided with the contract) |
+| 113 | `rules.integration.test.ts` "abuse analytics" was flaky: with PoW diff 2, `solution: "0"` passes 1 in 4 | minor | **Fixed**: tests compute a guaranteed-failing solution |
+| 114 | Runbook F19 (no per-room 429 smoothing) is now covered by per-instance shedding | note | Runbooks to be updated in the wave 7 doc pass |
