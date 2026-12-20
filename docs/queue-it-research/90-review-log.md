@@ -167,3 +167,22 @@ New open questions: D15–D19. New risks: on-prem elasticity, self-run HA operat
 | 41 | Minor | Wiping a room's Redis keys also removes its `config` key. A fresh replica cannot run the room until the control plane republishes. | Wave 3: on setup, the controller restores a missing config from the latest `room_config_version` (same as `republishRoom`). |
 | 42 | Note | Advance only counts while the phase stays `queue`, so resuming after a pause or T0 causes no catch-up burst. No-show compensation waits until a full validity window has been observed after failover. | Accepted: both prevent over-admission. |
 | 43 | Note | `REDIS_WAIT_REPLICAS` is wired but untested locally (no replica) | Covered by spike 4 (Sentinel failover) |
+
+## Wave 2 complete (architect) — 2026-12-20
+
+- **Merged:** connector-core + connector-fastify, front-api, flow-controller, db, layout-presets, queue-page wave 2. All packages typecheck, lint is clean, and 447 tests pass. Queue page first screen: 134.2 KB gzip JS against a 150 KB budget, 12.6 KB CSS.
+- **End-to-end smoke** (`pnpm --filter @flowgate/e2e smoke`, real services on the local stack): 15/15 steps pass. The flow is:
+  - publish a room;
+  - a pre-queue join, with the key hidden;
+  - T0 on Redis time, then the reveal key is published;
+  - a FIFO join gets `k = 2^52 + 1`, exact;
+  - eligibility, then ticket status with a server deadline;
+  - redeem;
+  - the connector redirects to the queue, sets a cookie from the token, the cookie passes, and a replayed token is rejected;
+  - a PostgreSQL checkpoint and an outcome row.
+- **Ready-made themes:** 8 original presets (classic, stadium-night, concert, minimal, hero-banner, info-sidebar, partners, html-starter) with generated assets, AR/EN copy and WCAG-AA contrast tests.
+
+| # | Severity | Finding | Resolution |
+|---|---|---|---|
+| 44 | Minor | HeroUI's `--muted` text colour is not themeable through `ThemeColors`, so contrast over background images is approximate | Wave 3: add an optional `muted` token to `ThemeColors` (contract) |
+| 45 | Note | The real PoW Web Worker has not run against a live Front API in a browser | Wave 3: a Playwright e2e test of the queue page against the local stack |
