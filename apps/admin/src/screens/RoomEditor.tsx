@@ -1,4 +1,5 @@
 import type {
+  AccessRuleRecord,
   RedisInstanceSummary,
   RoomDetail,
   RoomDraft,
@@ -8,6 +9,7 @@ import type {
 import { Alert, Breadcrumbs, Button, Chip, Tabs } from "@heroui/react";
 import { useMemo, useState } from "react";
 import { AdminApiError } from "../client/problem.ts";
+import { hasChallengeRule, needsCaptchaKey } from "../forms/accessRules.ts";
 import {
   buildPatch,
   defaultRoomDraft,
@@ -23,6 +25,7 @@ import { localized, t } from "../i18n/index.ts";
 import { navigate } from "../lib/router.ts";
 import { ErrorState, LoadingBlock, PageHeader, PhaseChip, StatusChip } from "../ui/common.tsx";
 import { ConfirmDialog } from "../ui/controls.tsx";
+import { AbuseTab } from "./AbuseTab.tsx";
 import {
   AdvancedTab,
   DisplayTab,
@@ -60,6 +63,14 @@ export function RoomEditor({ id }: { id: string | null }) {
     room.setData(await client.getRoom(id));
     setEpoch((n) => n + 1);
   };
+  // Rules are a nicety here (the captcha warning): a failure or a missing permission is silent.
+  const rules = useAsync(
+    () =>
+      id && can("rules.read")
+        ? client.listAccessRules(id).catch(() => null)
+        : Promise.resolve(null),
+    [id],
+  );
   const live = useAsync(
     async () =>
       id ? ((await client.listRooms({ q: id })).items.find((r) => r.id === id) ?? null) : null,
@@ -75,6 +86,7 @@ export function RoomEditor({ id }: { id: string | null }) {
       layouts={(layouts.data?.items ?? []).map((l) => ({ id: l.id, name: l.name }))}
       phase={live.data?.phase ?? null}
       redis={redis.data}
+      rules={rules.data}
       onDetail={room.setData}
       onReload={() => void reloadFresh()}
       canWrite={can("rooms.write")}
@@ -89,6 +101,7 @@ function EditorBody({
   layouts,
   phase,
   redis,
+  rules,
   onDetail,
   onReload,
   canWrite,
@@ -99,12 +112,13 @@ function EditorBody({
   layouts: { id: string; name: string }[];
   phase: RoomPhase | null;
   redis: RedisInstanceSummary[] | null;
+  rules: AccessRuleRecord[] | null;
   onDetail: (d: RoomDetail) => void;
   onReload: () => void;
   canWrite: boolean;
   canPublish: boolean;
 }) {
-  const { client } = useAdmin();
+  const { client, can } = useAdmin();
   const notify = useNotify();
   const isNew = id === null;
   // `loaded`: the draft when this editor opened; `saved`: the last saved draft (patch base).
@@ -226,7 +240,13 @@ function EditorBody({
   const diff = useMemo(() => diffRoom(published, f), [published, f]);
   const dirtyAtLoad = detail?.dirty ?? true;
   const redisLocked = redisInstanceLocked(detail?.status ?? "draft", phase);
-  const Tab = TAB_COMPONENTS[tab];
+  const challengeRules = useMemo(
+    () => (rules ?? []).filter((r) => hasChallengeRule([r], f.id)).length,
+    [rules, f.id],
+  );
+  const captchaWarn = rules !== null && needsCaptchaKey(rules, f.id, f.captcha.siteKey);
+  const showAbuse = !isNew && can("rules.read");
+  const tabs = ROOM_TABS.filter((k) => k !== "abuse" || showAbuse);
   const title = isNew ? t.editor.newTitle : localized(detail?.draft.displayName) || id;
 
   return (
@@ -300,6 +320,23 @@ function EditorBody({
           </Alert.Content>
         </Alert>
       ) : null}
+      {captchaWarn ? (
+        <Alert status="warning" className="mb-4">
+          <Alert.Indicator />
+          <Alert.Content>
+            <Alert.Title>{t.fields.captchaKeyWarningTitle}</Alert.Title>
+            <p className="text-sm">{t.fields.captchaKeyWarning(challengeRules)}</p>
+            <div className="mt-2 flex gap-2">
+              <Button size="sm" variant="outline" onPress={() => setTab("protection")}>
+                {t.editor.tabs.protection}
+              </Button>
+              <Button size="sm" variant="ghost" onPress={() => navigate("access-rules")}>
+                {t.fields.captchaKeyWarningLink}
+              </Button>
+            </div>
+          </Alert.Content>
+        </Alert>
+      ) : null}
       {ro ? (
         <Alert status="warning" className="mb-4">
           <Alert.Indicator />
@@ -313,7 +350,7 @@ function EditorBody({
       <Tabs selectedKey={tab} onSelectionChange={(k) => setTab(String(k) as RoomTab)}>
         <Tabs.ListContainer>
           <Tabs.List aria-label={t.editor.settingsAria}>
-            {ROOM_TABS.map((k) => (
+            {tabs.map((k) => (
               <Tabs.Tab key={k} id={k}>
                 {t.editor.tabs[k]}
                 {tabsWithErrors.has(k) ? (
@@ -328,20 +365,30 @@ function EditorBody({
             ))}
           </Tabs.List>
         </Tabs.ListContainer>
-        {ROOM_TABS.map((k) => (
+        {tabs.map((k) => (
           <Tabs.Panel key={k} id={k} className="pt-6">
             {k === tab ? (
               <div className="rounded-2xl border border-border bg-surface p-6">
-                <Tab
-                  f={f}
-                  set={set}
-                  err={err}
-                  ro={ro}
-                  isNew={isNew}
-                  layouts={layouts}
-                  redis={redis}
-                  redisLocked={redisLocked}
-                />
+                {k === "abuse" ? (
+                  <AbuseTab roomId={f.id} />
+                ) : (
+                  (() => {
+                    const Tab = TAB_COMPONENTS[k];
+                    return (
+                      <Tab
+                        f={f}
+                        set={set}
+                        err={err}
+                        ro={ro}
+                        isNew={isNew}
+                        layouts={layouts}
+                        redis={redis}
+                        redisLocked={redisLocked}
+                        challengeRules={challengeRules}
+                      />
+                    );
+                  })()
+                )}
               </div>
             ) : null}
           </Tabs.Panel>

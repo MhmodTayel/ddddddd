@@ -1,5 +1,8 @@
 import { PRESETS, withAssetOrigin } from "@flowgate/layout-presets";
 import type {
+  AbuseReport,
+  AccessRuleInput,
+  AccessRuleRecord,
   AdminPermission,
   AdminUser,
   AssetKind,
@@ -44,9 +47,11 @@ import type {
   VisitorStatus,
 } from "@flowgate/protocol";
 import { can } from "@flowgate/protocol";
+import { parseRuleForm, ruleToForm } from "../forms/accessRules.ts";
 import { validateCreate, validateRules } from "../forms/integration.ts";
 import { buildPatch, validateRoomDraft } from "../forms/roomForm.ts";
 import { hasErrors, localIssues } from "../layout/draft.ts";
+import { mockAbuseReport, seedAccessRules } from "./mockAbuse.ts";
 import { REDIS_INSTANCES, ROLE_SETS, seedAudit, seedRooms } from "./mockData.ts";
 import { AdminApiError } from "./problem.ts";
 import type { AdminClient, AuditQuery, ListRoomsQuery } from "./types.ts";
@@ -159,6 +164,7 @@ export class MockAdminClient implements AdminClient {
   private visitors = new Map<string, VisitorRec>();
   private integrations = new Map<string, IntegrationRec>();
   private seq = 100;
+  private accessRules: AccessRuleRecord[] = [];
 
   constructor(opts: MockOptions = {}) {
     this.now = opts.now ?? Date.now;
@@ -203,6 +209,7 @@ export class MockAdminClient implements AdminClient {
     this.seedLayouts(t);
     this.seedVisitors(t);
     this.seedIntegrations(t);
+    this.accessRules = seedAccessRules(t);
   }
 
   // ---------- plumbing ----------
@@ -1225,5 +1232,88 @@ export class MockAdminClient implements AdminClient {
     await this.wait();
     this.need("integrations.read");
     return structuredClone(this.integration(id).versions);
+  }
+
+  // ---------- access rules & abuse analytics ----------
+
+  private parseRule(input: AccessRuleInput): AccessRuleInput {
+    const { input: value, issues } = parseRuleForm(ruleToForm(input), this.now());
+    if (value.roomId && !this.rooms.has(value.roomId)) {
+      issues.push({
+        path: "roomId",
+        code: "unknown_room",
+        message: `room ${value.roomId} does not exist`,
+        severity: "error",
+      });
+    }
+    if (issues.length > 0) {
+      throw new AdminApiError(422, "VALIDATION_FAILED", "The rule is not valid.", issues);
+    }
+    return value;
+  }
+
+  private rule(id: string): AccessRuleRecord {
+    const r = this.accessRules.find((x) => x.id === id);
+    if (!r) throw new AdminApiError(404, "NOT_FOUND", `access rule ${id} not found`);
+    return r;
+  }
+
+  async listAccessRules(roomId?: string): Promise<AccessRuleRecord[]> {
+    await this.wait();
+    this.need("rules.read");
+    return structuredClone(
+      this.accessRules
+        .filter((r) => !roomId || r.roomId === null || r.roomId === roomId)
+        .sort((a, b) => a.priority - b.priority || Number(a.id) - Number(b.id)),
+    );
+  }
+
+  async createAccessRule(input: AccessRuleInput): Promise<AccessRuleRecord> {
+    await this.wait();
+    this.need("rules.write");
+    const value = this.parseRule(input);
+    const rec: AccessRuleRecord = {
+      ...value,
+      id: String(++this.seq + 1000),
+      createdAt: new Date(this.now()).toISOString(),
+      createdBy: this.user.id,
+      recentHits: 0,
+    };
+    this.accessRules.push(rec);
+    this.log("access_rule.create", "access_rule", rec.id, null, value);
+    return structuredClone(rec);
+  }
+
+  async updateAccessRule(id: string, input: AccessRuleInput): Promise<AccessRuleRecord> {
+    await this.wait();
+    this.need("rules.write");
+    const rec = this.rule(id);
+    const value = this.parseRule(input);
+    const before = { ...rec };
+    Object.assign(rec, value);
+    this.log("access_rule.update", "access_rule", id, before, value);
+    return structuredClone(rec);
+  }
+
+  async deleteAccessRule(id: string): Promise<void> {
+    await this.wait();
+    this.need("rules.write");
+    const rec = this.rule(id);
+    this.accessRules = this.accessRules.filter((r) => r.id !== id);
+    this.log("access_rule.delete", "access_rule", id, rec, null);
+  }
+
+  async getAbuse(roomId: string, range: { from?: string; to?: string } = {}): Promise<AbuseReport> {
+    await this.wait();
+    this.need("rules.read");
+    this.room(roomId);
+    const to = range.to ?? new Date(Math.floor(this.now() / 60_000) * 60_000).toISOString();
+    const from = range.from ?? new Date(Date.parse(to) - 3600_000).toISOString();
+    if (Date.parse(to) - Date.parse(from) > 24 * 3600_000 || Date.parse(from) >= Date.parse(to)) {
+      throw new AdminApiError(422, "VALIDATION_FAILED", "The range must be 0 to 24 hours.", [
+        { path: "from", code: "range", message: "range must be 0..24 h", severity: "error" },
+      ]);
+    }
+    return mockAbuseReport(roomId, from, to);
   }
 }

@@ -98,3 +98,19 @@ body {
     scroll-behavior: auto !important;
   }
 }
+
+/* Abuse chart: categorical slots 1-5 (dataviz reference palette; adjacent pairs validated light + dark). */
+:root {
+  --abuse-1: #257de0;
+  --abuse-2: #f47230;
+  --abuse-3: #00b894;
+  --abuse-4: #f2a600;
+  --abuse-5: #ee7fac;
+}
+html.dark {
+  --abuse-1: #338ced;
+  --abuse-2: #e76624;
+  --abuse-3: #00a888;
+  --abuse-4: #d28e05;
+  --abuse-5: #e24d8b;
+}

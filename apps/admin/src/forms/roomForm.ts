@@ -1,4 +1,10 @@
-import type { RoomDraft, RoomPhase, RoomStatus, ValidationIssue } from "@flowgate/protocol";
+import type {
+  RoomDraft,
+  RoomPhase,
+  RoomStatus,
+  SafetyNetConfig,
+  ValidationIssue,
+} from "@flowgate/protocol";
 import { intlLocale, t } from "../i18n/index.ts";
 import { formatDateTime } from "../lib/datetime.ts";
 
@@ -38,7 +44,30 @@ export function defaultRoomDraft(id = ""): RoomDraft {
     linkedRoomIds: [],
     expectedPeak: null,
     redisInstance: "default",
+    safetyNet: null,
+    attestedPowDiff: null,
   };
+}
+
+/** Starting values when a room is switched to "safety net" (Queue-it parity for the session). */
+export function defaultSafetyNet(): SafetyNetConfig {
+  return {
+    activatePerMin: 3000,
+    deactivatePerMin: 1000,
+    deactivateAfterMin: 15,
+    timeoutPolicy: "open",
+    timeoutSessionMin: 3,
+    tryPassTimeoutMs: 500,
+  };
+}
+
+/**
+ * Mode change keeping `safetyNet` consistent with the API: required (and defaulted) for
+ * "safety_net", `null` for every other mode (otherwise the API answers with an "ignored" warning).
+ */
+export function withMode(d: RoomDraft, mode: RoomDraft["mode"]): Partial<RoomDraft> {
+  if (mode === "safety_net") return { mode, safetyNet: d.safetyNet ?? defaultSafetyNet() };
+  return { mode, safetyNet: null };
 }
 
 const err = (path: string, code: string, message: string): ValidationIssue => ({
@@ -61,6 +90,39 @@ function intRange(
   if (!isInt(v) || v < min || v > max) {
     out.push(err(path, "range", t.validation.range(label, min, max)));
   }
+}
+
+/** Mirrors the API's `safetyNetShape` (admin-api rooms/draft.ts); paths are `safetyNet.<field>`. */
+export function validateSafetyNet(sn: SafetyNetConfig): ValidationIssue[] {
+  const V = t.validation;
+  const L = V.labels;
+  const out: ValidationIssue[] = [];
+  const int = (k: keyof SafetyNetConfig, min: number, max: number, label: string) => {
+    const v = sn[k];
+    if (!isInt(v) || v < min || v > max) {
+      out.push(err(`safetyNet.${k}`, "range", V.range(label, min, max)));
+    }
+  };
+  const atLeast = (k: "activatePerMin" | "deactivatePerMin", min: number, label: string) => {
+    const v = sn[k];
+    if (!isInt(v) || v < min) out.push(err(`safetyNet.${k}`, "range", V.atLeast(label, min)));
+  };
+  atLeast("activatePerMin", 1, L.snActivate);
+  atLeast("deactivatePerMin", 0, L.snDeactivate);
+  int("deactivateAfterMin", 1, 1440, L.snAfter);
+  int("timeoutSessionMin", 1, 30, L.snSession);
+  int("tryPassTimeoutMs", 300, 800, L.snTimeout);
+  if (
+    isInt(sn.activatePerMin) &&
+    isInt(sn.deactivatePerMin) &&
+    sn.deactivatePerMin >= sn.activatePerMin
+  ) {
+    out.push(err("safetyNet.deactivatePerMin", "order", V.snHysteresis));
+  }
+  if (sn.timeoutPolicy !== "open" && sn.timeoutPolicy !== "closed") {
+    out.push(err("safetyNet.timeoutPolicy", "invalid", V.snPolicy));
+  }
+  return out;
 }
 
 const isHttps = (s: string) => /^https:\/\/[^\s/]+\S*$/.test(s);
@@ -133,6 +195,15 @@ export function validateRoomDraft(d: RoomDraft, opts: { isNew?: boolean } = {}):
     out.push(err("layoutId", "allowed", V.layoutAllowed));
   }
   if (!d.redisInstance.trim()) out.push(err("redisInstance", "required", V.redisRequired));
+  if (d.mode === "safety_net") {
+    if (d.safetyNet === null) out.push(err("safetyNet", "required", V.snRequired));
+    else out.push(...validateSafetyNet(d.safetyNet));
+  }
+  const a = d.attestedPowDiff;
+  if (a !== null) {
+    if (!isInt(a) || a < 0 || a > 24) out.push(err("attestedPowDiff", "range", V.attestedRange));
+    else if (a > d.pow.diff) out.push(err("attestedPowDiff", "range", V.attestedOrder));
+  }
   return out;
 }
 
@@ -190,6 +261,7 @@ type Kind =
   | "identity"
   | "captcha"
   | "failPolicy"
+  | "timeoutPolicy"
   | "locale";
 
 interface Leaf {
@@ -197,6 +269,21 @@ interface Leaf {
   kind: Kind;
   get: (d: RoomDraft) => unknown;
 }
+
+const SAFETY_NET_LEAVES: Leaf[] = (
+  [
+    ["activatePerMin", "num"],
+    ["deactivatePerMin", "num"],
+    ["deactivateAfterMin", "num"],
+    ["timeoutPolicy", "timeoutPolicy"],
+    ["timeoutSessionMin", "num"],
+    ["tryPassTimeoutMs", "num"],
+  ] as const
+).map(([k, kind]) => ({
+  path: `safetyNet.${k}`,
+  kind,
+  get: (d: RoomDraft) => d.safetyNet?.[k],
+}));
 
 const LEAVES: Leaf[] = [
   { path: "displayName.en", kind: "text", get: (d) => d.displayName.en },
@@ -241,6 +328,8 @@ const LEAVES: Leaf[] = [
   { path: "linkedRoomIds", kind: "list", get: (d) => d.linkedRoomIds },
   { path: "expectedPeak", kind: "num", get: (d) => d.expectedPeak },
   { path: "redisInstance", kind: "text", get: (d) => d.redisInstance },
+  { path: "attestedPowDiff", kind: "num", get: (d) => d.attestedPowDiff },
+  ...SAFETY_NET_LEAVES,
 ];
 
 function formatValue(kind: Kind, v: unknown, tz: string): string {
@@ -263,6 +352,8 @@ function formatValue(kind: Kind, v: unknown, tz: string): string {
       return t.fields.captchaModes[v as RoomDraft["captcha"]["mode"]] ?? String(v);
     case "failPolicy":
       return t.fields.failPolicies[v as RoomDraft["failPolicy"]] ?? String(v);
+    case "timeoutPolicy":
+      return t.fields.timeoutPolicies[v as SafetyNetConfig["timeoutPolicy"]] ?? String(v);
     case "locale":
       return t.fields.locales[v as "ar" | "en"] ?? String(v);
     default:

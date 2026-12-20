@@ -1,8 +1,10 @@
-import type { RedisInstanceSummary, RoomDraft } from "@flowgate/protocol";
-import { Alert, Checkbox, CheckboxGroup, Disclosure } from "@heroui/react";
+import type { RedisInstanceSummary, RoomDraft, SafetyNetConfig } from "@flowgate/protocol";
+import { Alert, Button, Checkbox, CheckboxGroup, Disclosure } from "@heroui/react";
 import { I18nProvider } from "react-aria-components";
+import { withMode } from "../forms/roomForm.ts";
 import { intlLocale, t } from "../i18n/index.ts";
 import { DEFAULT_TZ } from "../lib/datetime.ts";
+import { navigate } from "../lib/router.ts";
 import { NumInput, SelectField, SwitchRow, TextAreaInput, TextInput } from "../ui/controls.tsx";
 import { DateTimeField } from "../ui/DateTimeField.tsx";
 
@@ -17,6 +19,8 @@ export interface TabProps {
   redis: RedisInstanceSummary[] | null;
   /** The room is published and live: the Valkey instance cannot change (API 409). */
   redisLocked: boolean;
+  /** Active `challenge` access rules that apply to this room (review #85); 0 when unknown. */
+  challengeRules: number;
 }
 
 const opts = <K extends string>(m: Record<K, string>) =>
@@ -46,7 +50,7 @@ export function GeneralTab({ f, set, err, ro, isNew }: TabProps) {
           label={t.fields.mode}
           value={f.mode}
           options={opts(t.fields.modes)}
-          onChange={(mode) => set({ mode })}
+          onChange={(mode) => set(withMode(f, mode))}
           isDisabled={ro}
         />
         <TextInput
@@ -81,6 +85,14 @@ export function GeneralTab({ f, set, err, ro, isNew }: TabProps) {
           dir="rtl"
         />
       </Grid>
+      {f.mode === "safety_net" && f.safetyNet ? (
+        <SafetyNetSection
+          sn={f.safetyNet}
+          set={(safetyNet) => set({ safetyNet })}
+          err={err}
+          ro={ro}
+        />
+      ) : null}
       <SwitchRow
         label={t.fields.enabled}
         help={t.fields.enabledHelp}
@@ -89,6 +101,94 @@ export function GeneralTab({ f, set, err, ro, isNew }: TabProps) {
         isDisabled={ro}
       />
     </div>
+  );
+}
+
+function SafetyNetSection({
+  sn,
+  set,
+  err,
+  ro,
+}: {
+  sn: SafetyNetConfig;
+  set: (sn: SafetyNetConfig) => void;
+  err: Record<string, string>;
+  ro: boolean;
+}) {
+  const up = (patch: Partial<SafetyNetConfig>) => set({ ...sn, ...patch });
+  // Number fields: an emptied input is kept as NaN-free 0 so validation flags it.
+  const n = (v: number | null) => v ?? 0;
+  return (
+    <section
+      aria-labelledby="sn-title"
+      className="flex flex-col gap-4 rounded-2xl border border-border p-5"
+    >
+      <div>
+        <h3 id="sn-title" className="text-sm font-semibold">
+          {t.fields.safetyNet}
+        </h3>
+        <p className="text-sm text-muted">{t.fields.safetyNetHelp}</p>
+      </div>
+      {err.safetyNet ? (
+        <p role="alert" className="text-sm text-danger">
+          {err.safetyNet}
+        </p>
+      ) : null}
+      <Grid>
+        <NumInput
+          label={t.fields.snActivate}
+          value={sn.activatePerMin}
+          onChange={(v) => up({ activatePerMin: n(v) })}
+          min={1}
+          error={err["safetyNet.activatePerMin"]}
+          isDisabled={ro}
+        />
+        <NumInput
+          label={t.fields.snDeactivate}
+          help={t.fields.snDeactivateHelp}
+          value={sn.deactivatePerMin}
+          onChange={(v) => up({ deactivatePerMin: n(v) })}
+          min={0}
+          error={err["safetyNet.deactivatePerMin"]}
+          isDisabled={ro}
+        />
+        <NumInput
+          label={t.fields.snAfter}
+          value={sn.deactivateAfterMin}
+          onChange={(v) => up({ deactivateAfterMin: n(v) })}
+          min={1}
+          max={1440}
+          error={err["safetyNet.deactivateAfterMin"]}
+          isDisabled={ro}
+        />
+        <SelectField
+          label={t.fields.snPolicy}
+          value={sn.timeoutPolicy}
+          options={opts(t.fields.timeoutPolicies)}
+          onChange={(timeoutPolicy) => up({ timeoutPolicy })}
+          isDisabled={ro}
+        />
+        <NumInput
+          label={t.fields.snSession}
+          value={sn.timeoutSessionMin}
+          onChange={(v) => up({ timeoutSessionMin: n(v) })}
+          min={1}
+          max={30}
+          error={err["safetyNet.timeoutSessionMin"]}
+          isDisabled={ro}
+        />
+        <NumInput
+          label={t.fields.snTimeout}
+          help={t.fields.snTimeoutHelp}
+          value={sn.tryPassTimeoutMs}
+          onChange={(v) => up({ tryPassTimeoutMs: n(v) })}
+          min={300}
+          max={800}
+          error={err["safetyNet.tryPassTimeoutMs"]}
+          isDisabled={ro}
+        />
+      </Grid>
+    </section>
   );
 }
 
@@ -183,9 +283,27 @@ export function FlowTab({ f, set, err, ro }: TabProps) {
   );
 }
 
-export function ProtectionTab({ f, set, err, ro }: TabProps) {
+export function ProtectionTab({ f, set, err, ro, challengeRules }: TabProps) {
+  const noKey = !(f.captcha.siteKey ?? "").trim();
   return (
     <div className="flex flex-col gap-6">
+      {challengeRules > 0 && noKey ? (
+        <Alert status="warning">
+          <Alert.Indicator />
+          <Alert.Content>
+            <Alert.Title>{t.fields.captchaKeyWarningTitle}</Alert.Title>
+            <p className="text-sm">{t.fields.captchaKeyWarning(challengeRules)}</p>
+            <Button
+              size="sm"
+              variant="outline"
+              className="mt-2"
+              onPress={() => navigate("access-rules")}
+            >
+              {t.fields.captchaKeyWarningLink}
+            </Button>
+          </Alert.Content>
+        </Alert>
+      ) : null}
       <Grid>
         <SelectField
           label={t.fields.identity}
@@ -219,6 +337,16 @@ export function ProtectionTab({ f, set, err, ro }: TabProps) {
           max={28}
           error={err["pow.diff"]}
           isDisabled={ro || !f.pow.enabled}
+        />
+        <NumInput
+          label={t.fields.attestedPowDiff}
+          help={`${t.fields.attestedPowDiffHelp}. ${t.fields.attestedPowDiffSame}`}
+          value={f.attestedPowDiff}
+          onChange={(attestedPowDiff) => set({ attestedPowDiff })}
+          min={0}
+          max={24}
+          error={err.attestedPowDiff}
+          isDisabled={ro}
         />
       </div>
       <div className="grid gap-5 rounded-2xl border border-border p-5 sm:grid-cols-2">

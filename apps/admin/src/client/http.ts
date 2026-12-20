@@ -1,4 +1,7 @@
 import type {
+  AbuseReport,
+  AccessRuleInput,
+  AccessRuleRecord,
   AdminUser,
   AssetKind,
   AssetUploadResponse,
@@ -190,4 +193,18 @@ export class HttpAdminClient implements AdminClient {
     this.req<RotateReadKeyResponse>("POST", `/integrations/${this.enc(id)}/read-key`);
   listIntegrationVersions = (id: string) =>
     this.get<IntegrationVersionSummary[]>(`/integrations/${this.enc(id)}/versions`);
+
+  listAccessRules = (roomId?: string) =>
+    this.get<AccessRuleRecord[]>(`/access-rules${qs({ roomId })}`);
+  createAccessRule = (input: AccessRuleInput) =>
+    this.req<AccessRuleRecord>("POST", "/access-rules", { body: input });
+  updateAccessRule = (id: string, input: AccessRuleInput) =>
+    this.req<AccessRuleRecord>("PUT", `/access-rules/${this.enc(id)}`, { body: input });
+  async deleteAccessRule(id: string): Promise<void> {
+    await this.req<unknown>("DELETE", `/access-rules/${this.enc(id)}`);
+  }
+  getAbuse = (roomId: string, range: { from?: string; to?: string } = {}) =>
+    this.get<AbuseReport>(
+      `/rooms/${this.enc(roomId)}/abuse${qs({ from: range.from, to: range.to })}`,
+    );
 }

@@ -8,7 +8,9 @@
 // served with `vite preview`, and driven with Playwright. Contract: packages/protocol/src/admin.ts.
 //
 // Flow: create a room (POST /rooms) -> open it in the console -> PATCH with If-Match "<revision>"
-// (stale revision must 409, missing header must 428) -> publish from the console -> open live view.
+// (stale revision must 409, missing header must 428) -> publish from the console -> open live view
+// -> access rules CRUD through the console (create / edit / delete, 422 on a bad CIDR, captcha
+// warning for a challenge rule on a room without a site key) -> abuse tab.
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -121,6 +123,8 @@ try {
     linkedRoomIds: [],
     expectedPeak: null,
     redisInstance: "default",
+    safetyNet: null,
+    attestedPowDiff: null,
   };
   const created = await api("POST", "/rooms", { body: draft });
   check(
@@ -194,6 +198,125 @@ try {
     bannerShown === (live.json.statePublished !== true),
     `statePublished=${live.json.statePublished} banner=${bannerShown}`,
   );
+
+  // 6. access rules through the real console (no If-Match on these endpoints: last write wins).
+  const note = `e2e ${id}`;
+  const cidr = `198.51.${Math.floor(Math.random() * 200) + 1}.0/24`;
+  const bad = await api("POST", "/access-rules", {
+    body: { roomId: id, priority: 5, action: "block", conditions: { cidrs: ["999.1.1.1"] } },
+  });
+  check(
+    "API rejects a bad CIDR with 422 + issue path",
+    bad.status === 422 && bad.json.issues?.[0]?.path === "conditions.cidrs[0]",
+    `status ${bad.status}`,
+  );
+  await page.goto(`${BASE}/?lang=en#/access-rules`);
+  await page.getByRole("button", { name: "New rule" }).waitFor({ timeout: 15000 });
+  await page.getByRole("button", { name: "New rule" }).click();
+  await page.getByRole("button", { name: /Applies to/ }).click();
+  await page.getByRole("option", { name: new RegExp(`E2E ${id}`) }).click();
+  await page.getByRole("button", { name: /Action/ }).click();
+  await page.getByRole("option", { name: "Challenge" }).click();
+  await page.getByRole("textbox", { name: "IP ranges (CIDR)" }).fill("999.1.1.1");
+  await page.getByRole("textbox", { name: "Note" }).fill(note);
+  await page.getByRole("button", { name: "Create rule" }).click();
+  await page
+    .getByText(/not a valid IPv4\/IPv6/)
+    .first()
+    .waitFor({ timeout: 5000 });
+  check(
+    "console validates CIDR syntax before sending",
+    (await api("GET", `/access-rules?roomId=${id}`)).json.length === 0,
+  );
+  await page.getByRole("textbox", { name: "IP ranges (CIDR)" }).fill(cidr);
+  await page.getByText("No CAPTCHA site key", { exact: true }).first().waitFor({ timeout: 5000 });
+  check("challenge rule on a room without a site key shows the warning (#85)", true);
+  await page.getByRole("button", { name: "Create rule" }).click();
+  await page.getByRole("row").filter({ hasText: note }).waitFor({ timeout: 10000 });
+  const list1 = await api("GET", `/access-rules?roomId=${id}`);
+  const rule = list1.json.find((r) => r.note === note);
+  check(
+    "rule created through the console",
+    !!rule &&
+      rule.action === "challenge" &&
+      rule.roomId === id &&
+      rule.conditions.cidrs?.[0] === cidr,
+    JSON.stringify(rule?.conditions),
+  );
+
+  await page
+    .getByRole("row")
+    .filter({ hasText: note })
+    .getByRole("button", { name: "Edit" })
+    .click();
+  await page.getByRole("textbox", { name: "Note" }).fill(`${note} edited`);
+  await page.getByRole("button", { name: "Save rule" }).click();
+  await page
+    .getByRole("row")
+    .filter({ hasText: `${note} edited` })
+    .waitFor({ timeout: 10000 });
+  const list2 = await api("GET", `/access-rules?roomId=${id}`);
+  check(
+    "rule edited through the console (PUT)",
+    list2.json.find((r) => r.id === rule.id)?.note === `${note} edited`,
+  );
+
+  // concurrent edit: change it behind the editor's back; the console must refuse to overwrite
+  await page
+    .getByRole("row")
+    .filter({ hasText: `${note} edited` })
+    .getByRole("button", { name: "Edit" })
+    .click();
+  await page.getByRole("textbox", { name: "Note" }).waitFor();
+  await api("PUT", `/access-rules/${rule.id}`, {
+    body: {
+      roomId: id,
+      priority: 100,
+      action: "challenge",
+      conditions: { cidrs: [cidr] },
+      expiresAt: null,
+      note: "someone else",
+    },
+  });
+  await page.getByRole("button", { name: "Save rule" }).click();
+  await page
+    .getByText(/Someone else changed this rule/)
+    .first()
+    .waitFor({ timeout: 10000 });
+  check(
+    "stale rule edit is refused with a conflict message",
+    (await api("GET", `/access-rules?roomId=${id}`)).json.find((r) => r.id === rule.id)?.note ===
+      "someone else",
+  );
+  await page.getByRole("button", { name: "Reload rule" }).click();
+
+  await page
+    .getByRole("row")
+    .filter({ hasText: "someone else" })
+    .getByRole("button", { name: "Delete" })
+    .click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+  await page
+    .getByRole("row")
+    .filter({ hasText: "someone else" })
+    .waitFor({ state: "detached", timeout: 10000 });
+  check(
+    "rule deleted through the console",
+    (await api("GET", `/access-rules?roomId=${id}`)).json.length === 0,
+  );
+
+  // 7. abuse tab
+  const abuse = await api("GET", `/rooms/${id}/abuse`);
+  check(
+    "GET /rooms/:id/abuse responds",
+    abuse.status === 200 && Array.isArray(abuse.json.series),
+    `status ${abuse.status}`,
+  );
+  await page.goto(`${BASE}/?lang=en#/rooms/${id}`);
+  await page.getByRole("tab", { name: "Abuse" }).click();
+  await page.getByText("Requests the data plane refused or challenged").waitFor({ timeout: 10000 });
+  await page.getByText("No abuse events in this range.").first().waitFor({ timeout: 10000 });
+  check("abuse tab renders the (empty) report", true);
   check("no uncaught page errors", pageErrors.length === 0, pageErrors.join(" | "));
   console.log(`\nAll ${checks.length} checks passed.`);
 } catch (e) {

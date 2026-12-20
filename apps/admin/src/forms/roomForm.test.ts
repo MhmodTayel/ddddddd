@@ -3,10 +3,12 @@ import {
   bucketHoldsAToken,
   buildPatch,
   defaultRoomDraft,
+  defaultSafetyNet,
   diffRoom,
   issuesByPath,
   redisInstanceLocked,
   validateRoomDraft,
+  withMode,
 } from "./roomForm.ts";
 
 const valid = () => {
@@ -156,5 +158,82 @@ describe("tabForPath", () => {
     expect(tabForPath("message")).toBe("display");
     expect(tabForPath("bucket.capacity")).toBe("flow");
     expect(tabForPath("redisInstance")).toBe("advanced");
+  });
+});
+
+describe("safety net and attested PoW (wave 5)", () => {
+  const sn = () => {
+    const d = valid();
+    return { ...d, ...withMode(d, "safety_net") };
+  };
+
+  it("defaults both new fields to null", () => {
+    const d = defaultRoomDraft("x");
+    expect(d.safetyNet).toBeNull();
+    expect(d.attestedPowDiff).toBeNull();
+  });
+  it("switching mode keeps safetyNet in step with the API", () => {
+    const d = sn();
+    expect(d.safetyNet).toEqual(defaultSafetyNet());
+    expect(validateRoomDraft(d, { isNew: true })).toEqual([]);
+    expect(withMode(d, "always")).toEqual({ mode: "always", safetyNet: null });
+    // keeps edited values when re-selecting safety_net
+    const edited = { ...d, safetyNet: { ...defaultSafetyNet(), activatePerMin: 9000 } };
+    expect(withMode(edited, "safety_net").safetyNet?.activatePerMin).toBe(9000);
+  });
+  it("requires safetyNet for safety_net rooms (422 `safetyNet` required)", () => {
+    const d = { ...valid(), mode: "safety_net" as const };
+    expect(issuesByPath(validateRoomDraft(d)).safetyNet).toBeTruthy();
+  });
+  it("requires deactivatePerMin < activatePerMin", () => {
+    const d = sn();
+    if (!d.safetyNet) throw new Error("safetyNet");
+    d.safetyNet = { ...d.safetyNet, activatePerMin: 1000, deactivatePerMin: 1000 };
+    expect(issuesByPath(validateRoomDraft(d))["safetyNet.deactivatePerMin"]).toBeTruthy();
+    d.safetyNet = { ...d.safetyNet, deactivatePerMin: 999 };
+    expect(validateRoomDraft(d)).toEqual([]);
+    d.safetyNet = { ...d.safetyNet, deactivatePerMin: 0 };
+    expect(validateRoomDraft(d)).toEqual([]);
+  });
+  it("range-checks the other safety-net fields like the API", () => {
+    const bad = (patch: Partial<NonNullable<ReturnType<typeof sn>["safetyNet"]>>, path: string) => {
+      const d = sn();
+      d.safetyNet = { ...(d.safetyNet as NonNullable<typeof d.safetyNet>), ...patch };
+      expect(issuesByPath(validateRoomDraft(d))[`safetyNet.${path}`], path).toBeTruthy();
+    };
+    bad({ activatePerMin: 0 }, "activatePerMin");
+    bad({ deactivatePerMin: -1 }, "deactivatePerMin");
+    bad({ deactivateAfterMin: 0 }, "deactivateAfterMin");
+    bad({ deactivateAfterMin: 1441 }, "deactivateAfterMin");
+    bad({ timeoutSessionMin: 31 }, "timeoutSessionMin");
+    bad({ tryPassTimeoutMs: 299 }, "tryPassTimeoutMs");
+    bad({ tryPassTimeoutMs: 801 }, "tryPassTimeoutMs");
+    bad({ tryPassTimeoutMs: 500.5 }, "tryPassTimeoutMs");
+    bad({ timeoutPolicy: "maybe" as "open" }, "timeoutPolicy");
+  });
+  it("validates attestedPowDiff: null, integer 0..24, not above pow.diff", () => {
+    const d = valid();
+    d.attestedPowDiff = 8;
+    expect(validateRoomDraft(d)).toEqual([]);
+    d.attestedPowDiff = 0;
+    expect(validateRoomDraft(d)).toEqual([]);
+    d.attestedPowDiff = d.pow.diff; // equal is allowed (the API rejects only >)
+    expect(validateRoomDraft(d)).toEqual([]);
+    d.attestedPowDiff = d.pow.diff + 1;
+    expect(issuesByPath(validateRoomDraft(d)).attestedPowDiff).toBeTruthy();
+    d.attestedPowDiff = 25;
+    expect(issuesByPath(validateRoomDraft(d)).attestedPowDiff).toBeTruthy();
+    d.attestedPowDiff = 2.5;
+    expect(issuesByPath(validateRoomDraft(d)).attestedPowDiff).toBeTruthy();
+  });
+  it("patches and diffs the new fields", () => {
+    const base = valid();
+    const edited = { ...base, ...withMode(base, "safety_net"), attestedPowDiff: 6 };
+    const patch = buildPatch(base, edited);
+    expect(Object.keys(patch).sort()).toEqual(["attestedPowDiff", "mode", "safetyNet"]);
+    const labels = diffRoom(base, edited).map((l) => l.field);
+    expect(labels).toContain("attestedPowDiff");
+    expect(labels).toContain("safetyNet.activatePerMin");
+    expect(labels).toContain("safetyNet.timeoutPolicy");
   });
 });
