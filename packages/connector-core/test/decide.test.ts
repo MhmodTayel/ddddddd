@@ -4,6 +4,7 @@ import {
   type ConnectorContext,
   type ConnectorEvent,
   type ConnectorRequest,
+  createTryPassMemory,
   decide,
 } from "../src/index.ts";
 import vectors from "./vectors/decisions.json" with { type: "json" };
@@ -77,7 +78,7 @@ describe("decide edge cases", () => {
       policy: "closed",
     });
   });
-  it("401/403 from try-pass is a loud config error and follows the timeout policy", async () => {
+  it("401/403 from try-pass is a loud config error and fails closed (no timeout policy)", async () => {
     events.length = 0;
     const d = await decide(
       req("https://tazkarti.com/safety/x"),
@@ -89,13 +90,64 @@ describe("decide edge cases", () => {
         },
       }),
     );
-    expect(d.type).toBe("pass");
+    expect(d.type).toBe("redirect");
     expect(events).toContainEqual({
       type: "front_api_config_error",
       op: "try-pass",
       status: 403,
       rid: "match-safety",
     });
+  });
+  it("Review H1: an HTTP answer fails closed and emits try_pass_fail_closed, never try_pass_failed", async () => {
+    for (const status of [429, 503, 404]) {
+      events.length = 0;
+      const d = await decide(
+        req("https://tazkarti.com/safety/x"),
+        ctx({
+          frontApi: {
+            consume: async () => "ok",
+            cancel: async () => false,
+            tryPass: async () => ({ kind: "error", reason: "http", status }),
+          },
+        }),
+      );
+      expect(d.type).toBe("redirect");
+      expect(events).toContainEqual({
+        type: "try_pass_fail_closed",
+        rid: "match-safety",
+        reason: `http:${status}`,
+        why: "http_response",
+      });
+      expect(events.map((e) => e.type)).not.toContain("try_pass_failed");
+    }
+  });
+  it("Review H1: remembers the last answer per room; only a recent `queue` closes a timeout", async () => {
+    const memory = createTryPassMemory();
+    let answer: "queue" | "timeout" = "queue";
+    const frontApi: ConnectorContext["frontApi"] = {
+      consume: async () => "ok",
+      cancel: async () => false,
+      tryPass: async () =>
+        answer === "queue"
+          ? { kind: "queue", queueUrl: "x" }
+          : { kind: "error", reason: "timeout" },
+    };
+    const at = (nowSec: number) => ctx({ frontApi, tryPassMemory: memory, nowSec });
+    const u = "https://tazkarti.com/safety/x";
+    expect((await decide(req(u), at(1000))).type).toBe("redirect");
+    answer = "timeout";
+    events.length = 0;
+    expect((await decide(req(u), at(1060))).type).toBe("redirect");
+    expect(events).toContainEqual({
+      type: "try_pass_fail_closed",
+      rid: "match-safety",
+      reason: "timeout",
+      why: "recent_queue",
+    });
+    expect((await decide(req(u), at(1061))).type).toBe("pass");
+    // another room's memory does not leak
+    memory.set("other-room", "queue", 1061);
+    expect((await decide(req(u), at(1061))).type).toBe("pass");
   });
   it("shadow context never calls try-pass", async () => {
     let calls = 0;

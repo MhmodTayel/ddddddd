@@ -7,7 +7,7 @@ import {
   type RoomStateDoc,
   type TicketClaims,
 } from "@flowgate/protocol";
-import { importStateKey, type WebJwk } from "@flowgate/protocol/web";
+import { importStateKey, keysForUse, type WebJwk } from "@flowgate/protocol/web";
 
 const subtle = (): SubtleCrypto => globalThis.crypto.subtle;
 const buf = (u: Uint8Array): BufferSource => u as unknown as BufferSource;
@@ -20,7 +20,8 @@ export type KeyMap = Map<string, CryptoKey>;
 
 export async function importJwks(jwks: Jwks): Promise<KeyMap> {
   const map: KeyMap = new Map();
-  for (const jwk of jwks.keys) {
+  // Review H13: state docs are verified only with "state" keys (all keys if the JWKS is legacy).
+  for (const jwk of keysForUse(jwks.keys, "state").keys) {
     if (jwk.kty === "OKP" && jwk.crv === "Ed25519")
       map.set(jwk.kid ?? "", await importStateKey(jwk));
   }

@@ -6,12 +6,14 @@ import { decideDetailed } from "./decide.ts";
 import { FetchFrontApi } from "./front-api.ts";
 import { JwksProvider } from "./jwks-provider.ts";
 import { CONTINUE, FAIL_CLOSED, type Outcome, outcomeFor } from "./respond.ts";
-import type {
-  ConnectorContext,
-  ConnectorEvent,
-  ConnectorRequest,
-  Decision,
-  FrontApiPort,
+import {
+  type ConnectorContext,
+  type ConnectorEvent,
+  type ConnectorRequest,
+  createTryPassMemory,
+  type Decision,
+  type FrontApiPort,
+  type TryPassMemory,
 } from "./types.ts";
 
 /**
@@ -99,6 +101,8 @@ export interface ConnectorOptions {
   onDecision?: (r: DecisionRecord) => void;
   /** Default: {@link consoleLogger}. */
   logger?: ConnectorLogger;
+  /** Last try-pass answer per room (Review H1). Default: a fresh in-memory map; tests inject one. */
+  tryPassMemory?: TryPassMemory;
 }
 
 /** Front API stand-in for shadow mode: never calls the network, assumes single-use consume is ok. */
@@ -119,22 +123,26 @@ export class FlowGateConnector {
   private readonly frontApi: FrontApiPort;
   private readonly log: ConnectorLogger;
   private readonly counts = new Map<string, DecisionCounter>();
+  /** Last try-pass answer per room (Review H1), per connector instance. */
+  private readonly tryPassMemory: TryPassMemory;
 
   constructor(private readonly o: ConnectorOptions) {
     this.mode = resolveConnectorMode(o.mode);
     this.log = o.logger ?? consoleLogger;
+    this.tryPassMemory = o.tryPassMemory ?? createTryPassMemory();
     this.jwks = new JwksProvider({
       url: o.jwksUrl,
       pinned: o.pinnedJwks ?? [],
       ...(o.crypto ? { crypto: o.crypto } : {}),
       ...(o.fetch ? { fetch: o.fetch } : {}),
       onError: (e) => this.log.warn({ err: e }, "flowgate: jwks refresh failed"),
+      onLegacyKeys: (keys) => this.emit({ type: "jwks_legacy_keys", keys }),
     });
     this.config = new ConfigProvider({
       iid: o.integrationId,
       configUrl: o.configUrl,
       readKey: o.readKey,
-      keys: () => this.jwks.keys(),
+      keys: () => this.jwks.keys("snapshot"),
       ...(o.crypto ? { crypto: o.crypto } : {}),
       bootstrap: o.bootstrapConfig,
       ...(o.fetch ? { fetch: o.fetch } : {}),
@@ -204,6 +212,11 @@ export class FlowGateConnector {
         { flowgate: e },
         `flowgate: Front API answered ${e.status} to ${e.op} for room ${e.rid}: integration keys or room access are misconfigured`,
       );
+    } else if (e.type === "jwks_legacy_keys") {
+      this.log.warn(
+        { flowgate: e },
+        "flowgate: no JWKS key carries fg_use; accepting every key for every purpose (legacy). Re-pin keys with fg_use.",
+      );
     } else {
       this.log.info({ flowgate: e }, "flowgate event");
     }
@@ -241,13 +254,14 @@ export class FlowGateConnector {
       const ctx: ConnectorContext = {
         snapshot,
         compiled,
-        admissionKeys: this.jwks.keys(),
+        admissionKeys: this.jwks.keys("admission"),
         ...(this.o.crypto ? { crypto: this.o.crypto } : {}),
         integrationKeys: this.o.integrationKeys,
         pepper: this.o.pepper,
         nowSec: Math.floor(Date.now() / 1000),
         shadow,
         frontApi: shadow ? SHADOW_FRONT_API : this.frontApi,
+        tryPassMemory: this.tryPassMemory,
         onEvent: (e) => this.emit(e),
       };
       const d = await decideDetailed(req, ctx);

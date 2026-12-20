@@ -481,6 +481,35 @@ describe("connector-fastify", () => {
       expect(res2.json()).toEqual({ code: "CONNECTOR_ERROR" });
     });
 
+    it("Review H1: any HTTP answer fails closed (queue), even with an open policy", async () => {
+      for (const status of [429, 503, 404]) {
+        fake.tryPass.status = status;
+        fake.tryPass.body = {};
+        const app = await sampleApp(net("open"));
+        const res = await get(app, "/book/1", NAV);
+        expect(res.statusCode).toBe(302);
+        expect(res.headers.location).toContain("https://queue.test/r/r1");
+        expect(res.headers["set-cookie"]).toBeUndefined();
+        await app.close();
+      }
+      expect(events).toContainEqual(expect.objectContaining({ type: "try_pass_fail_closed" }));
+    });
+
+    it("Review H1: a timeout right after a queue answer fails closed (connector memory)", async () => {
+      const app = await sampleApp(net("open"));
+      expect((await get(app, "/book/1", NAV)).statusCode).toBe(302); // queue answer remembered
+      fake.tryPass.hang = true;
+      const res = await get(app, "/book/1", NAV);
+      expect(res.statusCode).toBe(302);
+      expect(res.headers.location).toContain("https://queue.test/r/r1");
+      expect(events).toContainEqual({
+        type: "try_pass_fail_closed",
+        rid: "r1",
+        reason: "timeout",
+        why: "recent_queue",
+      });
+    });
+
     it("shadow mode never calls try-pass", async () => {
       const app = await sampleApp(net(), { mode: "shadow" });
       const res = await get(app, "/book/1", NAV);
@@ -527,7 +556,7 @@ describe("request.flowgate (visitor accessor)", () => {
       mode: "safety_net",
       safetyNet: { timeoutPolicy: "open", timeoutSessionMin: 3, tryPassTimeoutMs: 200 },
     });
-    fake.tryPass.status = 503;
+    fake.tryPass.hang = true;
     const app = await sampleApp(sn);
     const res = await get(app, "/book/who", JSON_ACCEPT);
     expect(res.json()).toEqual({ visitor: { rid: "r1", reason: "timeout", via: "cookie" } });

@@ -52,7 +52,7 @@ variable "manage_turnstile" {
 # --- WAF rate limits (D17: the Cloudflare plan decides which periods/characteristics are available) ----------------
 variable "rate_limits" {
   description = <<-EOT
-    Per-IP rate limits for the write endpoints. `period` must be a value the plan allows (Free: 10; Pro: 10/60;
+    Per-IP rate limits for the write endpoints and the integration config read. `period` must be a value the plan allows (Free: 10; Pro: 10/60;
     Business/Enterprise: more). `requests` are allowed per `period` per client IP; the excess is blocked with 429
     for `timeout` seconds. Tune with the load test (doc 60 §6): these are conservative human-traffic defaults.
   EOT
@@ -60,11 +60,14 @@ variable "rate_limits" {
     challenge = object({ requests = number, period = number, timeout = number })
     enqueue   = object({ requests = number, period = number, timeout = number })
     redeem    = object({ requests = number, period = number, timeout = number })
+    # GET /v1/integrations/{iid}/config (connector polling; probing of unknown iids). Review H12.
+    integration_config = object({ requests = number, period = number, timeout = number })
   })
   default = {
     challenge = { requests = 10, period = 10, timeout = 10 }
     enqueue   = { requests = 5, period = 10, timeout = 10 }
     redeem    = { requests = 10, period = 10, timeout = 10 }
+    integration_config = { requests = 10, period = 10, timeout = 10 }
   }
 }
 

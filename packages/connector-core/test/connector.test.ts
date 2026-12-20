@@ -319,6 +319,54 @@ describe("Front API 401/403 are configuration errors", () => {
   });
 });
 
+describe("Review H13: admission keys are selected by fg_use", () => {
+  const caseReq = request("valid token on a non-navigation request");
+  const jwks = vectors.keys.admission.jwks.keys;
+  const run = async (fgUse: string | undefined, otherUse?: string) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: vectors.nowSec * 1000 });
+    try {
+      const events: ConnectorEvent[] = [];
+      const c = new FlowGateConnector(
+        options({
+          // the vectors' admission key is `jwks[0]`; every other key gets `otherUse`
+          pinnedJwks: jwks.map((k, i) => ({
+            ...k,
+            ...((i === 0 ? fgUse : otherUse)
+              ? { fg_use: (i === 0 ? fgUse : otherUse) as "state" }
+              : {}),
+          })),
+          fetch: fakeFetch({ consume: [], cancel: [] }),
+          onEvent: (e) => events.push(e),
+        }),
+      );
+      const out = await c.handle(() => caseReq);
+      return { out, events };
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  it("accepts a token signed by an admission key", async () => {
+    const r = await run("admission", "state");
+    expect(r.out.kind).toBe("continue");
+    expect(r.events.map((e) => e.type)).not.toContain("token_rejected");
+  });
+  it("rejects a token signed by a key whose purpose is state or snapshot", async () => {
+    for (const use of ["state", "snapshot"]) {
+      const r = await run(use, "admission");
+      expect(r.out.kind).not.toBe("continue");
+      expect(r.events).toContainEqual(
+        expect.objectContaining({ type: "token_rejected", reason: expect.any(String) }),
+      );
+    }
+  });
+  it("legacy key set (no fg_use): accepts, and emits one jwks_legacy_keys warning", async () => {
+    const r = await run(undefined);
+    expect(r.out.kind).toBe("continue");
+    expect(r.events).toContainEqual({ type: "jwks_legacy_keys", keys: jwks.length });
+  });
+});
+
 describe("FetchFrontApi.tryPass", () => {
   const keys = vectors.keys.integrationKeys as ConnectorSecret[];
   const body = { clientIpHash: "iph", ua: "ua", url: "https://tazkarti.com/safety/x" };

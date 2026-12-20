@@ -4,6 +4,7 @@ import {
   type AdmissionClaims,
   b64uEncode,
   queueUrl,
+  type RoomPhase,
   type TryPassRequest,
   type TryPassResponse,
 } from "@flowgate/protocol";
@@ -89,13 +90,21 @@ export interface TryPassContext {
     rid: string,
     script: string,
     fn: (redis: RoutedRedis["redis"]) => Promise<T>,
+    onShed?: () => T | undefined,
   ) => Promise<T>;
   ridLabel: (rid: string) => string;
   targetAllowed: (target: string, allowlist: string[], dev: boolean) => boolean;
   RID: string;
 }
 
+/** How long (s) a room's last try-pass phase answers for it while Redis calls are being shed. */
+const ACTIVE_PHASE_MEMORY_SEC = 30;
+const MAX_REMEMBERED_ROOMS = 10_000;
+
 export function registerTryPass(app: FastifyInstance, c: TryPassContext): void {
+  // Review H1: last try-pass phase per room, so an overloaded pod can still answer "queue" for an
+  // active room without touching Redis (the Front API never sheds try-pass with a 429).
+  const lastPhase = new Map<string, { phase: RoomPhase; at: number }>();
   app.post<{ Params: { rid: string }; Body: TryPassRequest }>(
     "/v1/rooms/:rid/try-pass",
     {
@@ -136,7 +145,22 @@ export function registerTryPass(app: FastifyInstance, c: TryPassContext): void {
 
       // Counted in memory for every authenticated try-pass, whatever the answer.
       c.inflow.hit(rid);
-      const r = await c.withRedis(rid, "try-pass", (redis) => tryPass(redis, { rid }));
+      const r = await c.withRedis(
+        rid,
+        "try-pass",
+        (redis) => tryPass(redis, { rid }),
+        () => {
+          const last = lastPhase.get(rid);
+          const active = last && (last.phase === "queue" || last.phase === "paused");
+          return active && c.nowSec() - last.at <= ACTIVE_PHASE_MEMORY_SEC
+            ? { ok: true as const, decision: "queue" as const, phase: last.phase }
+            : undefined;
+        },
+      );
+      if (r.ok) {
+        if (lastPhase.size >= MAX_REMEMBERED_ROOMS) lastPhase.clear();
+        lastPhase.set(rid, { phase: r.phase, at: c.nowSec() });
+      }
       if (!r.ok) throw new HttpError(r.code === "ROOM_NOT_FOUND" ? "ROOM_NOT_FOUND" : "INTERNAL");
       reply.header("cache-control", "no-store");
       c.metrics.tryPass.inc({ rid: c.ridLabel(rid), decision: r.decision });

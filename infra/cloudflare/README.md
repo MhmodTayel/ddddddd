@@ -6,7 +6,7 @@ Terraform in `terraform/` (provider `cloudflare/cloudflare` pinned to `~> 5.12.0
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `tunnel.tf`         | A **Cloudflare Tunnel** (remotely managed) to the in-cluster ingress, the proxied DNS records for `queue.` and `assets.queue.`, and the tunnel token output for the Helm `cloudflared` Deployment |
 | `cache.tf`          | **Cache rules** (below)                                                                                                                                                                           |
-| `ratelimit.tf`      | **WAF rate-limit rules** for `challenge`, `enqueue`, `redeem`                                                                                                                                     |
+| `ratelimit.tf`      | **WAF rate-limit rules** for `challenge`, `enqueue`, `redeem`, `integration-config`                                                                                                               |
 | `turnstile.tf`      | The **Turnstile** widget (site key → room captcha config; secret → Vault)                                                                                                                         |
 | `edge_connector.tf` | Optional **edge connector Worker** + routes on the protected zone (disabled by default; see below)                                                                                                |
 
@@ -25,7 +25,8 @@ Terraform in `terraform/` (provider `cloudflare/cloudflare` pinned to `~> 5.12.0
 ## Rate limits
 
 Per client IP (`ip.src`) on `POST` challenge / enqueue / redeem, default 10 / 5 / 10 requests per 10 s with a 10 s block
-(`429 application/problem+json`, `RATE_LIMITED`). They are deliberately loose: the application has its own per-IP-prefix
+(`429 application/problem+json`, `RATE_LIMITED`). `GET /v1/integrations/*/config` gets the same style of rule
+(default 10 per 10 s per IP, review H12). They are deliberately loose: the application has its own per-IP-prefix
 and per-qid limits. Tune them from the load test (doc 60 §6). `var.rate_limits` is the knob. **Which `period`,
 `mitigation_timeout` and characteristics are allowed depends on the Cloudflare plan (D17).**
 

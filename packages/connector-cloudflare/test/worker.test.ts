@@ -203,7 +203,16 @@ describe("Worker decisions (same semantics as the Node adapters)", () => {
     expect(ok.status).toBe(200);
     expect(ok.headers.get("set-cookie")).toMatch(/^flowgate_s_sn=v1\.ik-1\.sn\.qid1\./);
     expect(JSON.parse(net.front[0]?.body as string).clientIpHash).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    // Review H1: an HTTP answer (any non-200) fails closed with the queue redirect, never a pass.
     net.tryPass = () => new Response("x", { status: 500 });
+    const http = await call("https://shop.test/sn/1");
+    expect(http.status).toBe(302);
+    expect(http.headers.get("location")).toContain("/r/sn");
+    expect(http.headers.get("set-cookie")).toBeNull();
+    // No answer at all + closed policy: 503.
+    net.tryPass = () => {
+      throw new Error("network down");
+    };
     const closed = await call("https://shop.test/sn/1");
     expect(closed.status).toBe(503);
   });

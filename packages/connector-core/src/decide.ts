@@ -9,6 +9,7 @@ import {
   JWS_TYP,
   QUERY_TOKEN,
   queueUrl,
+  TRY_PASS_ACTIVE_MEMORY_SEC,
   type TryPassRequest,
 } from "@flowgate/protocol";
 import type { SessionCookieFields } from "@flowgate/protocol/node";
@@ -185,6 +186,14 @@ const visitorOf = (
   via,
 });
 
+/** Only a real queue admission may be exempted into a linked room, never a fail-open/dormant pass. */
+const exemptionAllowed = (f: SessionCookieFields): boolean =>
+  f.rt !== "timeout" && f.rt !== "safetynet";
+
+/** Whole minutes left in a session (≥ 1: it was just accepted), so a derived session never outlives it. */
+const remainingMinutes = (f: SessionCookieFields, nowSec: number): number =>
+  Math.max(1, Math.floor((f.iat + f.sv * 60 - nowSec) / 60));
+
 // ---------- queue ----------
 /**
  * `#idt=<token>` for the queue page (wave 7, review #112): who the visitor is, signed with the
@@ -360,21 +369,26 @@ async function doQueue(
     return detail(pass(undefined, visitorOf(rid, own.fields, own.via)), rid, "session");
   }
 
-  // 3. linked rooms
+  // 3. linked rooms (Review H9)
   for (const linked of room.linkedRoomIds) {
     const lroom = ctx.snapshot.rooms[linked] ?? room;
     const s = await readSession(env, linked, lroom);
-    if (s) {
-      const issued = await issueSession(
-        env,
-        rid,
-        room,
-        { qid: s.fields.qid, rt: EXEMPT_REASON, idh: s.fields.idh },
-        s.via,
-      );
-      const visitor = visitorOf(rid, { qid: s.fields.qid, rt: EXEMPT_REASON }, s.via);
-      return detail(pass(issued, visitor), rid, "session_linked");
-    }
+    if (!s || !exemptionAllowed(s.fields)) continue;
+    // The linked-room cookie was checked against room A's identity rule; room B has its own.
+    if (!(await identityOk(env, room, s.fields.idh))) continue;
+    const issued = await issueSession(
+      env,
+      rid,
+      room,
+      { qid: s.fields.qid, rt: EXEMPT_REASON, idh: s.fields.idh },
+      s.via,
+      {
+        validityMin: Math.min(room.sessionValidityMin, remainingMinutes(s.fields, ctx.nowSec)),
+        mode: room.sessionMode,
+      },
+    );
+    const visitor = visitorOf(rid, { qid: s.fields.qid, rt: EXEMPT_REASON }, s.via);
+    return detail(pass(issued, visitor), rid, "session_linked");
   }
 
   // 4. admission token
@@ -482,6 +496,8 @@ async function safetyNetTryPass(
   };
   const via = env.native ? "header" : "cookie";
   const out = await ctx.frontApi.tryPass(rid, body, sn.tryPassTimeoutMs);
+  if (out.kind === "pass" || out.kind === "queue")
+    ctx.tryPassMemory?.set(rid, out.kind, ctx.nowSec);
   let failure: string;
   if (out.kind === "pass") {
     const claims = await verifyTryPassToken(env, rid, out.admissionToken);
@@ -509,7 +525,32 @@ async function safetyNetTryPass(
       ctx.onEvent?.({ type: "front_api_config_error", op: "try-pass", status: out.status, rid });
     }
   }
-  // The only fail-open path (dormant safety net): the room's timeoutPolicy decides.
+  // Review H1: only "no HTTP response" (timeout / network) may fail open. Any HTTP answer other
+  // than a well-formed 200 means the Front API decided or is degraded: fail closed for this
+  // request. toQueue handles every request kind (navigation, AJAX, native), so the visitor is
+  // queued rather than passed; a blanket 503 is reserved for `timeoutPolicy: "closed"`.
+  // (A pass with an unverifiable token counts as a bad response.)
+  const noResponse = out.kind === "error" && (out.reason === "timeout" || out.reason === "network");
+  if (!noResponse) {
+    ctx.onEvent?.({ type: "try_pass_fail_closed", rid, reason: failure, why: "http_response" });
+    return detail(await toQueue(env, rid, room, layoutId, locale), rid, "try_pass_http_closed");
+  }
+  // The room was just answered "queue": it is active, so a silent Front API must not open it.
+  const last = ctx.tryPassMemory?.get(rid);
+  if (
+    sn.timeoutPolicy === "open" &&
+    last?.answer === "queue" &&
+    ctx.nowSec - last.atSec >= 0 &&
+    ctx.nowSec - last.atSec <= TRY_PASS_ACTIVE_MEMORY_SEC
+  ) {
+    ctx.onEvent?.({ type: "try_pass_fail_closed", rid, reason: failure, why: "recent_queue" });
+    return detail(
+      await toQueue(env, rid, room, layoutId, locale),
+      rid,
+      "try_pass_recent_queue_closed",
+    );
+  }
+  // The only fail-open path (dormant safety net, no response): the room's timeoutPolicy decides.
   ctx.onEvent?.({ type: "try_pass_failed", rid, reason: failure, policy: sn.timeoutPolicy });
   if (sn.timeoutPolicy === "closed") {
     return detail({ type: "fail-closed" }, rid, "try_pass_timeout_closed");

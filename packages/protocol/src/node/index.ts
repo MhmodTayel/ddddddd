@@ -19,6 +19,7 @@ import {
   type AdmissionClaims,
   type AdmissionReason,
   type ChallengeClaims,
+  type FlowGateKeyUse,
   JWS_TYP,
   type JwsHeader,
   type JwsTyp,
@@ -42,6 +43,8 @@ export interface Ed25519Jwk {
   kid: string;
   alg: "EdDSA";
   use: "sig";
+  /** Review H13: the one JWS purpose this key may sign (see `FlowGateKeyUse`). Absent in legacy JWKS. */
+  fg_use?: FlowGateKeyUse;
 }
 
 export interface Ed25519Key {
@@ -68,13 +71,28 @@ export function generateEd25519Key(kid: string): Ed25519Key {
   return { kid, privateKey, publicKey };
 }
 
-export function publicJwk(key: Pick<Ed25519Key, "kid" | "publicKey">): Ed25519Jwk {
+/** `fgUse` (Review H13) tags the key with the JWS purpose it signs; omit it for the legacy untagged form. */
+export function publicJwk(
+  key: Pick<Ed25519Key, "kid" | "publicKey">,
+  fgUse?: FlowGateKeyUse,
+): Ed25519Jwk {
   const jwk = key.publicKey.export({ format: "jwk" });
-  return { kty: "OKP", crv: "Ed25519", x: jwk.x as string, kid: key.kid, alg: "EdDSA", use: "sig" };
+  return {
+    kty: "OKP",
+    crv: "Ed25519",
+    x: jwk.x as string,
+    kid: key.kid,
+    alg: "EdDSA",
+    use: "sig",
+    ...(fgUse ? { fg_use: fgUse } : {}),
+  };
 }
 
-export function jwks(keys: Pick<Ed25519Key, "kid" | "publicKey">[]): { keys: Ed25519Jwk[] } {
-  return { keys: keys.map(publicJwk) };
+export function jwks(
+  keys: Pick<Ed25519Key, "kid" | "publicKey">[],
+  fgUse?: FlowGateKeyUse,
+): { keys: Ed25519Jwk[] } {
+  return { keys: keys.map((k) => publicJwk(k, fgUse)) };
 }
 
 export function publicKeyFromJwk(jwk: Pick<Ed25519Jwk, "x">): KeyObject {

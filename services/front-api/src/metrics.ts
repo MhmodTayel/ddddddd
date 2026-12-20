@@ -103,6 +103,10 @@ export class FrontMetrics {
     "flowgate_shed_total",
     "Data-plane requests answered 429 because the per-instance in-flight limit was reached",
   );
+  readonly integrationStale = new Counter(
+    "flowgate_integration_config_stale_total",
+    "Integration config reads answered from the last good row because PostgreSQL failed (Review H2)",
+  );
   readonly identity = new Counter(
     "flowgate_identity_total",
     "Enqueue identity resolution in rooms that use the login, by source (jwt, handoff, none, invalid)",
@@ -120,6 +124,7 @@ export class FrontMetrics {
       this.redisDuration,
       this.redisErrors,
       this.shed,
+      this.integrationStale,
       this.tryPass,
       this.identity,
     ])

@@ -77,3 +77,24 @@ describe("web implementation", () => {
     expect(hex(vectors.keys.ivHex)).toHaveLength(12);
   });
 });
+
+describe("fg_use key purposes (Review H13)", () => {
+  const k = N.generateEd25519Key("fg-1");
+  it("publicJwk / jwks tag keys only when asked (backward compatible)", () => {
+    expect(N.publicJwk(k)).not.toHaveProperty("fg_use");
+    expect(N.publicJwk(k, "state").fg_use).toBe("state");
+    expect(N.jwks([k], "admission").keys[0]?.fg_use).toBe("admission");
+    expect(N.jwks([k]).keys[0]).not.toHaveProperty("fg_use");
+  });
+  it("keysForUse selects by purpose and treats an all-untagged set as legacy", () => {
+    const a = { kid: "a", fg_use: "state" as const };
+    const b = { kid: "b", fg_use: "admission" as const };
+    expect(W.keysForUse([a, b], "state")).toEqual({ keys: [a], legacy: false });
+    expect(W.keysForUse([a, b], "snapshot")).toEqual({ keys: [], legacy: false });
+    const c = { kid: "c" };
+    expect(W.keysForUse([c, { kid: "d" }], "state")).toEqual({
+      keys: [c, { kid: "d" }],
+      legacy: true,
+    });
+  });
+});

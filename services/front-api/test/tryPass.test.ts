@@ -137,6 +137,32 @@ describe("POST /v1/rooms/{rid}/try-pass", () => {
     expect(u.searchParams.get("target")).toBe(URL_OK);
   });
 
+  it("Review H1: never sheds (no 429); an overloaded pod answers queue for an active room without Redis", async () => {
+    const active = await netRoom("queue");
+    const dormant = await netRoom("dormant");
+    const unseen = await netRoom("queue");
+    expect((await call(active.rid, req())).json().decision).toBe("queue"); // pod learns the phase
+    expect((await call(dormant.rid, req())).json().decision).toBe("pass");
+    const saved = env.config.redisMaxInflight;
+    env.config.redisMaxInflight = 0; // every script call would be shed
+    try {
+      env.commands.length = 0;
+      const a = await call(active.rid, req());
+      expect(a.statusCode).toBe(200);
+      expect(a.json().decision).toBe("queue");
+      expect(env.commands).toEqual([]); // answered from pod memory
+      // dormant (or never seen): the normal path, still no 429
+      const d = await call(dormant.rid, req());
+      expect(d.statusCode).toBe(200);
+      expect(d.json().decision).toBe("pass");
+      const u = await call(unseen.rid, req());
+      expect(u.statusCode).toBe(200);
+      expect(u.json().decision).toBe("queue");
+    } finally {
+      env.config.redisMaxInflight = saved;
+    }
+  });
+
   it("rejects a bad signature (401) and an integration that is not allowed for the room (403)", async () => {
     const s = await netRoom("dormant");
     expect((await call(s.rid, req(), b64uEncode(randomBytes(32)))).statusCode).toBe(401);
