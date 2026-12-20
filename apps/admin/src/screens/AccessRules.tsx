@@ -1,5 +1,6 @@
 import type {
   AccessRule,
+  AccessRuleInput,
   AccessRuleRecord,
   RoomSummary,
   ValidationIssue,
@@ -9,13 +10,13 @@ import { useMemo, useState } from "react";
 import { AdminApiError } from "../client/problem.ts";
 import {
   blankRuleForm,
+  changedRuleFields,
   conditionEntries,
   isExpired,
   parseRuleForm,
   type RuleForm,
   ruleErrors,
   ruleToForm,
-  sameRuleContent,
 } from "../forms/accessRules.ts";
 import { useAdmin, useNotify } from "../hooks/admin.tsx";
 import { useAsync } from "../hooks/useAsync.ts";
@@ -70,13 +71,16 @@ export function AccessRules() {
     () => client.listAccessRules(roomFilter === ALL ? undefined : roomFilter),
     [roomFilter],
   );
-  // Rooms without a CAPTCHA site key (draft), for the challenge-rule warning (review #85).
+  // Rooms without a CAPTCHA site key, for the challenge-rule warning (reviews #85, #109).
   const noKey = useAsync(async () => {
-    const items = (await client.listRooms()).items.slice(0, 50);
-    const details = await Promise.all(items.map((r) => client.getRoom(r.id).catch(() => null)));
-    return new Set(
-      details.filter((d) => d && !(d.draft.captcha.siteKey ?? "").trim()).map((d) => d?.draft.id),
-    ) as Set<string>;
+    const ids = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await client.listRooms({ missingCaptchaKey: true, cursor });
+      for (const r of page.items) ids.add(r.id);
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    return ids;
   }, []);
   const [editing, setEditing] = useState<{ rule: AccessRuleRecord | null } | null>(null);
   const [deleting, setDeleting] = useState<AccessRuleRecord | null>(null);
@@ -97,16 +101,17 @@ export function AccessRules() {
     if (!deleting) return;
     setBusy(true);
     try {
-      await client.deleteAccessRule(deleting.id);
+      await client.deleteAccessRule(deleting.id, deleting.revision);
       notify.ok(t.rules.deleted);
       setDeleting(null);
       rules.reload();
     } catch (e) {
-      if (e instanceof AdminApiError && e.status === 404) {
+      if (e instanceof AdminApiError && (e.status === 404 || e.isConflict)) {
         setDeleting(null);
         rules.reload();
       }
-      notify.error(e);
+      if (e instanceof AdminApiError && e.isConflict) notify.error(e, t.rules.deleteStale);
+      else notify.error(e);
     } finally {
       setBusy(false);
     }
@@ -289,6 +294,28 @@ export function AccessRules() {
   );
 }
 
+type Conflict =
+  | { kind: "gone" }
+  | { kind: "precondition" }
+  | { kind: "stale"; fresh: AccessRuleRecord; changed: (keyof AccessRuleInput)[] };
+
+const conflictTitle = (c: Conflict): string =>
+  c.kind === "gone"
+    ? t.rules.conflictGone
+    : c.kind === "precondition"
+      ? t.rules.conflictRevision
+      : t.rules.conflictChanged;
+
+/** Field-label keys in `t.rules.fields` per rule input field. */
+const FIELD_LABEL = {
+  roomId: "room",
+  priority: "priority",
+  action: "action",
+  conditions: "conditionsLabel",
+  expiresAt: "expiresAt",
+  note: "note",
+} as const;
+
 const HOUR = 3600_000;
 const PRESETS = [
   ["h1", HOUR],
@@ -315,12 +342,14 @@ function RuleEditor({
 }) {
   const { client } = useAdmin();
   const notify = useNotify();
+  // `current` is the rule the next PUT is checked against (its `revision` goes in If-Match).
+  const [current, setCurrent] = useState<AccessRuleRecord | null>(base);
   const [f, setF] = useState<RuleForm>(() =>
     base ? ruleToForm(base) : blankRuleForm(defaultRoom),
   );
   const [attempted, setAttempted] = useState(false);
   const [server, setServer] = useState<ValidationIssue[]>([]);
-  const [conflict, setConflict] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<Conflict | null>(null);
   const [busy, setBusy] = useState(false);
   const parsed = useMemo(() => parseRuleForm(f), [f]);
   const local = parsed.issues;
@@ -342,6 +371,18 @@ function RuleEditor({
           ? [f.roomId]
           : [];
 
+  /** 409: fetch the stored rule so the user can compare, reload it or overwrite it. */
+  const loadConflict = async () => {
+    if (!current) return;
+    try {
+      const fresh = (await client.listAccessRules()).find((r) => r.id === current.id);
+      if (!fresh) return setConflict({ kind: "gone" });
+      setConflict({ kind: "stale", fresh, changed: changedRuleFields(current, fresh) });
+    } catch (e) {
+      notify.error(e);
+    }
+  };
+
   const save = async () => {
     setAttempted(true);
     if (local.length > 0) {
@@ -355,19 +396,15 @@ function RuleEditor({
     }
     setBusy(true);
     try {
-      if (base) {
-        // The rules API has no revision / If-Match: compare with the stored rule before the PUT.
-        const fresh = (await client.listAccessRules()).find((r) => r.id === base.id);
-        if (!fresh) return setConflict(t.rules.conflictGone);
-        if (!sameRuleContent(fresh, base)) return setConflict(t.rules.conflictChanged);
-        await client.updateAccessRule(base.id, parsed.input);
-      } else await client.createAccessRule(parsed.input);
+      if (current) await client.updateAccessRule(current.id, parsed.input, current.revision);
+      else await client.createAccessRule(parsed.input);
       notify.ok(base ? t.rules.saved : t.rules.created);
       onSaved();
     } catch (e) {
-      if (e instanceof AdminApiError && e.status === 404) setConflict(t.rules.conflictGone);
-      else if (e instanceof AdminApiError && (e.isConflict || e.isPreconditionRequired))
-        setConflict(t.rules.conflictRevision);
+      if (e instanceof AdminApiError && e.status === 404) setConflict({ kind: "gone" });
+      else if (e instanceof AdminApiError && e.isConflict) await loadConflict();
+      else if (e instanceof AdminApiError && e.isPreconditionRequired)
+        setConflict({ kind: "precondition" });
       else if (e instanceof AdminApiError && e.issues.length) {
         setServer(e.issues);
         notify.error(e, t.rules.serverIssues);
@@ -392,18 +429,54 @@ function RuleEditor({
                 <Alert status="danger">
                   <Alert.Indicator />
                   <Alert.Content>
-                    <Alert.Title>{conflict}</Alert.Title>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="mt-2"
-                      onPress={() => {
-                        onStale();
-                        onClose();
-                      }}
-                    >
-                      {t.rules.reload}
-                    </Button>
+                    <Alert.Title>{conflictTitle(conflict)}</Alert.Title>
+                    {conflict.kind === "stale" ? (
+                      <p className="text-sm">
+                        {t.rules.conflictFields(
+                          conflict.changed.map((k) => t.rules.fields[FIELD_LABEL[k]]),
+                        )}
+                      </p>
+                    ) : null}
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {conflict.kind === "stale" ? (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onPress={() => {
+                              setCurrent(conflict.fresh);
+                              setF(ruleToForm(conflict.fresh));
+                              setServer([]);
+                              setConflict(null);
+                              onStale();
+                            }}
+                          >
+                            {t.rules.loadLatest}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onPress={() => {
+                              setCurrent(conflict.fresh);
+                              setConflict(null);
+                            }}
+                          >
+                            {t.rules.keepMine}
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onPress={() => {
+                            onStale();
+                            onClose();
+                          }}
+                        >
+                          {t.rules.reload}
+                        </Button>
+                      )}
+                    </div>
                   </Alert.Content>
                 </Alert>
               ) : null}

@@ -158,7 +158,14 @@ export class HttpAdminClient implements AdminClient {
   me = () => this.get<AdminUser>("/me");
 
   listRooms = (q: ListRoomsQuery = {}) =>
-    this.get<Page<RoomSummary>>(`/rooms${qs({ status: q.status, q: q.q, cursor: q.cursor })}`);
+    this.get<Page<RoomSummary>>(
+      `/rooms${qs({
+        status: q.status,
+        q: q.q,
+        cursor: q.cursor,
+        missingCaptchaKey: q.missingCaptchaKey ? "true" : undefined,
+      })}`,
+    );
   createRoom = (draft: RoomDraft) => this.req<RoomDetail>("POST", "/rooms", { body: draft });
   getRoom = (id: string) => this.get<RoomDetail>(`/rooms/${this.enc(id)}`);
   patchRoom = (id: string, patch: Partial<RoomDraft>, revision: number) =>
@@ -243,10 +250,15 @@ export class HttpAdminClient implements AdminClient {
     this.get<AccessRuleRecord[]>(`/access-rules${qs({ roomId })}`);
   createAccessRule = (input: AccessRuleInput) =>
     this.req<AccessRuleRecord>("POST", "/access-rules", { body: input });
-  updateAccessRule = (id: string, input: AccessRuleInput) =>
-    this.req<AccessRuleRecord>("PUT", `/access-rules/${this.enc(id)}`, { body: input });
-  async deleteAccessRule(id: string): Promise<void> {
-    await this.req<unknown>("DELETE", `/access-rules/${this.enc(id)}`);
+  updateAccessRule = (id: string, input: AccessRuleInput, revision: number) =>
+    this.req<AccessRuleRecord>("PUT", `/access-rules/${this.enc(id)}`, {
+      body: input,
+      headers: { "if-match": `"${revision}"` },
+    });
+  async deleteAccessRule(id: string, revision: number): Promise<void> {
+    await this.req<unknown>("DELETE", `/access-rules/${this.enc(id)}`, {
+      headers: { "if-match": `"${revision}"` },
+    });
   }
   getAbuse = (roomId: string, range: { from?: string; to?: string } = {}) =>
     this.get<AbuseReport>(

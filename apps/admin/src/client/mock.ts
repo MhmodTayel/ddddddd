@@ -308,6 +308,9 @@ export class MockAdminClient implements AdminClient {
     const items = [...this.rooms.values()]
       .filter((r) => !q.status || (r.published ? "published" : "draft") === q.status)
       .filter(
+        (r) => !q.missingCaptchaKey || (r.published && !(r.published.captcha.siteKey ?? "").trim()),
+      )
+      .filter(
         (r) =>
           !term ||
           r.draft.id.includes(term) ||
@@ -1320,6 +1323,7 @@ export class MockAdminClient implements AdminClient {
       id: String(++this.seq + 1000),
       createdAt: new Date(this.now()).toISOString(),
       createdBy: this.user.id,
+      revision: 1,
       recentHits: 0,
     };
     this.accessRules.push(rec);
@@ -1328,22 +1332,41 @@ export class MockAdminClient implements AdminClient {
     return structuredClone(rec);
   }
 
-  async updateAccessRule(id: string, input: AccessRuleInput): Promise<AccessRuleRecord> {
+  private checkRuleRevision(rec: AccessRuleRecord, revision: number): void {
+    if (!Number.isInteger(revision)) {
+      throw new AdminApiError(428, "PRECONDITION_REQUIRED", "If-Match is required.");
+    }
+    if (revision !== rec.revision) {
+      throw new AdminApiError(
+        409,
+        "CONFLICT",
+        `This rule was changed (revision ${rec.revision}). Reload to see the changes.`,
+      );
+    }
+  }
+
+  async updateAccessRule(
+    id: string,
+    input: AccessRuleInput,
+    revision: number,
+  ): Promise<AccessRuleRecord> {
     await this.wait();
     this.need("rules.write");
     const rec = this.rule(id);
+    this.checkRuleRevision(rec, revision);
     const value = this.parseRule(input);
     const before = { ...rec };
-    Object.assign(rec, value);
+    Object.assign(rec, value, { revision: rec.revision + 1 });
     this.log("access_rule.update", "access_rule", id, before, value);
     this.republish(value.roomId);
     return structuredClone(rec);
   }
 
-  async deleteAccessRule(id: string): Promise<void> {
+  async deleteAccessRule(id: string, revision: number): Promise<void> {
     await this.wait();
     this.need("rules.write");
     const rec = this.rule(id);
+    this.checkRuleRevision(rec, revision);
     this.accessRules = this.accessRules.filter((r) => r.id !== id);
     this.log("access_rule.delete", "access_rule", id, rec, null);
     this.republish(rec.roomId);

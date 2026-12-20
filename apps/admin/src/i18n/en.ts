@@ -1023,6 +1023,7 @@ export const en = {
       priority: "Priority",
       priorityHelp: "Lower numbers are checked first.",
       action: "Action",
+      conditionsLabel: "Conditions",
       conditionsHelp:
         "A visitor must match every filled-in list; within a list, any entry matches.",
       cidrs: "IP ranges (CIDR)",
@@ -1056,7 +1057,12 @@ export const en = {
     conflictChanged:
       "Someone else changed this rule while you were editing. Reload to see their version, then re-apply your edits.",
     conflictGone: "This rule was deleted by someone else.",
-    conflictRevision: "The server reported a conflict (409/428). Reload the rule and try again.",
+    conflictRevision:
+      "The server needs a revision to save this rule (428). Reload the rule and try again.",
+    conflictFields: (fields: string[]) => `Changed meanwhile: ${fields.join(", ") || "—"}.`,
+    loadLatest: "Load latest version",
+    keepMine: "Keep my edits and overwrite",
+    deleteStale: "The rule changed before it could be deleted",
     reload: "Reload rule",
     serverIssues: "The server rejected the rule",
     scopeAria: "Rules for",

@@ -414,18 +414,19 @@ describe("access rules and abuse (wave 5)", () => {
     await c.listAccessRules("r 1");
     await c.listAccessRules();
     await c.createAccessRule(input);
-    await c.updateAccessRule("42", input);
+    await c.updateAccessRule("42", input, 3);
+    await c.deleteAccessRule("42", 4);
     await c.getAbuse("r 1", { from: "2027-01-01T00:00:00.000Z", to: "2027-01-01T01:00:00.000Z" });
     expect(calls.map((x) => `${x.init.method} ${x.url}`)).toEqual([
       "GET http://api/admin/v1/access-rules?roomId=r+1",
       "GET http://api/admin/v1/access-rules",
       "POST http://api/admin/v1/access-rules",
       "PUT http://api/admin/v1/access-rules/42",
+      "DELETE http://api/admin/v1/access-rules/42",
       "GET http://api/admin/v1/rooms/r%201/abuse?from=2027-01-01T00%3A00%3A00.000Z&to=2027-01-01T01%3A00%3A00.000Z",
     ]);
-    for (const x of calls) {
-      expect((x.init.headers as Record<string, string>)["if-match"]).toBeUndefined();
-    }
+    const ifMatch = calls.map((x) => (x.init.headers as Record<string, string>)["if-match"]);
+    expect(ifMatch).toEqual([undefined, undefined, undefined, '"3"', '"4"', undefined]);
   });
   it("HttpAdminClient.deleteAccessRule accepts 204 with an empty body", async () => {
     const calls: Call[] = [];
@@ -434,7 +435,7 @@ describe("access rules and abuse (wave 5)", () => {
       return new Response(null, { status: 204 });
     }) as unknown as typeof fetch;
     const c = new HttpAdminClient({ baseUrl: "", getToken: () => null, fetch: f });
-    await expect(c.deleteAccessRule("7")).resolves.toBeUndefined();
+    await expect(c.deleteAccessRule("7", 1)).resolves.toBeUndefined();
     expect(calls[0]?.init.method).toBe("DELETE");
   });
 
@@ -455,12 +456,55 @@ describe("access rules and abuse (wave 5)", () => {
     expect(rec.conditions.countries).toEqual(["RU"]);
     expect(rec.note).toBe("test");
     expect(await c.listAccessRules()).toHaveLength(seeded + 1);
-    const up = await c.updateAccessRule(rec.id, { ...input, action: "allow", priority: 1 });
+    expect(rec.revision).toBe(1);
+    const up = await c.updateAccessRule(rec.id, { ...input, action: "allow", priority: 1 }, 1);
     expect(up.action).toBe("allow");
-    await c.deleteAccessRule(rec.id);
+    expect(up.revision).toBe(2);
+    await c.deleteAccessRule(rec.id, 2);
     expect(await c.listAccessRules()).toHaveLength(seeded);
-    await expect(c.deleteAccessRule(rec.id)).rejects.toMatchObject({ status: 404 });
-    await expect(c.updateAccessRule(rec.id, input)).rejects.toMatchObject({ status: 404 });
+    await expect(c.deleteAccessRule(rec.id, 2)).rejects.toMatchObject({ status: 404 });
+    await expect(c.updateAccessRule(rec.id, input, 2)).rejects.toMatchObject({ status: 404 });
+  });
+  it("mock enforces If-Match on rule PUT/DELETE: stale = 409, missing = 428", async () => {
+    const c = m();
+    const rec = await c.createAccessRule(input);
+    await c.updateAccessRule(rec.id, { ...input, priority: 2 }, rec.revision);
+    await expect(c.updateAccessRule(rec.id, input, rec.revision)).rejects.toMatchObject({
+      status: 409,
+      isConflict: true,
+    });
+    await expect(c.deleteAccessRule(rec.id, rec.revision)).rejects.toMatchObject({ status: 409 });
+    await expect(
+      c.updateAccessRule(rec.id, input, undefined as unknown as number),
+    ).rejects.toMatchObject({ status: 428 });
+    await expect(c.deleteAccessRule(rec.id, undefined as unknown as number)).rejects.toMatchObject({
+      status: 428,
+    });
+  });
+  it("mock lists rooms without a CAPTCHA key (?missingCaptchaKey=true)", async () => {
+    const c = m();
+    const all = await c.listRooms();
+    const missing = await c.listRooms({ missingCaptchaKey: true });
+    expect(missing.items.length).toBeLessThanOrEqual(all.items.length);
+    for (const r of missing.items) {
+      const d = await c.getRoom(r.id);
+      expect(d.publishedDraft).not.toBeNull();
+      expect((d.publishedDraft?.captcha.siteKey ?? "").trim()).toBe("");
+    }
+  });
+  it("HttpAdminClient sends missingCaptchaKey=true", async () => {
+    const calls: Call[] = [];
+    const f = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return Response.json({ items: [], nextCursor: null });
+    }) as unknown as typeof fetch;
+    const c = new HttpAdminClient({ baseUrl: "", getToken: () => null, fetch: f });
+    await c.listRooms({ missingCaptchaKey: true });
+    await c.listRooms({});
+    expect(calls.map((x) => x.url)).toEqual([
+      "/admin/v1/rooms?missingCaptchaKey=true",
+      "/admin/v1/rooms",
+    ]);
   });
   it("mock room filter returns the room's rules plus tenant-wide ones", async () => {
     const rules = await m().listAccessRules("egypt-morocco");
@@ -748,7 +792,7 @@ describe("wave 6: HttpAdminClient", () => {
     await e.c.getRoom("r1");
     expect(e.seen).toEqual([]);
     const g = mk(undefined, { failedRoomIds: ["gone"] });
-    await g.c.deleteAccessRule("9");
+    await g.c.deleteAccessRule("9", 1);
     expect(g.seen).toEqual([["gone"]]);
   });
 });
