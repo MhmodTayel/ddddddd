@@ -1,0 +1,163 @@
+@import "tailwindcss";
+@import "./heroui.css";
+@source "./";
+
+/* Self-hosted, subset, woff2 only (the .woff twins in @fontsource are only for legacy browsers). */
+@font-face {
+  font-family: "Inter";
+  font-weight: 400;
+  font-display: swap;
+  src: url("@fontsource/inter/files/inter-latin-400-normal.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Inter";
+  font-weight: 600;
+  font-display: swap;
+  src: url("@fontsource/inter/files/inter-latin-600-normal.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Inter";
+  font-weight: 700;
+  font-display: swap;
+  src: url("@fontsource/inter/files/inter-latin-700-normal.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "IBM Plex Sans Arabic";
+  font-weight: 400;
+  font-display: swap;
+  src: url("@fontsource/ibm-plex-sans-arabic/files/ibm-plex-sans-arabic-arabic-400-normal.woff2")
+    format("woff2");
+  unicode-range:
+    U+0600-06FF, U+0750-077F, U+0870-088E, U+0890-0891, U+0897-08E1, U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC;
+}
+
+@font-face {
+  font-family: "IBM Plex Sans Arabic";
+  font-weight: 600;
+  font-display: swap;
+  src: url("@fontsource/ibm-plex-sans-arabic/files/ibm-plex-sans-arabic-arabic-600-normal.woff2")
+    format("woff2");
+  unicode-range:
+    U+0600-06FF, U+0750-077F, U+0870-088E, U+0890-0891, U+0897-08E1, U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC;
+}
+
+@font-face {
+  font-family: "IBM Plex Sans Arabic";
+  font-weight: 700;
+  font-display: swap;
+  src: url("@fontsource/ibm-plex-sans-arabic/files/ibm-plex-sans-arabic-arabic-700-normal.woff2")
+    format("woff2");
+  unicode-range:
+    U+0600-06FF, U+0750-077F, U+0870-088E, U+0890-0891, U+0897-08E1, U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC;
+}
+
+/* Flowgate default theme (doc 45 §1). Rooms override these through <style id="fg-theme">. */
+:root:not(.dark) {
+  --accent: oklch(0.52 0.2 272);
+  --accent-foreground: oklch(0.99 0 0);
+  --radius: 0.75rem;
+  --background: oklch(0.975 0.004 272);
+}
+html.dark {
+  --accent: oklch(0.7 0.15 272);
+  --accent-foreground: oklch(0.18 0.02 272);
+  --radius: 0.75rem;
+}
+:root {
+  --fg-font: "Inter", "IBM Plex Sans Arabic", system-ui, sans-serif;
+}
+body {
+  font-family: var(--fg-font);
+}
+[dir="rtl"] body {
+  font-family: "IBM Plex Sans Arabic", var(--fg-font);
+}
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+.fg-bg {
+  background-position: center;
+}
+.fg-logo-dark {
+  display: none;
+}
+html.dark .fg-logo-light:not(:only-child) {
+  display: none;
+}
+html.dark .fg-logo-dark {
+  display: block;
+}
+
+/* A1 countdown digit: slide up 4px + fade in, 200ms */
+.fg-digit {
+  animation: fg-digit 200ms ease-out;
+}
+@keyframes fg-digit {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+/* A2 live dot drifts through the gate, 2.4s loop (the only continuous motion) */
+.fg-flow-dot {
+  animation: fg-flow 2.4s ease-in-out infinite;
+}
+@keyframes fg-flow {
+  0% {
+    transform: translateX(-6px);
+    opacity: 0.2;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(6px);
+    opacity: 0.2;
+  }
+}
+/* A5 phase change: cross-fade + 8px rise, 250ms */
+.fg-phase {
+  animation: fg-phase 250ms ease-out;
+}
+@keyframes fg-phase {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+/* A6 your turn: check scales 0.6 → 1 (300ms), one soft halo pulse (600ms) */
+.fg-check {
+  animation: fg-check 300ms ease-out both;
+}
+@keyframes fg-check {
+  from {
+    transform: scale(0.6);
+  }
+}
+.fg-halo {
+  animation: fg-halo 600ms ease-out 300ms 1 both;
+}
+@keyframes fg-halo {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--success) 45%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 22px transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fg-digit,
+  .fg-flow-dot,
+  .fg-phase,
+  .fg-check,
+  .fg-halo {
+    animation: none;
+  }
+}
