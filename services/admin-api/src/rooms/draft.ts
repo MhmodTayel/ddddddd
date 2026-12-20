@@ -49,7 +49,7 @@ export const DRAFT_DEFAULTS: Omit<RoomDraft, "id" | "displayName" | "outflowPerM
   singleUseAdmission: true,
   identityPolicy: "none",
   pow: { enabled: true, diff: 8 },
-  captcha: { mode: "risk", siteKey: null },
+  captcha: { mode: "off", siteKey: null },
   failPolicy: "closed",
   targetAllowlist: [],
   afterRedirectUrl: null,
@@ -208,10 +208,21 @@ export function checkDraftFields(input: unknown): {
   return { value: value as Partial<RoomDraft>, issues };
 }
 
+/** Issue code for `captcha.mode: "risk"` (no risk engine exists yet; not in the architect-owned admin.ts). */
+export const CAPTCHA_RISK_UNAVAILABLE = "captcha.riskUnavailable";
+
 /** Cross-field rules on a complete draft (mirrors the table CHECKs and `validateRoomRow`). */
 export function crossCheckDraft(d: RoomDraft): ValidationIssue[] {
   const out: ValidationIssue[] = [];
   const t = (s: string | null) => (s ? Date.parse(s) : null);
+  if (d.captcha.mode === "risk")
+    out.push(
+      issue(
+        "captcha.mode",
+        CAPTCHA_RISK_UNAVAILABLE,
+        'captcha mode "risk" is not available yet (no risk engine): use "off" or "always"',
+      ),
+    );
   const { prequeueStartAt: p0, startAt: s0, endAt: e0 } = d.schedule;
   const [p, s, e] = [t(p0), t(s0), t(e0)];
   if (p !== null && s !== null && p > s)

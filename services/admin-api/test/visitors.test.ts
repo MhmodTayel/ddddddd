@@ -90,8 +90,29 @@ describe("GET /rooms/:id/visitors/:qid", () => {
     const a = await join(rid, { kRand: 100 });
     const b = await join(rid, { kRand: 200 });
     const r = await get(rid, b);
-    expect(r.body).toMatchObject({ status: "waiting", lane: "cohort", usersAhead: 1 });
-    expect((await get(rid, a)).body.usersAhead).toBe(0);
+    // H10: the pre-T0 cohort rank is hidden (it is the random-draw order).
+    expect(r.body).toMatchObject({ status: "waiting", lane: "cohort", usersAhead: null });
+    expect((await get(rid, a)).body.usersAhead).toBeNull();
+  });
+
+  it("cohort rank is shown again once the room is in the queue phase", async () => {
+    const rid = await mkRoom("pre");
+    await join(rid, { kRand: 100 });
+    const b = await join(rid, { kRand: 200 });
+    await redis.hset(roomKeys(rid).state, "phase", "queue");
+    expect((await get(rid, b)).body).toMatchObject({ lane: "cohort", usersAhead: 1 });
+  });
+
+  it("audits every lookup (GET included)", async () => {
+    const rid = await mkRoom("queue");
+    const qid = await join(rid);
+    await get(rid, qid);
+    const items = (await api.call("GET", `/audit?entity=room&entityId=${rid}`, "admin")).body.items;
+    expect(items.filter((i: { action: string }) => i.action === "visitor.lookup")).toHaveLength(1);
+    expect(items.find((i: { action: string }) => i.action === "visitor.lookup")).toMatchObject({
+      actor: "omar",
+      after: { qid, status: "waiting", lane: "fifo" },
+    });
   });
 
   it("eligible → expired → redeemed; unknown qid and unknown room", async () => {

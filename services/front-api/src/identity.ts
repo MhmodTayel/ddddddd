@@ -33,6 +33,11 @@ export class JwksIdentityVerifier implements IdentityVerifier {
     private readonly jwksUrl: string,
     private readonly clock: () => number = Date.now,
     private readonly fetchImpl: typeof fetch = fetch,
+    /** Expected `iss` / `aud`. When null the claim is not checked (dev only; config enforces both in production). */
+    private readonly claimsPolicy: { issuer: string | null; audience: string | null } = {
+      issuer: null,
+      audience: null,
+    },
   ) {}
 
   async verify(token: string): Promise<Identity | null> {
@@ -49,6 +54,8 @@ export class JwksIdentityVerifier implements IdentityVerifier {
     const [h, p, s] = parts as [string, string, string];
     const header = JSON.parse(b64uDecodeString(h)) as { alg?: string; kid?: string };
     if (typeof header.alg !== "string" || !ALGS.includes(header.alg)) return null;
+    // Algorithms: only RS256/ES256/EdDSA are listed (no `none`, no HMAC), and verifySig pins each
+    // to its key type, so a public key can never be used as an HMAC secret.
     const key = await this.findKey(header.kid);
     if (!key) return null;
     const data = Buffer.from(`${h}.${p}`, "utf8");
@@ -59,6 +66,9 @@ export class JwksIdentityVerifier implements IdentityVerifier {
     if (typeof claims.exp !== "number" || nowSec > claims.exp) return null;
     if (typeof claims.nbf === "number" && nowSec < claims.nbf) return null;
     if (typeof claims.sub !== "string" || claims.sub === "") return null;
+    const { issuer, audience } = this.claimsPolicy;
+    if (issuer !== null && claims.iss !== issuer) return null;
+    if (audience !== null && !audienceMatches(claims.aud, audience)) return null;
     return { userId: claims.sub };
   }
 
@@ -107,6 +117,11 @@ export class JwksIdentityVerifier implements IdentityVerifier {
       this.fetchedAt = at;
     }
   }
+}
+
+function audienceMatches(aud: unknown, expected: string): boolean {
+  if (typeof aud === "string") return aud === expected;
+  return Array.isArray(aud) && aud.includes(expected);
 }
 
 function verifySig(alg: Alg, data: Buffer, key: KeyObject, sig: Buffer): boolean {

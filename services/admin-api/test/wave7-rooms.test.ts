@@ -99,7 +99,7 @@ describe("GET /rooms?missingCaptchaKey=true (review #109)", () => {
       "POST",
       "/rooms",
       "roomEditor",
-      roomBody(withKey, { captcha: { mode: "risk", siteKey: "site-key-1" } }),
+      roomBody(withKey, { captcha: { mode: "always", siteKey: "site-key-1" } }),
     );
     await api.call("POST", "/rooms", "roomEditor", roomBody(draftNoKey));
     for (const id of [noKey, withKey])
@@ -126,5 +126,30 @@ describe("GET /rooms?missingCaptchaKey=true (review #109)", () => {
     expect(missing).not.toContain(draftNoKey);
     expect(await ids("missingCaptchaKey=false")).toContain(withKey);
     expect((await api.call("GET", "/rooms?missingCaptchaKey=maybe", "viewer")).status).toBe(422);
+  });
+});
+
+describe("captcha mode risk (H4)", () => {
+  it("new drafts default to off; risk is rejected with captcha.riskUnavailable", async () => {
+    const id = uid("w7");
+    const ok = await api.call("POST", "/rooms", "roomEditor", roomBody(id));
+    expect(ok.status).toBe(201);
+    expect((await api.call("GET", `/rooms/${id}`, "viewer")).body.draft.captcha.mode).toBe("off");
+    const bad = await api.call(
+      "POST",
+      "/rooms",
+      "roomEditor",
+      roomBody(uid("w7"), { captcha: { mode: "risk", siteKey: null } }),
+    );
+    expect(bad.status).toBe(422);
+    expect(JSON.stringify(bad.body)).toContain("captcha.riskUnavailable");
+    const patch = await api.call(
+      "PATCH",
+      `/rooms/${id}`,
+      "roomEditor",
+      { captcha: { mode: "risk", siteKey: "k" } },
+      { "if-match": '"0"' },
+    );
+    expect(patch.status).toBe(422);
   });
 });

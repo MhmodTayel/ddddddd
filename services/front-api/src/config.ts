@@ -30,7 +30,15 @@ export interface FrontConfig {
   hashPepper: Uint8Array;
   integrationKeys: Map<string, ConnectorSecret[]>;
   jwksUrl: string | null;
+  /** Required `iss` of the Tazkarti bearer JWT (`TAZKARTI_JWT_ISSUER`); required in production with a JWKS URL. */
+  jwtIssuer: string | null;
+  /** Required `aud` (string or array member) of the bearer JWT (`TAZKARTI_JWT_AUDIENCE`). */
+  jwtAudience: string | null;
   turnstileSecret: string | null;
+  /** Behaviour when the Turnstile verifier errors or times out (`FRONT_CAPTCHA_FAIL_POLICY`). */
+  captchaFailPolicy: "closed" | "open";
+  /** Turnstile siteverify timeout in ms (`FRONT_CAPTCHA_TIMEOUT_MS`). */
+  captchaTimeoutMs: number;
   /** Lower-case request header carrying the client ASN from the edge (`FRONT_ASN_HEADER`), or null. */
   asnHeader: string | null;
   /** Dev mode allows `http://localhost` targets and the fake CAPTCHA verifier. */
@@ -134,7 +142,11 @@ export function loadConfig(env: Env = process.env): FrontConfig {
     hashPepper: secret32(env, "FLOWGATE_HASH_PEPPER", errors),
     integrationKeys: parseIntegrationKeys(env.FRONT_INTEGRATION_KEYS, errors),
     jwksUrl: env.TAZKARTI_JWKS_URL || null,
+    jwtIssuer: env.TAZKARTI_JWT_ISSUER?.trim() || null,
+    jwtAudience: env.TAZKARTI_JWT_AUDIENCE?.trim() || null,
     turnstileSecret: env.FRONT_TURNSTILE_SECRET || null,
+    captchaFailPolicy: env.FRONT_CAPTCHA_FAIL_POLICY === "open" ? "open" : "closed",
+    captchaTimeoutMs: Number(env.FRONT_CAPTCHA_TIMEOUT_MS ?? "3000"),
     asnHeader: env.FRONT_ASN_HEADER?.trim().toLowerCase() || null,
     dev: env.NODE_ENV !== "production",
   };
@@ -154,6 +166,20 @@ export function loadConfig(env: Env = process.env): FrontConfig {
       errors.push("TAZKARTI_JWKS_URL is not a URL");
     }
   }
+  if (cfg.jwksUrl && !cfg.dev) {
+    if (!cfg.jwtIssuer)
+      errors.push("TAZKARTI_JWT_ISSUER is required when TAZKARTI_JWKS_URL is set in production");
+    if (!cfg.jwtAudience)
+      errors.push("TAZKARTI_JWT_AUDIENCE is required when TAZKARTI_JWKS_URL is set in production");
+  }
+  if (env.FRONT_CAPTCHA_FAIL_POLICY && !["closed", "open"].includes(env.FRONT_CAPTCHA_FAIL_POLICY))
+    errors.push("FRONT_CAPTCHA_FAIL_POLICY must be closed | open");
+  if (
+    !Number.isInteger(cfg.captchaTimeoutMs) ||
+    cfg.captchaTimeoutMs < 200 ||
+    cfg.captchaTimeoutMs > 30000
+  )
+    errors.push("FRONT_CAPTCHA_TIMEOUT_MS must be an integer in 200..30000");
   if (cfg.asnHeader && !/^[a-z0-9-]+$/.test(cfg.asnHeader))
     errors.push("FRONT_ASN_HEADER must be a header name");
   if (!Number.isInteger(cfg.redisMaxInflight) || cfg.redisMaxInflight < 1)

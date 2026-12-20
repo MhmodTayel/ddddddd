@@ -107,6 +107,10 @@ export class FrontMetrics {
     "flowgate_identity_total",
     "Enqueue identity resolution in rooms that use the login, by source (jwt, handoff, none, invalid)",
   );
+  readonly captchaFailOpen = new Counter(
+    "flowgate_captcha_fail_open_total",
+    "Visitors let through because the CAPTCHA verifier was unavailable (FRONT_CAPTCHA_FAIL_POLICY=open)",
+  );
   readonly redisErrors = new Counter("flowgate_redis_errors_total", "Failed Redis script calls");
 
   render(): string {
@@ -122,6 +126,7 @@ export class FrontMetrics {
       this.shed,
       this.tryPass,
       this.identity,
+      this.captchaFailOpen,
     ])
       m.render(out);
     return `${out.join("\n")}\n`;

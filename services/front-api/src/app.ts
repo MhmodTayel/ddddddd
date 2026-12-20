@@ -209,6 +209,23 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const metrics = new FrontMetrics();
   app.decorate("metrics", metrics);
 
+  // Legacy snapshots may still say captcha.mode "risk" (no risk engine exists; admin-api rejects it now).
+  // Treat it as "always" when a siteKey exists (never silently off), otherwise "off"; warn once per room.
+  const warnedLegacyRisk = new Set<string>();
+  function effectiveCaptchaMode(
+    captcha: { mode: string; siteKey: string | null },
+    rid: string,
+  ): "off" | "always" {
+    if (captcha.mode === "always") return "always";
+    if (captcha.mode !== "risk") return "off";
+    const eff = captcha.siteKey ? "always" : "off";
+    if (!warnedLegacyRisk.has(rid)) {
+      warnedLegacyRisk.add(rid);
+      app.log.warn({ rid, effective: eff }, `legacy captcha.mode "risk" treated as ${eff}`);
+    }
+    return eff;
+  }
+
   // ---------- plumbing ----------
   app.addContentTypeParser(
     "application/json",
@@ -734,9 +751,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
           throw new HttpError("CHALLENGE_FAILED", { message: "proof of work rejected" });
         }
 
-        // TODO(wave3): captcha.mode === "risk" is treated as off until the risk engine exists.
         // A `challenge` rule forces CAPTCHA whatever the room's mode; `allow` exempts from it.
-        if (!allowed && (verdict?.action === "challenge" || rc.captcha.mode === "always")) {
+        if (
+          !allowed &&
+          (verdict?.action === "challenge" || effectiveCaptchaMode(rc.captcha, rid) === "always")
+        ) {
           if (!body.captchaToken) throw new HttpError("CAPTCHA_REQUIRED");
           if (!(await deps.captcha.verify(body.captchaToken, ip))) {
             countAbuse(req, rid, "captcha_failed", iph);
@@ -831,7 +850,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         identityPolicy: c.identityPolicy,
         captcha:
           // A `challenge` access rule can demand CAPTCHA in a room whose mode is off/risk.
-          (c.captcha.mode !== "off" ||
+          (effectiveCaptchaMode(c.captcha, c.rid) !== "off" ||
             (c.accessRules ?? []).some((r) => r.action === "challenge")) &&
           c.captcha.siteKey
             ? { provider: "turnstile", siteKey: c.captcha.siteKey }
