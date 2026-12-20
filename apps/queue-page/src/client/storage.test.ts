@@ -10,7 +10,14 @@ function memory() {
   };
 }
 const NOW = 1_800_000_000_000;
-const claims = { rid: "r1", qid: "q", tgt: "https://t", iat: 1, exp: NOW / 1000 + 100, ph: "pre" as const };
+const claims = {
+  rid: "r1",
+  qid: "q",
+  tgt: "https://t",
+  iat: 1,
+  exp: NOW / 1000 + 100,
+  ph: "pre" as const,
+};
 const value = { ticket: { jws: "a.b.c", claims }, initialAhead: 10, eligibleAtMs: null };
 
 describe("ticket persistence", () => {

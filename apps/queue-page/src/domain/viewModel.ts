@@ -1,16 +1,11 @@
-import { computePosition, type RoomStateDoc, type TicketClaims } from "@flowgate/protocol";
+import {
+  computePosition,
+  type QueueUiState,
+  type RoomStateDoc,
+  type TicketClaims,
+} from "@flowgate/protocol";
 
-/** The UI states of doc 45 §3. */
-export type QueueUiState =
-  | "prequeue"
-  | "drawing"
-  | "waiting"
-  | "paused"
-  | "your_turn"
-  | "expired"
-  | "ended"
-  | "error_offline"
-  | "challenge";
+export type { QueueUiState };
 
 export const DEFAULT_BOOKING_WINDOW_SEC = 600;
 
@@ -151,7 +146,7 @@ export function deriveViewModel(input: ViewModelInput): QueueViewModel {
       ...base,
       kind: "error_offline",
       reason: "offline",
-      lastUsersAhead: flags.initialAhead === null ? null : position?.usersAhead ?? null,
+      lastUsersAhead: flags.initialAhead === null ? null : (position?.usersAhead ?? null),
     };
   }
 

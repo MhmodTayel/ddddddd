@@ -51,8 +51,10 @@ export type Unsubscribe = () => void;
 export interface QueueClient {
   getRoomInfo(rid: string): Promise<RoomInfo>;
   getState(rid: string, signal?: AbortSignal): Promise<RoomStateDoc>;
+  /** Fetch the published layout document for `RoomStateDoc.layoutRef` (untrusted JSON). */
+  getLayout(layoutRef: string, signal?: AbortSignal): Promise<unknown>;
   challenge(rid: string): Promise<ChallengeResponse>;
-  /** Solve the scrypt PoW. TODO(wave2): real client delegates to `@flowgate/protocol/web`. */
+  /** Solve the scrypt PoW (real client: `solvePow` from `@flowgate/protocol/web`). */
   solveChallenge(challenge: ChallengeResponse): Promise<string>;
   enqueue(rid: string, req: EnqueueRequest): Promise<EnqueueResult>;
   /**

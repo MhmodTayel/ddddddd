@@ -24,5 +24,6 @@ export function createClient(params: URLSearchParams): { client: QueueClient; mo
     };
   }
   const base = (import.meta.env.VITE_FRONT_API_URL as string | undefined) ?? "";
-  return { client: new HttpQueueClient(base), mock: false };
+  const assets = (import.meta.env.VITE_ASSETS_URL as string | undefined) ?? base;
+  return { client: new HttpQueueClient(base, assets), mock: false };
 }

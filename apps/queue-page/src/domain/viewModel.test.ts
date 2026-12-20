@@ -1,9 +1,4 @@
-import {
-  COHORT_SPACE,
-  FIFO_BASE,
-  type RoomStateDoc,
-  type TicketClaims,
-} from "@flowgate/protocol";
+import { COHORT_SPACE, FIFO_BASE, type RoomStateDoc, type TicketClaims } from "@flowgate/protocol";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_FLAGS,
@@ -39,6 +34,7 @@ function state(over: Partial<RoomStateDoc> = {}): RoomStateDoc {
     usersAheadCap: null,
     pollAfterSec: 5,
     message: null,
+    layoutRef: null,
     issuedAt: NOW,
     ...over,
   };
@@ -87,7 +83,11 @@ describe("deriveViewModel", () => {
     const vm = deriveViewModel({
       ticket,
       k: null,
-      state: state({ phase: "pre", startsAt: new Date(NOW + 90_000).toISOString(), revealKey: null }),
+      state: state({
+        phase: "pre",
+        startsAt: new Date(NOW + 90_000).toISOString(),
+        revealKey: null,
+      }),
       nowMs: NOW,
       flags: flags(),
     });

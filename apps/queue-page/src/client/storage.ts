@@ -71,7 +71,9 @@ export function clearPersisted(rid: string, storage: StorageLike | undefined = s
   }
 }
 
-export function persistedFlags(f: LocalFlags): Pick<PersistedQueue, "initialAhead" | "eligibleAtMs"> {
+export function persistedFlags(
+  f: LocalFlags,
+): Pick<PersistedQueue, "initialAhead" | "eligibleAtMs"> {
   return { initialAhead: f.initialAhead, eligibleAtMs: f.eligibleAtMs };
 }
 

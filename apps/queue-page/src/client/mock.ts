@@ -1,16 +1,17 @@
 import {
-  COHORT_SPACE,
   type ChallengeResponse,
+  COHORT_SPACE,
   type EnqueueRequest,
   type RedeemResponse,
   type RoomStateDoc,
   type TicketClaims,
 } from "@flowgate/protocol";
+import { blocksSample, htmlSample } from "../layout/samples/index.ts";
 import { startPolling } from "./poller.ts";
 import {
   type EnqueueResult,
-  type QueueClient,
   QueueApiError,
+  type QueueClient,
   type QueueTicket,
   type RoomInfo,
   type SubscribeHandlers,
@@ -35,6 +36,7 @@ export interface MockConfig {
   eventAtSec: number;
   scenario: MockScenario;
   pollAfterSec: number;
+  layout: "default" | "blocks" | "html";
 }
 
 export const DEFAULT_MOCK: MockConfig = {
@@ -48,6 +50,7 @@ export const DEFAULT_MOCK: MockConfig = {
   eventAtSec: 8,
   scenario: "normal",
   pollAfterSec: 2,
+  layout: "default",
 };
 
 export function mockConfigFromParams(params: URLSearchParams): MockConfig {
@@ -55,6 +58,7 @@ export function mockConfigFromParams(params: URLSearchParams): MockConfig {
     const v = Number(params.get(name));
     return params.has(name) && Number.isFinite(v) ? v : fallback;
   };
+  const layout = params.get("layout");
   const scenario = params.get("scenario") as MockScenario | null;
   return {
     ...DEFAULT_MOCK,
@@ -68,6 +72,7 @@ export function mockConfigFromParams(params: URLSearchParams): MockConfig {
       scenario && ["normal", "paused", "ended", "expired", "offline", "captcha"].includes(scenario)
         ? scenario
         : "normal",
+    layout: layout === "blocks" || layout === "html" ? layout : "default",
   };
 }
 
@@ -80,8 +85,7 @@ const MOCK_INFO: RoomInfo = {
   bookingWindowSec: 600,
 };
 
-const b64url = (s: string) =>
-  btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const b64url = (s: string) => btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 /** Simulated room: pre-queue countdown → T0 draw → θ advancing → your turn. No crypto involved. */
 export class MockQueueClient implements QueueClient {
@@ -108,6 +112,14 @@ export class MockQueueClient implements QueueClient {
 
   async getRoomInfo(): Promise<RoomInfo> {
     return { ...MOCK_INFO, bookingWindowSec: this.config.bookingWindowSec };
+  }
+
+  async getLayout(): Promise<unknown> {
+    const origin =
+      typeof location === "undefined" ? "https://assets.mock.example" : location.origin;
+    if (this.config.layout === "blocks") return blocksSample(origin);
+    if (this.config.layout === "html") return htmlSample(origin);
+    return null;
   }
 
   async getState(): Promise<RoomStateDoc> {
@@ -148,10 +160,11 @@ export class MockQueueClient implements QueueClient {
       message:
         phase === "paused"
           ? {
-              en: "Sales are paused by the organiser. You keep your place.",
-              ar: "أوقف المنظّم البيع مؤقتًا. مكانك محفوظ.",
+              en: "Sales resume at 21:30 Cairo time.",
+              ar: "يستأنف البيع الساعة ٢١:٣٠ بتوقيت القاهرة.",
             }
           : null,
+      layoutRef: this.config.layout === "default" ? null : `mock-${this.config.layout}@1`,
       issuedAt: this.now(),
     };
   }

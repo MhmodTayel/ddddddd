@@ -1,0 +1,30 @@
+/*
+ * HeroUI v3 styles, restricted to the components the queue page uses.
+ * Same layering and order as `@heroui/styles/dist/index.css` (docs: quick-start), but without the
+ * 60+ components we never render (budget: ≤ 30 KB gzip CSS, ADR-0017). Add an import here when a
+ * new HeroUI component is used.
+ */
+@layer theme, base, components, utilities;
+
+@import "@heroui/styles/base/base.css" layer(base);
+@import "@heroui/styles/themes/default" layer(theme);
+
+@import "@heroui/styles/components/close-button.css" layer(components);
+@import "@heroui/styles/components/description.css" layer(components);
+@import "@heroui/styles/components/label.css" layer(components);
+@import "@heroui/styles/components/accordion.css" layer(components);
+@import "@heroui/styles/components/button.css" layer(components);
+@import "@heroui/styles/components/chip.css" layer(components);
+@import "@heroui/styles/components/alert.css" layer(components);
+@import "@heroui/styles/components/skeleton.css" layer(components);
+@import "@heroui/styles/components/meter.css" layer(components);
+@import "@heroui/styles/components/progress-bar.css" layer(components);
+@import "@heroui/styles/components/progress-circle.css" layer(components);
+@import "@heroui/styles/components/spinner.css" layer(components);
+@import "@heroui/styles/components/card.css" layer(components);
+@import "@heroui/styles/components/separator.css" layer(components);
+@import "@heroui/styles/components/alert-dialog.css" layer(components);
+@import "@heroui/styles/components/tooltip.css" layer(components);
+
+@import "@heroui/styles/utilities";
+@import "@heroui/styles/variants";
