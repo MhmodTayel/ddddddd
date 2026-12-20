@@ -19,11 +19,20 @@ KEYS: 1 state, 2 item `q:{qid}`, 3 cohort, 4 seq, 5 pow `pow:{nonce}` (or a dumm
 ARGV: 1 qid, 2 kRand (CSPRNG integer < 2^52, decimal string), 3 tgt, 4 idh ("" if none), 5 iph ("" if none),
 6 itemTtlMs, 7 powEnabled (0/1), 8 powTtlMs
 
-1. If powEnabled: `SET pow 1 NX PX powTtlMs`. If it returns nil → `CHALLENGE_FAILED` (replayed challenge).
-2. `phase = HGET state phase`. nil → `ROOM_NOT_FOUND`; `post` → `ROOM_ENDED`; `idle`/`dormant` → `ROOM_NOT_OPEN`.
+**Wave 3 order (finding #35):** dedupe runs before the PoW single-use check, so a retry of a lost reply
+returns the same place.
+
+1. `phase = HGET state phase`. nil → `ROOM_NOT_FOUND`; `post` → `ROOM_ENDED`; `idle`/`dormant` → `ROOM_NOT_OPEN`.
    `pre`, `queue` and `paused` accept enqueues.
-3. Dedupe: if item exists → return `{"ALREADY_IN_QUEUE","k",k,"ph",ph,"enqAt",enqAt}`. Idempotent: the Front API
-   re-issues the same ticket.
+2. Dedupe: if item exists → return `{"ALREADY_IN_QUEUE","k",k,"ph",ph,"enqAt",enqAt}` (no PoW check). Idempotent:
+   the Front API re-issues the same ticket.
+3. If powEnabled: `SET pow 1 NX PX powTtlMs`. If it returns nil → `CHALLENGE_FAILED` (replayed challenge for a
+   different place).
+
+The Front API makes anonymous retries land on the same item by deriving the qid deterministically:
+identified → `deterministicQid(roomSecret, rid, idh)`; anonymous →
+`deterministicQid(roomSecret, rid, "anon:" + challengeNonce + ":" + idempotencyKey)`. Replaying a challenge with
+the same idempotency key therefore returns the same place; any other replay fails at step 3.
 4. `pre` → `k = kRand`, `ZADD cohort k qid`, `ph = "pre"`. Otherwise → `seq = INCR seq`, `k = FIFO_BASE + seq`, `ph = "q"`.
 5. `HSET item k ph enqAt=nowMs status=waiting redirects=0 tgt [idh] [iph]`, then `PEXPIRE item itemTtlMs`.
 6. Return `{"OK","k",k,"ph",ph,"enqAt",nowMs}`.

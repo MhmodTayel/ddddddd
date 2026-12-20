@@ -50,6 +50,8 @@ export interface ThemeColors {
   background?: CssColor;
   surface?: CssColor;
   foreground?: CssColor;
+  /** Secondary text (HeroUI --muted). Must reach 4.5:1 on background and surface (finding #44). */
+  muted?: CssColor;
   success?: CssColor;
 }
 

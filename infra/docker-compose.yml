@@ -15,3 +15,10 @@ services:
   rabbitmq:
     image: rabbitmq:4-management
     ports: ["5672:5672", "15672:15672"]
+  s3:
+    # S3-compatible object storage for layout assets and published layouts (ADR-0018).
+    # Local dev uses SeaweedFS (the minio/minio image is no longer published on Docker Hub);
+    # production uses MinIO (doc 60). Code talks plain S3 API, so both work. No auth locally.
+    image: chrislusf/seaweedfs:latest
+    command: ["server", "-s3", "-s3.port=8333", "-dir=/data", "-ip.bind=0.0.0.0"]
+    ports: ["8333:8333"]

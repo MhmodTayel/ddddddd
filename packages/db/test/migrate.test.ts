@@ -1,7 +1,13 @@
+import { readdirSync } from "node:fs";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { MIGRATIONS_DIR } from "../src/index.ts";
 import { migrate } from "../src/migrate.ts";
 import { DATABASE_URL, uid } from "./helpers.ts";
+
+const ALL_MIGRATIONS = readdirSync(MIGRATIONS_DIR)
+  .filter((f) => f.endsWith(".sql"))
+  .sort();
 
 const dbName = uid("fg_mig").replace(/-/g, "_");
 const admin = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
@@ -26,7 +32,7 @@ describe("migrate", () => {
     try {
       const [ra, rb] = await Promise.all([migrate(a), migrate(b)]);
       const applied = [...ra.applied, ...rb.applied].sort();
-      expect(applied).toEqual(["0001_init.sql", "0002_integration_rules.sql"]);
+      expect(applied).toEqual(ALL_MIGRATIONS);
       const { rows } = await a.query("SELECT name FROM schema_migrations ORDER BY name");
       expect(rows.map((r) => r.name)).toEqual(applied);
     } finally {
@@ -40,7 +46,7 @@ describe("migrate", () => {
     try {
       const r = await migrate(p);
       expect(r.applied).toEqual([]);
-      expect(r.skipped).toHaveLength(2);
+      expect(r.skipped).toHaveLength(ALL_MIGRATIONS.length);
     } finally {
       await p.end();
     }

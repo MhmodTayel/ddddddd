@@ -161,6 +161,12 @@ importers:
         specifier: 1.63.0
         version: 1.63.0
 
+  packages/layout-service:
+    dependencies:
+      '@flowgate/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
   packages/protocol:
     dependencies:
       '@noble/hashes':
