@@ -1,4 +1,4 @@
-import type { ConnectorEvent } from "@flowgate/connector-core";
+import type { ConnectorEvent, DecisionRecord } from "@flowgate/connector-core";
 import {
   type AdmissionClaims,
   b64uEncode,
@@ -342,5 +342,59 @@ describe("connector-fastify", () => {
     expect(res.statusCode).toBe(200);
     expect(fake.cancelled).toEqual(["q1"]);
     expect(String(res.headers["set-cookie"])).toContain("Max-Age=0");
+  });
+
+  it("shadow mode: computes the decision, applies nothing, counts it", async () => {
+    const records: DecisionRecord[] = [];
+    const app = await sampleApp(snapshot({ singleUseAdmission: true }), {
+      mode: "shadow",
+      onDecision: (r) => records.push(r),
+    });
+    const res = await get(app, "/book/1", NAV);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+    expect(res.headers.location).toBeUndefined();
+    const withToken = await get(app, `/book/1?flowgate_token=${token()}`, NAV);
+    expect(withToken.statusCode).toBe(200);
+    expect(withToken.headers["set-cookie"]).toBeUndefined();
+    expect(fake.consumeCalls).toEqual([]);
+    expect(records.map((r) => [r.mode, r.decision, r.rid, r.reason])).toEqual([
+      ["shadow", "redirect", "r1", "no_session"],
+      ["shadow", "redirect", "r1", "token_accepted"],
+    ]);
+    expect(app.flowgate.counters()).toHaveLength(2);
+  });
+
+  it("shadow mode never fails closed on internal errors", async () => {
+    const app = await sampleApp(snapshot(), {
+      mode: "shadow",
+      getUserId: () => {
+        throw new Error("boom");
+      },
+    });
+    expect((await get(app, "/book/1", NAV)).statusCode).toBe(200);
+  });
+
+  it("reads the mode from FLOWGATE_CONNECTOR_MODE when the option is absent", async () => {
+    process.env.FLOWGATE_CONNECTOR_MODE = "shadow";
+    try {
+      const app = await sampleApp(snapshot());
+      expect((await get(app, "/book/1", NAV)).statusCode).toBe(200);
+    } finally {
+      delete process.env.FLOWGATE_CONNECTOR_MODE;
+    }
+  });
+
+  it("consume answered 403 FORBIDDEN is a loud config error and follows the room policy", async () => {
+    fake.consumeStatus = 403;
+    const app = await sampleApp(snapshot({ singleUseAdmission: true }));
+    const res = await get(app, `/book/1?flowgate_token=${token()}`, NAV);
+    expect(res.headers.location).toContain("https://queue.test/r/r1");
+    expect(events).toContainEqual({
+      type: "front_api_config_error",
+      op: "consume",
+      status: 403,
+      rid: "r1",
+    });
   });
 });

@@ -1,0 +1,212 @@
+# FlowGate connector — integration guide for Tazkarti app teams
+
+Audience: teams that own a Tazkarti web/API service and want it protected by a FlowGate waiting room.
+Scope: the in-app connector (architecture doc 30 §3.1, option A; ADR-0008). Everything below describes behaviour that exists in `packages/connector-core`, `packages/connector-fastify` and `packages/connector-nestjs`. Items that are not implemented are listed in [§9](#9-known-limitations).
+
+## 1. How it works (the part you need to know)
+
+The connector is request middleware in **your** service. For every request it:
+
+1. Matches the request against the integration **rules** (first match wins). No match, or an `ignore` rule → your app runs untouched.
+2. A `queue` rule for room `R`:
+   - valid session cookie `flowgate_s_<R>` (or `x-flowgate-session` header) → request passes;
+   - a session for a *linked* room passes and is re-issued for `R`;
+   - a valid admission token (`?flowgate_token=` or `x-flowgate-token`) → the connector verifies the Ed25519 signature **locally**, checks room, target URL and (for identified rooms) the user, sets the session cookie and redirects to the clean URL (token removed);
+   - otherwise → redirect (`302`) to the queue page. AJAX callers (`x-flowgate-ajax` header) get `200` + `x-flowgate-redirect`; native apps (`x-flowgate-client: native`) get `403 QUEUE_REQUIRED` JSON.
+3. A `cancel` rule clears the session cookie and tells the Front API the ticket is `completed` (use it on the "order confirmed" URL).
+
+Returning visitors never touch the queue system: cookie and token checks are local (no I/O). The only server-to-server calls are the optional single-use `consume` (first use of a token, rooms with `singleUseAdmission`) and `cancel`.
+
+Rules, rooms and the queue URL come from a **signed integration config** that the connector polls (`GET /v1/integrations/{iid}/config`, ETag, every 30 s, Ed25519 JWS verified against the FlowGate JWKS). Admins edit it in the admin console; you never hand-write rules in code.
+
+## 2. Install
+
+The connector packages are workspace packages in the FlowGate monorepo and export TypeScript source (no build step, `private: true`; they are not on a public registry). Add them to your service in the monorepo:
+
+```jsonc
+// NestJS service
+"dependencies": {
+  "@flowgate/connector-nestjs": "workspace:*"
+}
+// Fastify service
+"dependencies": {
+  "@flowgate/connector-fastify": "workspace:*"
+}
+```
+
+Requirements: Node.js ≥ 22.12. NestJS adapter: `@nestjs/common` and `@nestjs/core` **11.2.14**, `reflect-metadata` 0.2.2, `rxjs` 7.8.2 (exact versions are pinned as peer dependencies), on either `@nestjs/platform-express` or `@nestjs/platform-fastify`. Fastify adapter: `fastify` 5.12.10.
+
+## 3. Configuration
+
+| Option (code) | What it is |
+|---|---|
+| `integrationId` | Your integration id, e.g. `tz-web`. Must equal `iid` in the signed snapshot, otherwise the snapshot is rejected. |
+| `configUrl` | Full URL of `GET /v1/integrations/{iid}/config`. |
+| `readKey` | Bearer read key for that endpoint. |
+| `jwksUrl` | `https://…/.well-known/flowgate-jwks.json` (cached, refreshed hourly). |
+| `pinnedJwks` | Optional `[{kid, x}]` admission public keys baked into your build. They are always trusted, so a JWKS outage cannot lock visitors out. Recommended. |
+| `integrationKeys` | Keyring `[{kid, secret (base64url), status: "active" \| "next" \| "retired"}]`. The `active` key signs session cookies and Front API requests; **every** entry verifies cookies. |
+| `pepper` | Identity-hash pepper (same value as the Front API). |
+| `bootstrapConfig` | Unsigned `IntegrationConfigSnapshot` baked into your build; used until the first successful fetch (and kept if fetches keep failing). |
+| `frontApiBaseUrl` | Front API base URL for `consume` / `cancel`. The native-app `enqueueUrl` is also derived from the snapshot's `queueBaseUrl`. |
+| `frontApiTimeoutMs` | Default 800. |
+| `getUserId(req)` | Returns the logged-in user id. **Required** for rooms with `identityRequired`: without it such a room never admits (fails closed). |
+| `mode` | `"enforce"` (default) or `"shadow"`; see §6. |
+| `onDecision`, `onEvent`, `logger` | Observability hooks; see §6 and §8. |
+| `poll` | Background polling, default `true` (turn off only in tests). |
+
+**Environment variables.** The library itself reads exactly one: `FLOWGATE_CONNECTOR_MODE` (`enforce` | `shadow`; empty = `enforce`; any other value throws at startup; an explicit `mode` option wins). All other settings are plain options: read them from your own configuration. The names we recommend for your service config are:
+
+```
+FLOWGATE_INTEGRATION_ID=tz-web
+FLOWGATE_CONFIG_URL=https://flowgate.example/v1/integrations/tz-web/config
+FLOWGATE_CONFIG_READ_KEY=...            # secret
+FLOWGATE_JWKS_URL=https://flowgate.example/.well-known/flowgate-jwks.json
+FLOWGATE_INTEGRATION_KEYS=[{"kid":"ik-2026-01","secret":"...","status":"active"}]   # secret
+FLOWGATE_PEPPER=...                      # secret
+FLOWGATE_FRONT_API_URL=https://flowgate.example
+FLOWGATE_CONNECTOR_MODE=shadow           # read by the library itself
+```
+
+Secrets come from your secret store, never from the repository.
+
+## 4. NestJS
+
+```ts
+import { Module } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config"; // your own config source
+import { FlowGateModule } from "@flowgate/connector-nestjs";
+import bootstrap from "./flowgate-bootstrap.json"; // snapshot baked into the build
+
+@Module({
+  imports: [
+    FlowGateModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (cfg: ConfigService) => ({
+        integrationId: cfg.getOrThrow("FLOWGATE_INTEGRATION_ID"),
+        configUrl: cfg.getOrThrow("FLOWGATE_CONFIG_URL"),
+        readKey: cfg.getOrThrow("FLOWGATE_CONFIG_READ_KEY"),
+        jwksUrl: cfg.getOrThrow("FLOWGATE_JWKS_URL"),
+        integrationKeys: JSON.parse(cfg.getOrThrow("FLOWGATE_INTEGRATION_KEYS")),
+        pepper: cfg.getOrThrow("FLOWGATE_PEPPER"),
+        frontApiBaseUrl: cfg.getOrThrow("FLOWGATE_FRONT_API_URL"),
+        bootstrapConfig: bootstrap,
+        getUserId: (req) => req.user?.id, // Express: set by your auth middleware that runs earlier
+      }),
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+`FlowGateModule.forRoot({...})` takes the same options synchronously. The module is global and works on both platforms with identical decisions (it is exercised against the shared conformance vectors on Express and on Fastify):
+
+- **Express platform:** a Nest middleware registered for all routes. Use your own `app.set("trust proxy", …)` so `req.protocol`/`req.host` reflect the public URL. The connector builds the URL the visitor used; token `tgt` and rule matching depend on it.
+- **Fastify platform:** an `onRequest` hook on the Fastify instance. Configure `new FastifyAdapter({ trustProxy: true })` behind a proxy for the same reason.
+- Order: on Express, middleware order follows Nest's module order; import `FlowGateModule` **after** the module that resolves your user if `getUserId` reads `req.user`. On Fastify the hook runs at `onRequest`, i.e. before body parsing and before Nest guards/pipes, so `getUserId` must not depend on Nest guards; read the session/JWT yourself (e.g. verify the cookie or `Authorization` header).
+- Inject the connector (`@Inject(FLOWGATE_CONNECTOR)`) to read `counters()` for a metrics endpoint.
+- Lifecycle: the first config/JWKS fetch runs in `onApplicationBootstrap` (failures are logged; the bootstrap config stays); polling stops on application shutdown (call `app.enableShutdownHooks()`).
+
+## 5. Fastify
+
+```ts
+import Fastify from "fastify";
+import { flowgate } from "@flowgate/connector-fastify";
+
+const app = Fastify({ trustProxy: true });
+await app.register(flowgate, {
+  integrationId: process.env.FLOWGATE_INTEGRATION_ID!,
+  configUrl: process.env.FLOWGATE_CONFIG_URL!,
+  readKey: process.env.FLOWGATE_CONFIG_READ_KEY!,
+  jwksUrl: process.env.FLOWGATE_JWKS_URL!,
+  integrationKeys: JSON.parse(process.env.FLOWGATE_INTEGRATION_KEYS!),
+  pepper: process.env.FLOWGATE_PEPPER!,
+  frontApiBaseUrl: process.env.FLOWGATE_FRONT_API_URL!,
+  bootstrapConfig,
+  getUserId: (req) => req.user?.id,
+});
+```
+
+The plugin registers an `onRequest` hook on the root instance (it does not use encapsulation) and decorates the instance with `app.flowgate` (the connector; `counters()`). Register it before your routes' own hooks if they must see an already-admitted request.
+
+## 6. Rules of the road
+
+1. **Put the connector on the origin that serves the protected pages and APIs.** A request is admitted only by a server-side check. Client-side-only checks (hiding a button, redirecting in JavaScript) protect nothing.
+2. **Protect the APIs, not just the pages.** The booking API endpoints must match a `queue` rule. Browser `fetch` callers that send the header `x-flowgate-ajax: <current page URL>` get `200` + `x-flowgate-redirect` (CORS-exposed), and your front-end must navigate to that URL. Native apps send `x-flowgate-client: native` and handle `403 QUEUE_REQUIRED` (`rid`, `enqueueUrl`); they pass the admission token in `x-flowgate-token` and keep the returned `x-flowgate-session` header.
+3. **Never cache protected responses publicly.** Redirects and queue answers are `Cache-Control: no-store`. Do not put a shared cache in front of matched URLs without varying on the session cookie.
+4. **Single-use and identity.** For rooms with `singleUseAdmission` the first use of a token calls `consume`. For `identityRequired` rooms provide `getUserId`; the token and the session are bound to the user.
+5. **End the session on completion.** Add a `cancel` rule for the "order confirmed" URL so the ticket is closed (best effort; a failing cancel never blocks the request).
+6. **Keep the bootstrap config current** in each release, so a cold start with an unreachable config endpoint still enforces your rules.
+
+## 7. Shadow (log-only) mode and rollout
+
+`FLOWGATE_CONNECTOR_MODE=shadow` (or `mode: "shadow"`) makes the connector compute every decision exactly as in enforce mode but **apply nothing**: no redirect, no 403/200 queue answer, no cancel, no cookie or response header; the request always continues to your app. Specifically:
+
+- Front API calls are suppressed: `consume` is assumed `ok` and `cancel` is not sent. So shadow mode has no side effect on tickets or admissions; decisions that depend on a failed/duplicate consume are therefore not reproduced in shadow.
+- Each decision produces a record `{mode, decision, rid?, reason, method, path}` (`decision`: `pass`, `redirect`, `ajax-queue`, `native-queue`, `cancel`, `ignore`; `reason` examples: `no_rule`, `no_session`, `session`, `token_accepted`, `token_rejected:<why>`, `room_disabled`, `unknown_room`). The default hook writes one JSON log line (`flowgateDecision`) to the logger (pino-compatible; the Fastify plugin uses `app.log`, otherwise a JSON console logger) and every decision increments an in-memory counter (`connector.counters()`, labels mode/decision/rid/reason). Requests no rule matched (`no_rule`) are counted but not logged. Pass `onDecision` to send records to your own metrics instead (the in-memory counter keeps running; the default log line is replaced by your hook).
+- An internal error never blocks in shadow mode (it is logged and the request continues). In enforce mode it fails closed with `503 {"code":"CONNECTOR_ERROR"}`.
+
+Recommended rollout:
+
+1. **Shadow on a real on-sale.** Deploy with `shadow` while the room and rules are published in the admin console. Visitors are unaffected. Collect the decision logs/counters for the whole sale.
+2. **Compare.** Expected: `redirect`/`ajax-queue`/`native-queue` with `reason=no_session` for traffic that would have been queued; the share of `pass` with `session` should stay near zero until enforce (nobody holds sessions yet). Investigate any `ignore` on a URL that should be protected (missing rule), any `unknown_room`, `token_rejected:*` and any 5xx/error log lines.
+3. **Enforce on a low-risk event** (small match, low traffic) by switching the variable to `enforce` (restart/redeploy; the mode is read at startup). Watch queue-page errors, redirect loops and the same counters.
+4. **Enforce everywhere** after one clean event.
+
+Rollback is the reverse switch (`shadow`), or disabling the room / rule in the admin console (new config reaches connectors within ~30 s).
+
+## 8. Failure behaviour
+
+| Situation | What happens |
+|---|---|
+| Config endpoint down / bad signature / `iid` mismatch / version regression | Last good snapshot (or the bootstrap config) stays in force; warning logged. Rooms stay enforced. |
+| JWKS down | Cached keys plus `pinnedJwks`. With neither, tokens cannot verify, so visitors without a session are sent to the queue (closed). |
+| No `active` key in `integrationKeys` | Internal error → `503` in enforce mode (closed). |
+| Front API `consume` unreachable (timeout, 5xx) | The room's `consumeFailPolicy` decides (`closed` → queue, `open` → admit). It is a per-room setting in the integration config; use `closed` unless the room owner explicitly chooses otherwise. |
+| Front API answers `401 UNAUTHORIZED` or `403 FORBIDDEN` | **Configuration error** (wrong keys, or this integration is not allowed for the room). Logged at `error` level ("Front API answered 403 to consume for room …"), event `front_api_config_error`, and then handled like an outage: `consumeFailPolicy` applies. Fix the keys/room permissions; do not wait for it to clear. `cancel` failures are logged the same way and never block the request. |
+| `getUserId` or other internal exception | Enforce: `503` (closed). Shadow: request continues. |
+| A rule references a room missing from the snapshot | The request is not queued (`ignore`, reason `unknown_room`, event `unknown_room`). That is a publishing error: alert on it. |
+
+Events (`onEvent`, also logged): `token_rejected`, `consume_failed_open`, `consume_failed_closed`, `cancel_failed`, `front_api_config_error`, `unknown_room`, `safety_net_not_implemented`.
+
+## 9. Known limitations
+
+- `mode: "safety_net"` rooms (dormant try-pass, the only path allowed to fail open) are **not implemented** in the connector yet: they are treated as `scheduled` rooms (fail closed) and emit `safety_net_not_implemented`.
+- The connector does not yet receive config pushes (SSE); it polls every 30 s.
+- Shadow mode does not exercise the Front API; its `consume`/`cancel` behaviour is only tested in enforce mode.
+- `enforce`/`shadow` is read at startup; changing the variable needs a restart.
+
+## 10. Key rotation
+
+Integration (session-cookie / Front API signing) keys are a keyring with a `kid`:
+
+1. Add the new key as `next` in FlowGate admin and in your keyring (all statuses verify cookies; only `active` signs).
+2. Deploy to **all** instances so everyone can verify it.
+3. Promote it to `active` (and the old one to `retired`). New cookies are signed with the new key; sessions signed by the retired key still verify until they expire.
+4. After the longest session validity (`sessionValidityMin` of the room), remove the retired key.
+
+Admission (token) keys are published through the JWKS; rotation there needs no connector change as long as the JWKS is reachable, or the new key is added to `pinnedJwks` in the next release. Rotating the `pepper` re-queues identified visitors (hash mismatch) — avoid doing it during a sale.
+
+## 11. Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| Nothing is ever queued | Mode is `shadow`; rule does not match the URL (check `no_rule` counters); `unknown_room`; room `enabled: false` (reason `room_disabled`). |
+| Redirect loop after the queue | The admission token's `tgt` (scheme/host/path) differs from the URL the connector computes: missing `trustProxy`/`trust proxy`, so the connector sees `http://internal-host`. See `token_rejected:target_mismatch`. |
+| Everyone queued again after login | Identified room and `getUserId` returns nothing at connector time (guards run later on Fastify), `token_rejected:identity_missing`, or `identity_mismatch`. |
+| `token_rejected:already_used` | Single-use token replayed or opened in a second tab. Expected. |
+| Cookie not accepted on sibling subdomains | Snapshot room `cookieDomain` unset/incorrect; sessions are per room (`flowgate_s_<rid>`). |
+| `503 CONNECTOR_ERROR` | Internal error; check `flowgate: connector error` logs (no `active` integration key, `getUserId` throwing, bad config). |
+| `front_api_config_error` in logs | Front API 401/403: wrong `integrationKeys`/`integrationId`, or room not permitted for this integration. |
+| `flowgate: config refresh failed` warnings | Wrong `configUrl`/`readKey`, clock skew, or JWKS missing the snapshot signing key. Enforcement continues on the last good config. |
+
+## 12. What NOT to do
+
+- Do not rely on client-side checks, hidden buttons or SPA redirects. Enforcement must be on the server that serves the pages and APIs.
+- Do not match only HTML pages; unprotected APIs let bots skip the queue.
+- Do not log, store or forward `flowgate_token` values or session cookies. The connector strips the token from the URL with a `302`; keep it out of analytics and `Referer`.
+- Do not share `integrationKeys` or the `pepper` across integrations, commit them, or ship them to browsers.
+- Do not set `consumeFailPolicy: "open"` to "make it work" when you see `front_api_config_error`; fix the credentials.
+- Do not cache matched URLs at a CDN without bypassing/varying on the session cookie.
+- Do not switch to `enforce` for a big on-sale before a clean shadow run.
+- Do not copy decision logic into your app; upgrade the connector package instead (the shared conformance vectors guarantee identical behaviour across adapters).
