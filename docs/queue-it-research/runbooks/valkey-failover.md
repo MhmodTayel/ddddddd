@@ -20,13 +20,20 @@ Markers: **[REPO]**, **[UNVERIFIED]**, **[GAP F#]** as defined in the [runbooks 
 | **Front API**, any data-plane call on the room's instance | Fails **closed**: HTTP 503 `UNAVAILABLE` with `retry-after: 2`; `flowgate_redis_errors_total{instance,script}` and `flowgate_fail_closed_total{rid,reason="redis_error"}` increase. Never admits anyone on error. ioredis uses `maxRetriesPerRequest: 2`. | `services/front-api/src/app.ts` (`withRedis`, `unavailable`), `packages/redis-pool/src/pool.ts` |
 | **Front API**, room directory (room → instance) unavailable | 503, `reason="directory_unavailable"`. The map is held in memory and refreshed every 5 s from PostgreSQL; with PostgreSQL down the last map keeps serving. | `packages/redis-pool/src/directory.ts` |
 | **Front API** `/state` | The signed state document lives in Redis (`flowgate:{rid}:statejws`, TTL 10 × `tickMs`, so about 10 s). If it is missing: 503 `UNAVAILABLE`, `reason="no_state"`, `cache-control: max-age=1`. Cloudflare may serve the last copy for up to 30 s (`stale-if-error=30`) **[UNVERIFIED]**. After that the page shows its offline state. | `app.ts`, `STATE_CACHE` |
-| **Front API** `/readyz` | Pings **every** configured instance and PostgreSQL. One failing makes **all** pods NotReady after about 10 s (probe `periodSeconds: 5`, `failureThreshold: 2`). **[GAP F1]** | `app.ts`, `deployments.yaml` |
+| **Front API** `/readyz` | Does **not** ping any instance or PostgreSQL (review #82). It is 200 as soon as the room directory has loaded once, so a failing instance does **not** pull pods out of the Service: its own rooms answer 503 per request (rows above) and rooms on healthy instances keep serving. | `services/front-api/src/redisRouter.ts` (`ready()`), `app.ts` (`/readyz`) |
 | **Flow controller** | A failed tick logs `tick failed; retrying next tick`, increments the tick error count and **never publishes a guessed state**. The old state document expires (above) and the Front API fails closed. When Valkey is back it carries on; the lease is renewed against the new primary, or taken again with a **new epoch from the PostgreSQL sequence** (`controller_epoch_seq`), so a stale writer is fenced. | `services/flow-controller/src/roomRunner.ts` |
 | **Sentinel-aware client** | ioredis follows the Sentinel group `name` to the new primary and reconnects when it gets a `READONLY` reply. Sentinel password = the same `FLOWGATE_REDIS_PASSWORD[_<NAME>]`. | `packages/redis-pool/src/pool.ts` |
 
 **What can be lost.** Replication is asynchronous (ADR-0003). The controller waits for one replica (`WAIT 1 100`) only after acquiring a lease and after θ advances, and only when `REDIS_WAIT_REPLICAS=1` (set in the chart for `flowController.env`, `values.yaml`) **[REPO]**. Visitor writes (enqueue, redeem, cancel) are **not** waited for. So after a failover the room can be missing the last moments of visitor activity.
 
-**What is NOT recovered, contrary to the design docs [GAP F2].** Doc 40 §1.4 and doc 60 §4 say a visitor whose item vanished is rebuilt from their signed ticket. The code does not do that: `redeem.lua` and `ticket-status.lua` answer `INVALID_TICKET` when the item hash is missing, and I found nothing in the queue page that re-joins a visitor in that case. Treat **every item written but not replicated before the failover as lost, and its owner as having lost their place.** They have to join again. Plan the message for them ([incident-response §6](incident-response.md#6-communication-templates)).
+**Lost items are rebuilt from the visitor's ticket at redeem time (review #81, was F2) [REPO].** If the item hash for a ticket is missing, `redeem.lua` recreates it from the signed ticket. The Front API verifies the signature and expiry first and passes the ticket's key `k`, target and remaining lifetime; the item comes back `waiting` with the ticket's original key, so the visitor keeps their place in the order. The room's `rebuilt` counter (in the state hash) counts these. The queue page ignores errors from the ticket-status call (`apps/queue-page/src/app/useQueue.ts`), so a visitor does not get thrown out of the queue when their item is missing. This only happens for a room in `queue`: while it is `paused`, `redeem` answers `ROOM_PAUSED` and the rebuild waits for the resume. Caveats to say honestly:
+
+- **An enqueue whose `201` never reached the visitor is lost.** The visitor has no ticket, so nothing can be rebuilt. They are not in the queue, and the code has no way to find them; whether the page notices and joins them again is not verified **[UNVERIFIED]**.
+- **An item that was cancelled and then lost comes back** when its ticket is redeemed (rare; accepted in review #81).
+- **`GET /tickets/{qid}` answers `INVALID_TICKET` for a lost item until it is redeemed** (`ticket-status.lua` does not rebuild). Support staff looking at a visitor's status will see "invalid" for someone who is in fact fine.
+- Rebuilding restores the item, not the θ history (`thetalog`, which a wipe also loses): see §5.2 for what that does to visitors who were already eligible.
+
+Visitors who joined before a failover and hold a ticket therefore keep their place. Plan the message for the others ([incident-response §6](incident-response.md#6-communication-templates)).
 
 **Why the queue order should still hold (reasoning, not a test) [UNVERIFIED].** Valkey replication is one ordered stream, so a promoted replica should hold a prefix of the old primary's history: if a θ advance made it across, the enqueues before it did too. That is why θ and the FIFO counter should stay consistent after a plain failover. The PostgreSQL checkpoint and the `seq` margin are used **only when the room's state hash is missing entirely** (see §5); after a failover where the state survived, nothing re-applies them. Confirm this in spike 4 before relying on it.
 
@@ -61,9 +68,9 @@ Rollback: you cannot undo a failover. You can fail back the same way once the ol
 1. **Name the incident** and open [incident-response](incident-response.md). Rooms on that instance are failing **closed**: visitors see "keep this page open" or the offline state; nobody gets in early. That is the intended behaviour. Do not try to "open the gate".
 2. Confirm it is a failover and not something else:
    - Sentinel: `+sdown`, `+odown`, `+try-failover`, `+switch-master` events **[UNVERIFIED]**.
-   - `flowgate_redis_errors_total{instance="<name>"}` rate, `flowgate_fail_closed_total{reason="redis_error"}` rate, `flowgate_controller_tick_errors_total`. Until the platform team scrapes the Front API port, read these from the pods [GAP F6]: `kubectl -n flowgate port-forward <front-api-pod> 9101:9101` then `curl -s localhost:9101/metrics | grep -E 'fail_closed|redis_errors'` (the port-forward goes to the pod, so it works even though the chart does not expose it, unless the CNI blocks it **[UNVERIFIED]**).
+   - `flowgate_redis_errors_total{instance="<name>"}` rate, `flowgate_fail_closed_total{reason="redis_error"}` rate, `flowgate_controller_tick_errors_total`. With `monitoring.serviceMonitors.enabled` (on in `values-prod.yaml`) Prometheus scrapes the Front API `metrics` port (`frontApi.metricsPort`, 9101), and the `FlowGateFailClosed` and `FlowGateRedisErrorRate` alerts exist (`templates/prometheusrule.yaml`, `monitoring.prometheusRule.enabled`) **[REPO]**; that the scrape and the alerts work in this cluster is **[UNVERIFIED]**. Without Prometheus, read them from a pod: `kubectl -n flowgate port-forward <front-api-pod> 9101:9101` then `curl -s localhost:9101/metrics | grep -E 'fail_closed|redis_errors'`.
    - `GET $ADMIN/redis-instances`: `pingMs: null` for the instance.
-3. **Expect `/readyz` to fail on every Front API pod [GAP F1].** Check: `kubectl -n flowgate get pods -l app.kubernetes.io/component=front-api` (READY 0/1). Other rooms' visitors are affected too, for as long as the instance is unreachable. State this in the incident.
+3. **Expect 503 on that instance's rooms only (review #82).** What operators see: visitors of rooms on the failed instance get 503 `UNAVAILABLE` (`retry-after: 2`); `flowgate_fail_closed_total{reason="redis_error"}` and `flowgate_redis_errors_total{instance="<name>"}` rise, and the `FlowGateFailClosed` and `FlowGateRedisErrorRate` alerts fire. Front API pods stay Ready (`kubectl -n flowgate get pods -l app.kubernetes.io/component=front-api` shows READY 1/1) and rooms on other instances keep serving. If pods **do** go NotReady, that is not this failure: the room directory could not load at all (first start with PostgreSQL down), or something else is wrong: [release-and-deploy §5](release-and-deploy.md#5-rollback).
 4. Wait for Sentinel to finish (design target: a few seconds to tens of seconds, never measured). If it does not complete within the failover timeout (`failoverTimeout: 10000` ms and `downAfterMilliseconds: 3000` in the example values), the platform on-call takes over: Sentinel quorum (`quorum: 2` of 3) may be lost, for example if two Sentinels sit in the same failure domain (D16).
 5. Run §4.
 
@@ -74,11 +81,11 @@ Run them for **each room pinned to the instance** (`GET $ADMIN/rooms?status=publ
 | # | Check | How | Expected |
 |---|---|---|---|
 | 1 | New primary is the only primary | `SENTINEL get-master-addr-by-name <group>`; `INFO replication` on it | `role:master`, `connected_slaves:1` once the old node is back |
-| 2 | Services reach it | `GET $ADMIN/redis-instances` | `pingMs` is a number; `/readyz` 200 on all Front API pods |
+| 2 | Services reach it | `GET $ADMIN/redis-instances` | `pingMs` is a number; `flowgate_fail_closed_total{reason="redis_error"}` stops rising (`/readyz` does not test instances, so it is 200 either way) |
 | 3 | Controller leads each room | `GET $ADMIN/rooms/<rid>/live` → `controller: {holder, epoch}`; `flowgate_controller_leading{rid}` = 1 on one pod | `epoch` higher than before if leadership changed; `tickAgeMs` < 3000 |
 | 4 | State is published again | `RoomLive.statePublished` true; `GET /v1/rooms/<rid>/state` 200 | within about one tick |
 | 5 | θ and queue size did not jump | compare `theta`, `waiting`, `seq` with your baseline / Prometheus before the failover | θ equal or slightly **lower** (never use a higher θ than before); `seq` equal or slightly lower |
-| 6 | Checkpoint vs Redis | `SELECT theta, seq_hwm, phase, at FROM room_checkpoint_latest WHERE room_id='<rid>'` | Redis `theta` ≥ checkpoint θ. If Redis is **below** the checkpoint and the state key exists, escalate: the code does not re-apply the checkpoint in that case (§1) **[GAP F2/F3]** |
+| 6 | Checkpoint vs Redis | `SELECT theta, seq_hwm, phase, at FROM room_checkpoint_latest WHERE room_id='<rid>'` | Redis `theta` ≥ checkpoint θ. If Redis is **below** the checkpoint and the state key exists, escalate: the code does not re-apply the checkpoint in that case (§1) |
 | 7 | Checkpoints are written | `flowgate_checkpoint_failures_total` flat, `flowgate_controller_checkpoints_total` rising | yes |
 | 8 | Lease key | `GET flowgate:{<rid>}:lease` on the room's primary | `<controllerPod>:<epoch>` |
 | 9 | Reveal key present (rooms past T0 or in `pre`) | see §6 | present, equals the PostgreSQL value |
@@ -86,7 +93,7 @@ Run them for **each room pinned to the instance** (`GET $ADMIN/rooms?status=publ
 
 Log lines to look for (controller): `leadership acquired`, `leadership lost` / `FENCED`, `tick failed; retrying next tick`, `room config missing in Redis: restored from PostgreSQL`, `reveal key restored into Redis from PostgreSQL`, `REVEAL KEY IN REDIS DIFFERS FROM POSTGRESQL`, `ROOM STATE MISSING IN REDIS`. `kubectl -n flowgate logs -l app.kubernetes.io/component=flow-controller --since=15m | grep -E 'leader|FENCED|restored|MISSING|DIFFERS'`.
 
-Then tell the incident commander what the visitors lost: everyone who joined or was redeeming in the last replication-lag seconds may have to join again [GAP F2]. There is no way to list them.
+Then tell the incident commander what the visitors lost: everyone whose enqueue was acknowledged to them keeps their place (their ticket rebuilds the item at redeem time), but anyone whose `201` was lost with the write has no ticket and has to join again. There is no way to list them.
 
 ## 5. A room's Redis data is gone: restore from PostgreSQL
 
@@ -97,29 +104,39 @@ Applies when both the primary and replica were lost, the instance was flushed or
 In `RoomRunner.setupRoom` (`services/flow-controller/src/roomRunner.ts`), for every `published` room (discovery re-checks every 5 s and covers rooms with no `end_at` or one less than an hour old, `controller.ts`):
 
 1. **Room config.** If `flowgate:{rid}:config` is missing: the latest `room_config_version` snapshot is written back (`SET NX`) and announced on `flowgate:config` (`restoreConfigIfMissing`). The log says `room config missing in Redis: restored from PostgreSQL`.
-2. **Room state.** If the state hash is missing: it is created `idle` with a fresh redeem bucket, then `restore.lua` raises θ, `admittedCohort`, `admittedSeq`, `cohortN` and `epoch` to the **PostgreSQL checkpoint** values (never lowers anything), sets the FIFO counter to at least `seq_hwm + CONTROLLER_RESTORE_SEQ_MARGIN` (default **100000**, so new arrivals can never be given a key at or below the restored θ, review finding #4), and sets the phase to **`paused`**. If the checkpoint phase was `post`, the controller then ends the room. The log line is: `ROOM STATE MISSING IN REDIS: restored from PostgreSQL checkpoint; room is PAUSED, operator must resume`.
+2. **Room state.** If the state hash is missing: it is created `idle` with a fresh redeem bucket, then `restore.lua` raises θ, `admittedCohort`, `admittedSeq`, `cohortN` and `epoch` to the **PostgreSQL checkpoint** values (never lowers anything), sets the FIFO counter to at least `seq_hwm + CONTROLLER_RESTORE_SEQ_MARGIN` (default **100000**, so new arrivals can never be given a key at or below the restored θ, review finding #4), and sets the phase to **`paused`** when the checkpoint was taken in a live phase (`queue`, `paused`, `post`). A checkpoint taken in `idle`, `pre` or `dormant` is restored **in that phase** (`restore.lua` takes the phase as an optional argument; review #94), so the schedule, the cohort freeze at T0 and the hiding of the reveal key still apply. If the checkpoint phase was `post`, the controller then ends the room. The log line is `ROOM STATE MISSING IN REDIS: restored from PostgreSQL checkpoint; room is PAUSED, operator must resume` for a live phase, and `ROOM STATE MISSING IN REDIS: restored from PostgreSQL checkpoint in phase <idle|pre|dormant> (before T0)` otherwise. If there is **no checkpoint row**, nothing is restored: the room is created empty (`idle`, or `dormant` for a safety-net room, θ and the FIFO counter at 0) with the log line `created room in phase …`, and it is **not** paused.
 3. **Reveal key.** From `room_secret` (KEK-encrypted, §6).
 4. The checkpoint is written once a second, so it is at most about a second old while the controller was healthy. If the controller was down, it is as old as its last write (`at` column).
 
-The room therefore always **comes back paused and stays paused until an operator resumes it**. That is intended.
+A room that was live (`queue`/`paused`) therefore **comes back paused and stays paused until an operator resumes it**. That is intended. A room that was before T0 comes back in its old phase and carries on by its schedule; nobody had been admitted, so there is nothing to protect.
 
-### 5.2 What is lost **[GAP F2]**
+### 5.2 What is lost, and what comes back **[REPO]**
 
-Every visitor item, the cohort set, the θ history (`thetalog`), the redeem bucket's current tokens (recreated full from config), PoW single-use nonces (a replay window), `jti` single-use marks (an admission token already issued could be consumed again until it expires, at most `admissionTtlSec`), and the pod-local inflow counters. **Waiting visitors cannot be rebuilt from their tickets.** After the restore, their `redeem` and status calls answer `INVALID_TICKET`. New joiners get FIFO keys above the margin, which are behind the restored θ.
+Lost with the wipe: every visitor item, the cohort set, the θ history (`thetalog`), the redeem bucket's current tokens (recreated full from config), PoW single-use nonces (a replay window), `jti` single-use marks (an admission token already issued could be consumed again until it expires, at most `admissionTtlSec`), and the pod-local inflow counters.
+
+**Visitors who hold a ticket keep their place (review #81, was F2).** When the room is back in `queue` (after `resume`), each visitor's `redeem` rebuilds their item from the verified, unexpired ticket, with its original key. The queue page keeps waiting through the `INVALID_TICKET` that the status call returns meanwhile. Caveats:
+
+- **No ticket, no place.** An enqueue whose `201` never reached the visitor is lost; they must join again. New joiners get FIFO keys above the margin, which are behind the restored θ.
+- **A ticket that expired cannot rebuild** (the rebuild lifetime is the ticket's remaining lifetime). That visitor must join again.
+- **A cancelled item that was then lost comes back** when its ticket is redeemed.
+- **`GET /tickets/{qid}` answers `INVALID_TICKET`** for a lost item until it has been redeemed.
+- `waiting` stays meaningless until visitors have redeemed (it is counted from the counters whose items were lost).
+- **Visitors who were already eligible before the loss** (their key is at or below the restored θ) may get `ELIGIBILITY_EXPIRED` on redeem until θ has advanced again, because the θ history that gives their eligibility time is gone (`redeem.lua` looks it up after the rebuild). This is read from the code, not tested **[UNVERIFIED]**: rehearse it (§7) before telling the business that "everyone keeps their place" after a wipe.
 
 ### 5.3 Steps
 
-1. **Stop and decide first.** This is a business decision, not only a technical one: after the restore, everybody has to join again and goes behind the restored θ. Options: (a) resume and ask visitors to reload and rejoin; (b) end the room (`post`, admin only) and run a new one; (c) keep it paused until the business decides. The incident commander decides. Post the visitor message ([incident-response §6](incident-response.md#6-communication-templates)).
+1. **Stop and decide first.** This is a business decision, not only a technical one: after the restore, visitors with a ticket should keep their place (§5.2) but nobody has verified that in this DC, and visitors without a ticket have to join again, behind the restored θ. Options: (a) resume and tell visitors to keep the page open (and to reload and rejoin only if the page asks them to); (b) end the room (`post`, admin only) and run a new one; (c) keep it paused until the business decides. The incident commander decides. Post the visitor message ([incident-response §6](incident-response.md#6-communication-templates)).
 2. **Check the checkpoint phase before anything else:**
    ```sql
    SELECT room_id, phase, theta, seq_hwm, cohort_n, admitted_cohort, admitted_seq, at FROM room_checkpoint_latest WHERE room_id = '<rid>';
    ```
-   - `phase` is `queue` or `paused`: go on.
-   - `phase` is `idle` or `pre`, or there is **no checkpoint row**: **STOP and escalate to the architect.** The restore is not designed for this [GAP F3]: the room comes back `paused`, the reveal key is published in `/state` as soon as the phase is not `idle`/`pre` (which breaks commit-reveal for the pre-queue draw), and `resume` skips the T0 cohort freeze. The cohort draw is also gone. Keep the room paused and the page showing the paused message until the architect decides.
+   - `phase` is `queue` or `paused`: the room comes back `paused`; go on.
+   - `phase` is `idle`, `pre` or `dormant` (review #94, was F3): the room comes back **in that phase**, not paused. Go on; there is no `resume` step for it (skip step 8), and the controller moves it on by its schedule. The cohort set (the pre-queue draw) is gone with the wipe and is only rebuilt per item at redeem time, after T0, so what the T0 cohort freeze sees is **[UNVERIFIED]**: tell the architect and rehearse it (§7).
+   - **There is no checkpoint row:** **STOP and escalate to the architect.** Nothing is restored: the room is created empty in `idle`/`dormant` with θ = 0 and the FIFO counter at 0, and it is **not** paused. If T0 has already passed, its next tick moves it straight to `queue` (`tick.lua`) with an empty cohort. If it is in `queue` and you must stop admissions while the architect decides, send `pause` immediately.
 3. Confirm the Valkey instance is healthy and reachable (§4 checks 1–2) and that the controller replicas are `Running`.
 4. Wait for the controller log line above (about 5 s of discovery plus the lease TTL of 3 s). If it does not appear: [controller-incident](controller-incident.md).
 5. Verify with `GET $ADMIN/rooms/<rid>/live`:
-   - `phase: "paused"`, `statePublished: true`, `controller` not null, `tickAgeMs` small;
+   - `phase: "paused"` (for a checkpoint taken in a live phase; otherwise the checkpoint's phase), `statePublished: true`, `controller` not null, `tickAgeMs` small;
    - `theta` ≥ the checkpoint θ; `seq` ≥ `seq_hwm + margin`; `admittedCohort`/`admittedSeq` as the checkpoint;
    - `waiting` is **meaningless** now (it is computed from counters whose items are gone).
 6. Verify the reveal key (§6).
@@ -130,7 +147,7 @@ Every visitor item, the cohort set, the θ history (`thetalog`), the redeem buck
      -H 'content-type: application/json' -d '{"cmd":"resume","reason":"restored after Valkey loss, INC-<n>"}'
    ```
    Returns 202; the controller applies it on its next tick (`services/flow-controller/src/roomRunner.ts`, `popCommand`). Booking windows are measured from `max(time eligible, resume time)`, so the pause costs nobody their window (`lastResumeAt` in `redeem.lua`, `ticket-status.lua`).
-9. Watch §4 checks and the doc 60 SLO alerts for 15 minutes. Expect a burst of `flowgate_redeem_total{result="invalid"}` from visitors holding old tickets.
+9. Watch §4 checks and the doc 60 SLO alerts for 15 minutes. Expect the room's `rebuilt` counter to climb as visitors redeem, and some `flowgate_redeem_total{result="invalid"}` or `expired` from visitors who cannot be rebuilt (see §5.2).
 
 Rollback: there is none for a restore. If resuming goes badly, `pause` again.
 
@@ -140,7 +157,7 @@ Each room's AES-256 **reveal key** encrypts the pre-queue cohort keys inside vis
 
 - **Format [REPO]** (`packages/protocol/src/node/kek.ts`): `base64url(iv[12] ‖ AES-256-GCM(key[32]) ‖ tag[16])` under `FLOWGATE_KEK`, **AAD = the room id**, `kek_id` stored next to it. A ciphertext copied to another room's row does not decrypt.
 - **Automatic recovery.** `ensureRevealKey` runs each time the controller sets a room up: it loads the key from `room_secret`; if absent, it inserts the one in Redis (so rooms created before the table keep their tickets) or a fresh one; then writes it to Redis if Redis has none (`reveal key restored into Redis from PostgreSQL`) or a different one (`REVEAL KEY IN REDIS DIFFERS FROM POSTGRESQL` at error level, and PostgreSQL wins).
-- **It never generates a new key when PostgreSQL already has one.** If the KEK is wrong it **throws** and the room does not start ("A wrong KEK throws here: never fall back to generating a new key"). If `room_secret.kek_id` differs from `FLOWGATE_KEK_ID`, the error is `room_secret for <rid> is encrypted under kek_id "<a>" but FLOWGATE_KEK_ID is "<b>"`. Fix the environment (Vault `flowgate/prod/flow-controller` property `FLOWGATE_KEK_ID`/`FLOWGATE_KEK`), never the table [GAP F8, F11].
+- **It never generates a new key when PostgreSQL already has one.** If the KEK is wrong it **throws** and the room does not start ("A wrong KEK throws here: never fall back to generating a new key"). If `room_secret.kek_id` differs from `FLOWGATE_KEK_ID`, the error is `room_secret for <rid> is encrypted under kek_id "<a>" but FLOWGATE_KEK_ID is "<b>"`. Fix the environment (Vault `flowgate/prod/flow-controller` property `FLOWGATE_KEK_ID`/`FLOWGATE_KEK`), never the table [GAP F11].
 - **Check it:**
   ```sql
   SELECT room_id, kek_id, created_at FROM room_secret WHERE room_id = '<rid>';
@@ -155,7 +172,7 @@ Run on staging with the same chart, one room in `queue` under load, `REDIS_WAIT_
 
 1. Record baseline (§2 baseline).
 2. `kubectl -n valkey delete pod <primary-pod> --grace-period=0 --force` (unplanned), or `SENTINEL FAILOVER <group>` (planned).
-3. Record: time until `+switch-master`; time until `/state` is 200 again; time until `/readyz` is 200 on all Front API pods; the number of `INVALID_TICKET` answers afterwards (this is the F2 loss); θ/`seq` before and after; whether `flowgate_fail_closed_total` stopped rising.
+3. Record: time until `+switch-master`; time until `/state` is 200 again; that `/readyz` stays 200 on all Front API pods throughout (review #82); the number of `INVALID_TICKET` and `ELIGIBILITY_EXPIRED` answers afterwards, and the room's `rebuilt` counter (visitors holding a ticket should be rebuilt at redeem; enqueues whose `201` was lost cannot be); θ/`seq` before and after; whether `flowgate_fail_closed_total` stopped rising.
 4. Repeat with the replica pod, with a Sentinel pod, and with the whole failure domain of the primary.
-5. Then wipe a staging room's keys (`valkey-cli --scan --pattern 'flowgate:{<rid>}:*'` then `UNLINK`) and walk §5.
+5. Then wipe a staging room's keys (`valkey-cli --scan --pattern 'flowgate:{<rid>}:*'` then `UNLINK`) and walk §5, once with a room that was in `queue` and once with one in `pre` (review #94). Check that a visitor who was eligible before the wipe can still redeem after the resume (§5.2).
 6. Write the measured numbers into doc 60 §1.2 and this runbook, replacing the design targets.

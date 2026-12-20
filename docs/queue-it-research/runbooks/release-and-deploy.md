@@ -29,7 +29,7 @@ Markers as in the [index](README.md#how-to-read-the-markers).
 - **No deploy job.** Nothing in CI runs `helm upgrade` or touches the cluster. Production deploys are manual (below) or by a GitOps tool that this repository does not define `[ORG]`.
 - **Image tags do not match the chart default.** CI produces `<sha>` and `main`; `values-prod.yaml` pins `global.imageTag: "0.1.0"`, a tag **nothing creates**. Never deploy `main` (it moves). Deploy a **sha** (or a digest) and set it explicitly (§2).
 - **Origins are compiled into the static images.** `queue-page` and `admin` bake `VITE_*` and CSP origins at build time (CI uses the repository variables `API_ORIGIN`, `ASSETS_ORIGIN`, `ADMIN_ORIGIN`, `ADMIN_API_ORIGIN`, with the production-looking defaults in `ci.yml`). The image for an environment must be built with that environment's origins. **If those variables are wrong, the image is wrong, and a Helm change cannot fix it.**
-- **Admin console image** [GAP F14]: see §3.
+- **Admin console image** (was F14, fixed in review #95): the image now receives `VITE_ADMIN_API` and `VITE_QUEUE_PAGE_ORIGIN`; keep the check in §3.
 
 ## 2. Helm upgrade with an explicit tag
 
@@ -62,7 +62,7 @@ helm upgrade --install flowgate infra/helm/flowgate -n flowgate \
 What happens, in order **[REPO]** (`templates/migrate-job.yaml`, `deployments.yaml`):
 
 1. **Pre-upgrade hook: migration Job** (`db-migrate` image, `node dist/main.mjs`, own ExternalSecret `flowgate/prod/migrate` with a DDL-capable `DATABASE_URL`). It takes an advisory lock, applies each missing `packages/db/migrations/*.sql` **in one transaction**, and records it in `schema_migrations`. `backoffLimit: 2`, `activeDeadlineSeconds: 300`. If it fails, **the upgrade stops before any Deployment changes**.
-2. Helm applies all changed Deployments together, so **they roll in parallel**; each rolls with `maxUnavailable: 0`, `maxSurge: 25%`. New pods must pass readiness (`/readyz` for front-api: it pings Valkey and PostgreSQL; `/healthz` for the others) before old pods leave. Startup probe allows 60 s.
+2. Helm applies all changed Deployments together, so **they roll in parallel**; each rolls with `maxUnavailable: 0`, `maxSurge: 25%`. New pods must pass readiness (`/readyz` for front-api: it is 200 once the room directory has loaded, so it does not prove Valkey or PostgreSQL answer, review #82; `/healthz` for the others) before old pods leave. Startup probe allows 60 s.
 3. PodDisruptionBudgets (`front-api` `minAvailable: 4` in prod, controllers `1`, admin-api `1`) protect against voluntary evictions, not against a rollout you started.
 4. The HPA is **re-rendered**, so its `minReplicas` goes back to `frontApi.autoscaling.minReplicas` (6 in prod). See §4.
 
@@ -93,18 +93,16 @@ What happens, in order **[REPO]** (`templates/migrate-job.yaml`, `deployments.ya
 
 Each controller Deployment rolls one pod at a time (surge 25% of 3 rounds to 1). Each restart of a **leading** controller hands the room over in about the lease TTL (3 s); a state document outlives that gap in the normal case ([controller-incident §1](controller-incident.md#1-how-the-controller-works-what-you-need-to-know-to-debug-it-repo)). `[UNVERIFIED]` under real load: rehearse in staging before the first production release during a busy period.
 
-## 3. Verify that the admin console talks to the real API **[GAP F14]**
+## 3. Verify that the admin console talks to the real API
 
-The admin image is built with `--build-arg VITE_ADMIN_API_URL=…`, but the admin app reads **`VITE_ADMIN_API`** (`apps/admin/src/client/index.ts`), and the Dockerfile does not pass `VITE_ADMIN_API` or `VITE_QUEUE_PAGE_ORIGIN`. If the app cannot find `VITE_ADMIN_API`, it silently falls back to **mock data** (a fake in-memory client). So the console of an image built with the current files **probably never talks to the real admin API**. I have **not** built or opened the image to confirm.
+Fixed in review #95 (was F14): `infra/docker/static-nginx.Dockerfile` now takes the build args `VITE_ADMIN_API` and `VITE_QUEUE_PAGE_ORIGIN` and passes them to the Vite build, `infra/docker/build.sh` sets them from `ADMIN_API_ORIGIN` and `API_ORIGIN`, and the `admin` job in `.github/workflows/ci.yml` passes them from the repository variables `ADMIN_API_ORIGIN` and `API_ORIGIN` **[REPO]**. The app reads `VITE_ADMIN_API` (`apps/admin/src/client/index.ts`) and falls back to **mock data** (a fake in-memory client) when it is empty. So a console built with the current files should talk to the real API, **if the variables are set for the environment**. I have **not** built or opened the image: keep the check below as a sanity check after every release that includes the `admin` image.
 
-Check, after every release that includes the `admin` image:
-
-1. Open the console as an admin. **A yellow "Mock data" chip in the top bar means mock mode** ([REPO] `Shell.tsx`, string `common.mock`). If it is there, **stop**: edits you make are not saved anywhere.
+1. Open the console as an admin. **A yellow "Mock data" chip in the top bar means mock mode** ([REPO] `Shell.tsx`, string `common.mock`). If it is there, **stop**: edits you make are not saved anywhere, and the image was built without `VITE_ADMIN_API` (check the repository variable `ADMIN_API_ORIGIN` / the `--build-arg`).
 2. In the browser developer tools, Network tab: a real session makes requests to the admin API origin (`/admin/v1/rooms`, …). A mock session makes none.
 3. Confirm the login screen asks for a real token/SSO (when not in mock mode the app shows a login if no token is stored).
-4. Also check the ingress: the default `ADMIN_API_ORIGIN` (`flowgate-admin-api.tazkarti.internal`) has **no Ingress rule** in the chart (the chart exposes the admin ingress for the console itself) `[UNVERIFIED]`: confirm with the platform team how the browser reaches admin-api and that CORS (`ADMIN_CORS_ORIGINS`) and the CSP `connect-src` (`CSP_API_ORIGIN`) match.
+4. Check where the browser sends API calls. The chart's admin ingress serves **`/admin/v1` on `ingress.adminHost`** (default `flowgate-admin.tazkarti.internal`, the same host as the console) **[REPO]** (`templates/ingress.yaml`). The build default for `ADMIN_API_ORIGIN` (`build.sh` and `ci.yml`) is a **different** host, `https://flowgate-admin-api.tazkarti.internal`, which has no Ingress rule in the chart. Set `ADMIN_API_ORIGIN` for the environment to the origin that really reaches admin-api (normally `https://<adminHost>`) `[UNVERIFIED]`, and confirm with the platform team that CORS (`ADMIN_CORS_ORIGINS`) and the CSP `connect-src` (`CSP_API_ORIGIN`) match.
 
-Until the build is fixed (the architect/owner of `infra/` should make the Dockerfile and `build.sh` pass `VITE_ADMIN_API` and `VITE_QUEUE_PAGE_ORIGIN`, or rename the variable in the app), operators can use the admin API directly with `curl` using the calls in these runbooks.
+If the console is in mock mode and cannot be rebuilt in time, operators can use the admin API directly with `curl`, using the calls in these runbooks.
 
 ## 4. Freeze windows
 

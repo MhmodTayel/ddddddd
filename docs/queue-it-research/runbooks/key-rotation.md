@@ -12,7 +12,7 @@ Markers as in the [index](README.md#how-to-read-the-markers).
 
 ## 1. What lives where
 
-Corrected against the code (`services/*/src/config.ts`). **The Vault table in `infra/README.md` §4 is wrong [GAP F8]**; use this one until it is fixed. One Vault KV object per component at `flowgate/prod/<component>` (values `externalSecrets.vaultPathPrefix`); every property becomes an environment variable.
+Corrected against the code (`services/*/src/config.ts`). The Vault table in `infra/README.md` §4 was corrected against the same code (review #96, was F8) and agrees with this one; if the two ever differ, `services/*/src/config.ts` wins. One Vault KV object per component at `flowgate/prod/<component>` (values `externalSecrets.vaultPathPrefix`); every property becomes an environment variable.
 
 | Component | Secret properties the code reads | Source |
 |---|---|---|
@@ -113,17 +113,24 @@ Rollback: there is none for the old key (the hash is gone). Call the endpoint ag
 - **Pepper** must be identical in the front-api and in **every connector** that checks identity hashes. Changing it makes identity-hash checks fail and re-queues identified visitors (`integration-guide.md` §10). **Only between events**, and deploy front-api and connectors together `[ORG]` coordinate. There is no overlap mechanism.
 - **`FLOWGATE_ROOM_SECRET`** derives deterministic queue ids. Changing it changes the `qid` a given visitor would get, so existing tickets and new joins can disagree. **Only between events** and only after every room using it has ended `[UNVERIFIED]` for the exact effect; ask the architect.
 
-## 6. State keyring **[GAP F10]: hazardous while a room is queueing**
+## 6. State keyring (the queue page now follows a rotation; was F10, fixed in #97)
 
-The controller signs each state document with the `active` state key. The queue page verifies it in the browser against the JWKS, **imported once per page load**. A visitor who loaded the page before the new key was published cannot verify documents signed with it, and their page will treat state as invalid until reload.
+The controller signs each state document with the `active` state key. The queue page verifies it in the browser against the JWKS. Since #97 the page **refetches the JWKS once when a state document carries a `kid` it does not know**, at most once a minute (`apps/queue-page/src/client/http.ts`, `getState`) **[REPO]**. So a visitor who loaded the page before the new key was published recovers by itself, without a reload, as soon as the JWKS they can fetch contains the new key. What is left is the JWKS cache: `/.well-known/flowgate-jwks.json` is `max-age=3600` and cached by Cloudflare for an hour, so a refetch in the first hour after publishing the key can return the old document, and the page then retries one minute later.
 
-1. Add the new key as `next`, keep the old `active`, in `FLOWGATE_KEYS_STATE` for **front-api (JWKS) and flow-controller**. Roll both. Wait for the JWKS caches (≥ 2 h).
-2. Only **between sales**: promote the new key (`active`), old `retired`, roll the **controller** (it signs). Rooms that are `published` and idle keep working; visitors who loaded the old page before the switch need a reload.
-3. Remove the retired key after the state-document lifetime (10 × `tickMs`, seconds) **and** after any queue page loaded before the switch has gone (hours): wait a day.
+1. Add the new key as `next`, keep the old `active`, in `FLOWGATE_KEYS_STATE` for **front-api (serves the JWKS) and flow-controller**. Roll both (§2). Check the JWKS served through Cloudflare lists the new `kid` (`curl -sS https://<queueHost>/.well-known/flowgate-jwks.json`). **Wait for the JWKS caches (≥ 2 h)** before step 2: the page's refetch only helps once the document it can reach holds the new key.
+2. Promote the new key (`active`), old one `retired`, in the **controller** and roll it (it signs). During the rollout some replicas still sign with the old key; both are in the JWKS, so both verify. Prefer a quiet moment rather than the opening minutes of a sale.
+3. Remove the retired key after the state-document lifetime (10 × `tickMs`, seconds) and one more JWKS cache period. A page that never saw the new key refetches on its first new-`kid` document, so there is no need to wait for old pages to disappear.
 
-If a state key leaks during a sale: this is an incident. The architect must decide; a forced switch means every open page must be reloaded (broadcast message, [incident-response §4.1](incident-response.md#41-message-to-visitors-broadcast)).
+Cautions that remain:
 
-Verify: `/live` `statePublished: true`; `GET /v1/rooms/<rid>/state` returns a document whose JWS header `kid` is the new key after promotion; the JWKS holds both until removal.
+- **Skipping step 1's wait is the failure mode.** If the controller signs with a key that the cached JWKS does not hold, every open page fails to verify state until the cache turns over (the page's refetch is limited to once a minute, and gets the stale document until the edge refreshes). What the page then shows is **[UNVERIFIED]**, and the room itself keeps running: the controller is unaffected.
+- **Pages loaded from a build older than #97** have the old behaviour (JWKS imported once) and need a reload. How long such pages stay open, or cached, is not known **[UNVERIFIED]**.
+- Native clients and other verifiers of `/state` are not covered by #97; check each before promoting.
+- Nobody has rehearsed a state rotation against a queueing room in the real DC **[UNVERIFIED]**: do it on staging first, with the page open across the promotion.
+
+If a state key leaks during a sale: this is an incident. The architect must decide. Promoting at once is now survivable for open pages (they refetch within about a minute if the JWKS edge copy is fresh), but the JWKS cache above still applies; purge the JWKS path in Cloudflare after publishing the `next` key and watch the pages. Broadcast a message ([incident-response §4.1](incident-response.md#41-message-to-visitors-broadcast)) asking visitors to reload if the page shows a problem.
+
+Verify: `/live` `statePublished: true`; `GET /v1/rooms/<rid>/state` returns a document whose JWS header `kid` is the new key after promotion; the JWKS holds both until removal; an open queue page (staging) keeps updating across the promotion.
 
 ## 7. Snapshot keyring and integration configs
 

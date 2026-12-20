@@ -15,7 +15,7 @@ Markers: **[REPO]** checked against code/config here, **[UNVERIFIED]** needs the
 - **Nothing in this repository has run against the real DC.** The go-live checklist in `infra/README.md` §6 (spikes 1, 2, 4 and 5, D16 failure domains, Vault, game days) is **entirely unticked** at this commit. A mega on-sale must not go ahead until those are done on the real platform. They are the evidence the numbers below depend on.
 - The capacity numbers in doc 20 are labelled `[ASSUMPTION, to benchmark]` (3–6k enqueue req/s per vCPU for Node/Fastify; 25–40k enqueue/s per Valkey primary). **No benchmark has been run.** Section 1 shows the arithmetic; replace the assumptions with your spike 1 numbers.
 - Doc 40 §1.3 and doc 20 §3.3 say the app smooths a burst above the Valkey ceiling with `429 + Retry-After`. **That is not implemented** (per-room overload shedding does not exist in `services/front-api`) [GAP F19]. Above the ceiling the room simply slows down and fails closed; Cloudflare rate limits are the only brake.
-- Two behaviours can hurt you at the worst moment: `/readyz` makes **any** instance or PostgreSQL failure pull **all** Front API pods out of service [GAP F1], and a lost Valkey item cannot be rebuilt from the visitor's ticket [GAP F2]. Plan for both.
+- Two behaviours to know before the event. First, a failing Valkey instance fails **its own rooms** closed (503 `UNAVAILABLE`) and does not pull Front API pods out of service: `/readyz` no longer pings instances or PostgreSQL (review #82, was F1), so a dedicated mega instance cannot take other rooms down with it. Second, a Valkey item lost at a failover or wipe is rebuilt from the visitor's signed ticket when they redeem (review #81, was F2), but an enqueue whose `201` never reached the visitor is lost, and an item that was cancelled and then lost comes back ([valkey-failover §1](valkey-failover.md#1-what-each-component-does-when-valkey-fails-from-the-code)). Neither has been measured in the real DC.
 
 ## 1. T-7 days: capacity check
 
@@ -39,7 +39,7 @@ Markers: **[REPO]** checked against code/config here, **[UNVERIFIED]** needs the
 
 Every room is pinned to one named Valkey instance (`room.redis_instance`). A mega room gets its own primary + replica + 3 Sentinels so a bot storm or saturation elsewhere cannot touch it, and it cannot touch other rooms' data (doc 60 §1.1).
 
-> **Cost of a dedicated instance [GAP F1]:** every Front API pod pings **every** configured instance in `/readyz`. If the mega instance is down or failing over, **all** Front API pods go NotReady, including those serving other rooms. Do not add the instance until it is healthy and failover-tested, and keep the other rooms in mind during the event.
+> **What a dedicated instance does when it fails (review #82):** only the rooms pinned to it fail closed (503 `UNAVAILABLE`, `flowgate_fail_closed_total{reason="redis_error"}` and `flowgate_redis_errors_total{instance="mega-1"}` rise). Front API pods stay Ready and rooms on other instances keep serving. The directory (room → instance) is read from PostgreSQL every 5 s and held in memory; `/readyz` only needs it to have loaded once. Still do not add the instance until it is healthy and failover-tested: the mega room itself has no fallback.
 
 ### 2.1 Deploy the instance (platform team) **[UNVERIFIED]**
 
@@ -53,7 +53,7 @@ Every room is pinned to one named Valkey instance (`room.redis_instance`). A meg
    valkey-cli -h <mega-primary-host> -a "$PASS" INFO replication     # role:master, connected_slaves:1, lag small
    valkey-cli -h <mega-primary-host> -a "$PASS" CONFIG GET min-replicas-to-write
    ```
-5. **Fail it over once on purpose, before the event** (this is spike 4): `valkey-cli -h <sentinel> -p 26379 SENTINEL FAILOVER mega-1`, then watch [valkey-failover](valkey-failover.md) §6 to record the measured failover time and what Front API / controller did. **Never leave this untested.**
+5. **Fail it over once on purpose, before the event** (this is spike 4): `valkey-cli -h <sentinel> -p 26379 SENTINEL FAILOVER mega-1`, then follow [valkey-failover](valkey-failover.md) §7 to record the measured failover time and what Front API / controller did. **Never leave this untested.**
 
 ### 2.2 Register the instance with the services **[REPO]**
 
@@ -76,7 +76,7 @@ adminApi:
 - Instance names: lowercase `[a-z0-9-]`, up to 63 characters. `name` is the Sentinel master-group name (`sentinel.masterSet` in the platform values).
 - Passwords are **not** in the JSON. Put `FLOWGATE_REDIS_PASSWORD_MEGA_1` (name upper-cased, `-` to `_`) and the default instance's `FLOWGATE_REDIS_PASSWORD` into the Vault objects of **all three components** (`flowgate/prod/front-api`, `…/flow-controller`, `…/admin-api`). The same password is also used for Sentinel auth (`sentinelPassword` in `packages/redis-pool/src/pool.ts`), so Sentinel and Valkey must share it **[REPO]**.
 - Hosts and ports in `<…-sentinel-host>` are whatever Service DNS names the platform chart/operator creates **[UNVERIFIED]**.
-- **Network:** the chart only allows egress to port 6379 on one label set [GAP F5]. Add 26379 and the mega pool's labels before this step, or pods will not reach Sentinel.
+- **Network:** the chart's NetworkPolicies allow egress to the Valkey data port **and** the Sentinel port (`networkPolicy.valkey.port` 6379, `sentinelPort` 26379), and to further instances listed in `networkPolicy.valkey.additional` (`[{namespace, podLabels, port, sentinelPort}]`) **[REPO]** (`infra/helm/flowgate/templates/networkpolicies.yaml`, `values.yaml`; was F5). Add an `additional` entry with the mega pool's namespace and pod labels in the same `values-prod.yaml` change, or pods will not reach it. That your CNI enforces and matches these policies is **[UNVERIFIED]**: test from a pod.
 - Services read this env **at start**: a `helm upgrade` (config change rolls pods via the ConfigMap checksum) and Vault changes need a restart [GAP F9]. This is a deploy: do it **before the freeze (§5)**, in a normal release window.
 - Check it took effect: `GET $ADMIN/redis-instances` (permission `rooms.read`) lists every instance with `kind` (`sentinel`), `roomCount` and `pingMs` (`null` = no answer within 1.5 s) **[REPO]**.
 
@@ -161,7 +161,7 @@ kubectl -n flowgate get hpa flowgate-front-api
 
 ### 4.3 Game-day rehearsal **[UNVERIFIED]**
 
-Kill a Front API pod, a controller pod, the mega Valkey primary, and (if D16 gives you domains) one failure domain, **on staging with the same shape**, under load. Required evidence: failover time, no double leader, `flowgate_fail_closed_total` behaviour, recovery of `/readyz` [GAP F1]. The load generator (k6/Gatling, doc 60 §6) is **not in this repository**; build it first. The e2e smoke (`pnpm --filter @flowgate/e2e smoke`) checks correctness on the local stack, not capacity.
+Kill a Front API pod, a controller pod, the mega Valkey primary, and (if D16 gives you domains) one failure domain, **on staging with the same shape**, under load. Required evidence: failover time, no double leader, `flowgate_fail_closed_total` behaviour, that `/readyz` stays 200 on every Front API pod while the mega primary is down (review #82) and that only the mega room answers 503. The load generator (k6/Gatling, doc 60 §6) is **not in this repository**; build it first. The e2e smoke (`pnpm --filter @flowgate/e2e smoke`) checks correctness on the local stack, not capacity.
 
 ## 5. Shadow-mode rehearsal
 
@@ -186,10 +186,10 @@ Shadow mode (`FLOWGATE_CONNECTOR_MODE=shadow`) computes every decision but chang
 
 - [ ] Pre-scale "up" job ran (T-30) or is manually applied: `kubectl get hpa flowgate-front-api` shows the target `MINPODS` and the pods are `Running` and **Ready**
 - [ ] Node pool has free capacity at the target replica count
-- [ ] `flowgate_controller_leading{rid="<rid>"}` is 1 on exactly one controller pod; `flowgate_controller_tick_lag_seconds{rid="<rid>"}` < 3 s; `flowgate_checkpoint_failures_total` not increasing **[GAP F6: read it from the pod: `kubectl -n flowgate port-forward <controller-pod> 9100:9100`, then `curl -s localhost:9100/metrics`]**
+- [ ] `flowgate_controller_leading{rid="<rid>"}` is 1 on exactly one controller pod; `flowgate_controller_tick_lag_seconds{rid="<rid>"}` < 3 s; `flowgate_checkpoint_failures_total` not increasing (from Prometheus when `monitoring.serviceMonitors.enabled` is on; otherwise from the pod: `kubectl -n flowgate port-forward <controller-pod> 9100:9100`, then `curl -s localhost:9100/metrics`)
 - [ ] `GET $ADMIN/rooms/<rid>/live`: `statePublished: true`, `controller` not null, `tickAgeMs` < 3000
 - [ ] `GET /v1/rooms/<rid>/state` through Cloudflare returns a signed document (not 503)
-- [ ] `/readyz` is 200 on every Front API pod; `GET $ADMIN/redis-instances` shows both instances answering
+- [ ] `/readyz` is 200 on every Front API pod (it only proves the room directory loaded, not that Valkey answers); `GET $ADMIN/redis-instances` shows both instances answering
 - [ ] No open incident on PostgreSQL, Valkey, Vault, Cloudflare
 - [ ] **Decision recorded: GO / NO-GO, who, when**
 
@@ -222,7 +222,21 @@ Shadow mode (`FLOWGATE_CONNECTOR_MODE=shadow`) computes every decision but chang
 | Is the redeem rate as planned? | `flowgate_room_outflow_effective_per_min` vs `…_target_per_min`; `flowgate_redeem_total` | controller, Front API |
 | Are checkpoints being written? | `flowgate_checkpoint_failures_total` flat; `flowgate_controller_checkpoints_total` rising | controller |
 
-Doc 60 §5.1 lists these alerts: tick lag > 3 s for 30 s, effective outflow off target by > 15 % for 2 min, enqueue p99 > 300 ms for 5 min, any `flowgate_fail_closed_total` increase on an active room, Redis error rate > 1 %, Valkey memory > 70 %. **The PrometheusRule is not in the chart and the Front API metrics are not scraped yet** [GAP F6]: have the platform team create them before the event.
+The chart ships these alerts (`monitoring.prometheusRule.enabled`, on in `values-prod.yaml`; `infra/helm/flowgate/templates/prometheusrule.yaml`; was F6) **[REPO]**:
+
+| Alert | Fires when |
+|---|---|
+| `FlowGateControllerTickLag` | tick lag > 3 s for 30 s (critical) |
+| `FlowGateOutflowOffTarget` | effective vs target outflow differs by > 15 % for 2 min, on a led room (warning) |
+| `FlowGateRoomWithoutLeader` | no controller holds the room's lease for 1 min (critical) |
+| `FlowGateLeaseChurn` | more than 4 leadership changes in 10 min (warning) |
+| `FlowGateCheckpointFailures` | any checkpoint failure in 10 min (warning) |
+| `FlowGateEnqueueLatencyP99` | enqueue p99 > 300 ms for 5 min (warning) |
+| `FlowGateFailClosed` | any fail-closed response in 2 min on a room a controller leads (critical) |
+| `FlowGateRedisErrorRate` | more than 1 % of script calls to an instance fail for 5 min (critical) |
+| `FlowGateValkeyMemoryHigh` | memory above 70 % of `maxmemory` for 5 min (warning); needs the Valkey exporter and is off with `monitoring.prometheusRule.valkeyMemoryAlert: false` |
+
+Thresholds are `monitoring.prometheusRule.thresholds`. That Prometheus selects the rule (`labels: {release: kube-prometheus-stack}` in `values-prod.yaml`), scrapes the Front API `metrics` port and routes these alerts to a pager is **[UNVERIFIED]**: fire each one on staging before the event. There is no alert for "Valkey instance unreachable" other than `FlowGateRedisErrorRate` and `FlowGateFailClosed`.
 
 ## 8. Rollback and abort
 

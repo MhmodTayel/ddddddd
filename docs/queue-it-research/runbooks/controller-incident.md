@@ -32,9 +32,9 @@ Markers as in the [index](README.md#how-to-read-the-markers).
 | `flowgate_checkpoint_failures_total` | Counter. |
 | `flowgate_redis_errors_total{instance,script}` | Controller and Front API. |
 
-Consequences for alerting (do not assume the doc 60 alert exists; the chart has no `PrometheusRule` [GAP F6]):
+Alerting: the chart ships a `PrometheusRule` (`monitoring.prometheusRule.enabled`, on in `values-prod.yaml`; `templates/prometheusrule.yaml`; was F6) with `FlowGateControllerTickLag`, `FlowGateOutflowOffTarget`, `FlowGateRoomWithoutLeader`, `FlowGateLeaseChurn` and `FlowGateCheckpointFailures` for the controller. That they fire in this cluster is **[UNVERIFIED]**. Two limits to know:
 
-- **"No leader for a room"** cannot be detected by `flowgate_controller_leading == 0` alone: after the leader dies, the old series disappear with it, or stay at 0 on a replica that lost the lease. Use `max by (rid) (flowgate_controller_leading) == 0` **or** the series being absent for a room that should be active (`absent`-style rules need a known list of rids), or poll `/live` (`controller: null`, `tickAgeMs`).
+- **"No leader for a room"** cannot be detected by `flowgate_controller_leading == 0` alone: after the leader dies, the old series disappear with it, or stay at 0 on a replica that lost the lease. `FlowGateRoomWithoutLeader` is `sum by (rid) (flowgate_controller_leading) < 1` for 1 min, which fires while a surviving replica still exports a 0 series but **not** when every series for the room has vanished. Do not rely on it alone: also poll `/live` (`controller: null`, `tickAgeMs`), and `FlowGateControllerTickLag` has the same blind spot (it needs the series).
 - When a replica restarts, its counters start at zero; use `increase()`/`rate()`.
 
 ## 2. First look (2 minutes)
@@ -90,7 +90,7 @@ Read the full log entry. `FENCED` is normal during a leader change. Any other co
 
 ### 4.4 Keys and configuration at startup
 
-The controller needs at start: `DATABASE_URL`, Redis instances, `FLOWGATE_KEYS_STATE` (an `active` key to sign states), `FLOWGATE_KEK`, `FLOWGATE_KEK_ID`. **The Vault table in `infra/README.md` is wrong for the controller [GAP F8]**: use the table in [key-rotation §1](key-rotation.md#1-what-lives-where). Check the pod's events and the first log lines: `kubectl -n flowgate logs <pod> --previous`.
+The controller needs at start: `DATABASE_URL`, Redis instances, `FLOWGATE_KEYS_STATE` (an `active` key to sign states), `FLOWGATE_KEK`, `FLOWGATE_KEK_ID`. The Vault table in `infra/README.md` §4 now lists both for the controller (review #96, was F8); see [key-rotation §1](key-rotation.md#1-what-lives-where). Check the pod's events and the first log lines: `kubectl -n flowgate logs <pod> --previous`.
 
 ### 4.5 Resource starvation
 
