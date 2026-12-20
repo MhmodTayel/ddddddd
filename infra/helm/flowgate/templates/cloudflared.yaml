@@ -9,7 +9,9 @@ metadata:
     {{- include "fg.labels" $ctx | nindent 4 }}
   {{- with $.Values.externalSecrets.rolloutOnChange.annotations }}
   annotations:
-    {{- toYaml . | nindent 4 }}
+    {{- range $k, $val := . }}
+    {{ $k }}: {{ $val | toString | quote }}
+    {{- end }}
   {{- end }}
 spec:
   replicas: {{ $v.replicas }}

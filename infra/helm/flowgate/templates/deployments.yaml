@@ -12,7 +12,9 @@ metadata:
   {{- with $.Values.externalSecrets.rolloutOnChange.annotations }}
   annotations:
     # F9: let a secret-reload controller (e.g. Stakater Reloader) roll the pods when the synced Secret changes
-    {{- toYaml . | nindent 4 }}
+    {{- range $k, $val := . }}
+    {{ $k }}: {{ $val | toString | quote }}
+    {{- end }}
   {{- end }}
 spec:
   {{- if not (and $v.autoscaling $v.autoscaling.enabled) }}
