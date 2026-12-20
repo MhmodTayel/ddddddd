@@ -1,5 +1,5 @@
 /**
- * Flowgate shared contract. ARCHITECT-OWNED: do not change shapes or names without updating
+ * FlowGate shared contract. ARCHITECT-OWNED: do not change shapes or names without updating
  * docs/queue-it-research/40-data-model-and-api.md and getting architect review.
  *
  * Key space (review finding #21): every sort key and θ is an integer < 2^53, exact in a double.

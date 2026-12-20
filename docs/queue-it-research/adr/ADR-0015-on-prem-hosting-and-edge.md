@@ -6,7 +6,7 @@
 - That is a SaaS choice. It does not mean a waiting room needs a public cloud.
 
 ## Context
-- You decided (D2) that Flowgate runs on **Kubernetes in Tazkarti's on-premises Huawei data centre in Egypt**.
+- You decided (D2) that FlowGate runs on **Kubernetes in Tazkarti's on-premises Huawei data centre in Egypt**.
 - Tazkarti has **no CDN today** (D3). You chose **Cloudflare**.
 - There is no managed Redis on-prem. You chose **Valkey/Redis + Sentinel on Kubernetes**.
 

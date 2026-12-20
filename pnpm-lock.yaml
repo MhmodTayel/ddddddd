@@ -85,6 +85,25 @@ importers:
         specifier: ^7.0.0
         version: 7.3.8(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)
 
+  packages/connector-core:
+    dependencies:
+      '@flowgate/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
+  packages/connector-fastify:
+    dependencies:
+      '@flowgate/connector-core':
+        specifier: workspace:*
+        version: link:../connector-core
+      '@flowgate/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+    devDependencies:
+      fastify:
+        specifier: 5.12.10
+        version: 5.12.10
+
   packages/db:
     dependencies:
       '@flowgate/protocol':

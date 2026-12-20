@@ -11,4 +11,4 @@
 - The data model carries a `tenant_id` and a `cell_id` from day one. SaaS features (billing, tenant self-service) are not built.
 
 ## Decision needed from you
-- Is Flowgate **for Tazkarti only**, or will it be **offered to other businesses** later? This changes how much we invest in tenant isolation, per-tenant keys and domains, and quotas.
+- Is FlowGate **for Tazkarti only**, or will it be **offered to other businesses** later? This changes how much we invest in tenant isolation, per-tenant keys and domains, and quotas.
