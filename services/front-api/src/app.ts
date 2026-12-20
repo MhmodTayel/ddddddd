@@ -1,5 +1,7 @@
 import { randomBytes, randomInt } from "node:crypto";
+import { upsertAbuseMinutes, upsertRuleHits } from "@flowgate/db";
 import {
+  type AbuseReason,
   type AdmissionClaims,
   API_ERROR_STATUS,
   type ApiErrorCode,
@@ -42,6 +44,8 @@ import Fastify, {
   LogController,
 } from "fastify";
 import type { Pool } from "pg";
+import { AbuseAggregator } from "./abuse.ts";
+import { requestFacts, ruleSetFor, type Verdict } from "./accessRules.ts";
 import type { CaptchaVerifier } from "./captcha.ts";
 import type { FrontConfig } from "./config.ts";
 import { HttpError, toProblem } from "./errors.ts";
@@ -68,6 +72,8 @@ declare module "fastify" {
     outbox: Outbox;
     /** Prometheus registry; served on the separate metrics listener, never on the public port. */
     metrics: FrontMetrics;
+    /** Abuse-analytics counters (tests flush them explicitly). */
+    abuse: AbuseAggregator;
   }
 }
 
@@ -85,6 +91,8 @@ export interface AppDeps {
   subscribeConfig?: boolean;
   roomConfigRefreshMs?: number;
   outboxIntervalMs?: number;
+  /** Abuse-analytics flush period (default 10 s). */
+  abuseFlushMs?: number;
 }
 
 const RID = "^[a-z0-9][a-z0-9-]{1,62}$";
@@ -167,12 +175,24 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const outbox = new Outbox(deps.pg, app.log, { intervalMs: deps.outboxIntervalMs });
   const integrations = new IntegrationConfigStore(deps.pg, clock);
   const ticketLimiter = new KeyedRateLimiter(30_000, 100_000, clock);
+  // Abuse counters live in memory and are flushed off the request path (wave 5).
+  const abuse = new AbuseAggregator(
+    async (b) => {
+      await upsertAbuseMinutes(deps.pg, b.counts);
+      await upsertRuleHits(deps.pg, b.ruleHits);
+    },
+    app.log,
+    { flushMs: deps.abuseFlushMs, clock },
+  );
   await rooms.start();
   outbox.start();
+  abuse.start();
   app.addHook("onClose", async () => {
     await rooms.close();
     await outbox.close();
+    await abuse.close();
   });
+  app.decorate("abuse", abuse);
   app.decorate("outbox", outbox);
   const metrics = new FrontMetrics();
   app.decorate("metrics", metrics);
@@ -277,6 +297,27 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     } catch {
       throw new HttpError("BAD_REQUEST", { message: "invalid client address" });
     }
+  };
+  /** In-memory access-rule verdict for this request (null = no rule matched). */
+  const accessVerdict = (req: FastifyRequest, room: CachedRoom, ip: string, iph: string) => {
+    const facts = requestFacts(req.headers, ip, iph, cfg);
+    return { facts, verdict: ruleSetFor(room.config.accessRules).evaluate(facts, clock()) };
+  };
+  /** Counts a rejection for abuse analytics; never throws and never does I/O. */
+  const countAbuse = (
+    req: FastifyRequest,
+    rid: string,
+    reason: AbuseReason,
+    iph: string | undefined,
+    ruleId?: string,
+  ) => {
+    if (!iph) return;
+    abuse.record(rid, reason, iph, requestFacts(req.headers, "", iph, cfg).country, ruleId);
+  };
+  const blockIfRuled = (req: FastifyRequest, rid: string, iph: string, v: Verdict | null) => {
+    if (v?.action !== "block") return;
+    countAbuse(req, rid, "rule_blocked", iph, v.ruleId);
+    throw new HttpError("BLOCKED_BY_RULE");
   };
   const ridLabel = (rid: string) => (rooms.known(rid) ? rid : UNKNOWN_RID);
   const failClosed = (rid: string, reason: FailClosedReason) =>
@@ -476,11 +517,16 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     },
     async (req, reply): Promise<ChallengeResponse> => {
       const room = await requireRoom(req.params.rid);
+      const ip = clientIp(req);
+      const iph = ipHash(ip);
+      const { verdict } = accessVerdict(req, room, ip, iph);
+      blockIfRuled(req, room.config.rid, iph, verdict);
       const claims: ChallengeClaims = {
         rid: room.config.rid,
         nonce: b64uEncode(randomBytes(16)),
-        ipp: ipHash(clientIp(req)),
-        diff: room.config.pow.enabled ? room.config.pow.diff : 0,
+        ipp: iph,
+        // `allow` rules (trusted networks) skip the proof of work, never the queue.
+        diff: room.config.pow.enabled && verdict?.action !== "allow" ? room.config.pow.diff : 0,
         algo: "scrypt-lz",
         exp: nowSec() + 120,
       };
@@ -520,6 +566,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         const room = await requireRoom(rid);
         const rc = room.config;
         const ip = clientIp(req);
+        const iph = ipHash(ip);
+        const { verdict } = accessVerdict(req, room, ip, iph);
+        blockIfRuled(req, rid, iph, verdict);
 
         let ch: ChallengeClaims;
         try {
@@ -530,7 +579,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         } catch {
           throw new HttpError("CHALLENGE_FAILED", { message: "invalid or expired challenge" });
         }
-        if (ch.rid !== rid || ch.ipp !== ipHash(ip)) {
+        if (ch.rid !== rid || ch.ipp !== iph) {
+          countAbuse(req, rid, "challenge_reuse", iph);
           throw new HttpError("CHALLENGE_FAILED", { message: "challenge does not match caller" });
         }
 
@@ -546,14 +596,19 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
           else if (rc.identityPolicy === "required") throw new HttpError("ROOM_REQUIRES_LOGIN");
         }
 
+        const allowed = verdict?.action === "allow";
         const diff = Math.max(ch.diff, rc.pow.enabled ? rc.pow.diff : 0);
-        if (!verifyPow(ch.nonce, body.solution, diff)) {
+        if (!allowed && !verifyPow(ch.nonce, body.solution, diff)) {
+          countAbuse(req, rid, "pow_failed", iph);
           throw new HttpError("CHALLENGE_FAILED", { message: "proof of work rejected" });
         }
 
         // TODO(wave3): captcha.mode === "risk" is treated as off until the risk engine exists.
-        if (rc.captcha.mode === "always") {
-          if (!body.captchaToken || !(await deps.captcha.verify(body.captchaToken, ip))) {
+        // A `challenge` rule forces CAPTCHA whatever the room's mode; `allow` exempts from it.
+        if (!allowed && (verdict?.action === "challenge" || rc.captcha.mode === "always")) {
+          if (!body.captchaToken) throw new HttpError("CAPTCHA_REQUIRED");
+          if (!(await deps.captcha.verify(body.captchaToken, ip))) {
+            countAbuse(req, rid, "captcha_failed", iph);
             throw new HttpError("CAPTCHA_REQUIRED");
           }
         }
@@ -581,7 +636,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         );
         let existing = false;
         if (!res.ok) {
-          if (res.code !== "ALREADY_IN_QUEUE") throw new HttpError(scriptCode(res.code));
+          if (res.code !== "ALREADY_IN_QUEUE") {
+            // The PoW nonce was already spent: a replayed challenge.
+            if (res.code === "CHALLENGE_FAILED") countAbuse(req, rid, "challenge_reuse", iph);
+            throw new HttpError(scriptCode(res.code));
+          }
           existing = true;
         }
         if (!("k" in res)) throw new HttpError("INTERNAL");
@@ -638,7 +697,10 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         defaultLocale: c.defaultLocale,
         identityPolicy: c.identityPolicy,
         captcha:
-          c.captcha.mode !== "off" && c.captcha.siteKey
+          // A `challenge` access rule can demand CAPTCHA in a room whose mode is off/risk.
+          (c.captcha.mode !== "off" ||
+            (c.accessRules ?? []).some((r) => r.action === "challenge")) &&
+          c.captcha.siteKey
             ? { provider: "turnstile", siteKey: c.captcha.siteKey }
             : null,
         bookingWindowSec: c.queueNumberValiditySec,
@@ -658,6 +720,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       if (t.qid !== qid) throw new HttpError("INVALID_TICKET");
       const wait = ticketLimiter.hit(qid);
       if (wait > 0) {
+        countAbuse(req, rid, "rate_limited", t.iph);
         throw new HttpError("TOO_MANY_REQUESTS", { retryAfterSec: Math.ceil(wait / 1000) });
       }
       const room = await requireRoom(rid);

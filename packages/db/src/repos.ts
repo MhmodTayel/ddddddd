@@ -1,5 +1,6 @@
 import type { IntegrationRule } from "@flowgate/protocol";
 import type { Pool, PoolClient } from "pg";
+import { loadSnapshotAccessRules } from "./accessRules.ts";
 import { currentAuditContext } from "./audit-context.ts";
 import type { RoomRow } from "./snapshot.ts";
 
@@ -74,7 +75,10 @@ export async function getRoom(db: Db, rid: string, lock = false): Promise<RoomRo
   // FOR UPDATE cannot lock the nullable side of a join: lock the room row only.
   const sql = `${ROOM_SELECT} WHERE r.id = $1${lock ? " FOR UPDATE OF r" : ""}`;
   const { rows } = await db.query(sql, [rid]);
-  return rows[0] ? rowToRoom(rows[0]) : null;
+  if (!rows[0]) return null;
+  const room = rowToRoom(rows[0]);
+  room.accessRules = await loadSnapshotAccessRules(db, room.tenantId, rid);
+  return room;
 }
 
 export async function listPublishedRooms(db: Db): Promise<RoomRow[]> {

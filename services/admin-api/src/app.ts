@@ -23,6 +23,8 @@ import { RedisRouter } from "./redis/redis-router.ts";
 import { RoomPublisher } from "./rooms/publisher.ts";
 import { RoomsController } from "./rooms/rooms.controller.ts";
 import { RoomsService } from "./rooms/rooms.service.ts";
+import { RulesController } from "./rules/rules.controller.ts";
+import { RulesService } from "./rules/rules.service.ts";
 import { ObjectStore } from "./storage.ts";
 import { CONFIG, LOGGER, POOL, REDIS_POOL } from "./tokens.ts";
 import { VisitorsController } from "./visitors/visitors.controller.ts";
@@ -65,6 +67,7 @@ export function buildModule(cfg: AdminConfig, log: Logger) {
       MiscController,
       VisitorsController,
       IntegrationsController,
+      RulesController,
     ],
     providers: [
       { provide: CONFIG, useValue: cfg },
@@ -83,6 +86,7 @@ export function buildModule(cfg: AdminConfig, log: Logger) {
       RedisRouter,
       VisitorsService,
       IntegrationsService,
+      RulesService,
       ObjectStore,
       RoomPublisher,
       RoomsService,

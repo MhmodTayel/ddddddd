@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { RoomConfigSnapshot } from "@flowgate/protocol";
+import type { AccessRule, RoomConfigSnapshot } from "@flowgate/protocol";
 
 /** A `room` row in camelCase, plus the published version of its layout (LEFT JOIN). */
 export interface RoomRow {
@@ -46,6 +46,8 @@ export interface RoomRow {
   messageEn: string | null;
   messageAr: string | null;
   version: number;
+  /** Non-expired access rules for this room (room + tenant-wide); loaded by `getRoom`. */
+  accessRules?: AccessRule[];
 }
 
 export class ConfigValidationError extends Error {
@@ -148,7 +150,7 @@ export function buildRoomSnapshot(
         : null,
     message: hasMessage ? { en: r.messageEn ?? "", ar: r.messageAr ?? "" } : null,
     safetyNet: null,
-    accessRules: [],
+    accessRules: r.accessRules ?? [],
     attestedPowDiff: null,
     publishedAt: publishedAt.toISOString(),
   };
