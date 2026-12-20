@@ -37,18 +37,18 @@ export const IID = `it-${randomUUID().slice(0, 8)}`;
 export const IK_SECRET = b64uEncode(randomBytes(32));
 
 export function makeConfig(over: Record<string, string> = {}): FrontConfig {
-  const ring = () => JSON.stringify([newKeyringEntry("k1")]);
+  const ring = (kid: string) => JSON.stringify([newKeyringEntry(kid)]);
   return loadConfig({
     NODE_ENV: "test",
     FRONT_PUBLIC_BASE_URL: "http://front.test",
     FRONT_TRUST_PROXY: "true",
     FRONT_CORS_ORIGINS: "https://queue.example",
     DATABASE_URL,
-    FLOWGATE_KEYS_TICKET: ring(),
-    FLOWGATE_KEYS_ADMISSION: ring(),
-    FLOWGATE_KEYS_STATE: ring(),
-    FLOWGATE_KEYS_CHALLENGE: ring(),
-    FLOWGATE_KEYS_SNAPSHOT: ring(),
+    FLOWGATE_KEYS_TICKET: ring("tk-1"),
+    FLOWGATE_KEYS_ADMISSION: ring("ak-1"),
+    FLOWGATE_KEYS_STATE: ring("sk-1"),
+    FLOWGATE_KEYS_CHALLENGE: ring("ck-1"),
+    FLOWGATE_KEYS_SNAPSHOT: ring("nk-1"),
     FLOWGATE_ROOM_SECRET: b64uEncode(randomBytes(32)),
     FLOWGATE_HASH_PEPPER: b64uEncode(randomBytes(32)),
     FRONT_INTEGRATION_KEYS: JSON.stringify({
@@ -58,7 +58,10 @@ export function makeConfig(over: Record<string, string> = {}): FrontConfig {
   });
 }
 
-export function roomConfig(rid: string, over: Partial<RoomConfigSnapshot> = {}): RoomConfigSnapshot {
+export function roomConfig(
+  rid: string,
+  over: Partial<RoomConfigSnapshot> = {},
+): RoomConfigSnapshot {
   return {
     v: 1,
     rid,
@@ -108,11 +111,7 @@ export interface Env {
 }
 
 export async function setupEnv(
-  opts: {
-    config?: FrontConfig;
-    identity?: IdentityVerifier | null;
-    deps?: Partial<AppDeps>;
-  } = {},
+  opts: { config?: FrontConfig; identity?: IdentityVerifier | null; deps?: Partial<AppDeps> } = {},
 ): Promise<Env> {
   const redis = new Redis(REDIS_URL, { maxRetriesPerRequest: 2 });
   registerScripts(redis);
@@ -121,7 +120,9 @@ export async function setupEnv(
   await warmScripts(redis);
   // Count every command sent on the app's Redis connection.
   const commands: string[] = [];
-  const raw = redis as unknown as { sendCommand: (c: { name: string }, ...r: unknown[]) => unknown };
+  const raw = redis as unknown as {
+    sendCommand: (c: { name: string }, ...r: unknown[]) => unknown;
+  };
   const orig = raw.sendCommand.bind(redis);
   raw.sendCommand = (c, ...rest) => {
     commands.push(c.name);
@@ -161,7 +162,9 @@ async function migrate(pool: pg.Pool): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query("SELECT pg_advisory_lock(727274)");
-    for (const f of readdirSync(dir).filter((n) => n.endsWith(".sql")).sort()) {
+    for (const f of readdirSync(dir)
+      .filter((n) => n.endsWith(".sql"))
+      .sort()) {
       await client.query(readFileSync(new URL(f, dir), "utf8"));
     }
   } finally {
