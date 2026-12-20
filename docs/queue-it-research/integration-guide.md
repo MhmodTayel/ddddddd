@@ -312,12 +312,52 @@ Publish once per **successfully completed order** (payment confirmed), from your
 
 **Anonymous checkouts MUST send `flowgateQid`** (review #121). For a logged-in visitor in an identity room (`identityPolicy: "required"`, or `"optional"` with a logged-in visitor) FlowGate derives the same `qid` from `userId`, so `userId` alone is enough. An **anonymous** visitor's `qid` is random and cannot be derived, so a message with neither a `flowgateQid` nor a `userId` is rejected (dead-lettered) and the visitor's slot stays occupied until the session expires. If you have both, send both: `flowgateQid` wins.
 
-**Where your site gets the `qid`.** The connector does not (yet) hand the `qid` to your application code as a field; read it from the session the connector already validated on the request, in this order:
+**Where your site gets the `qid`.** The connector hands the visitor it already validated on this request to your code as a `FlowGateVisitor` (review #137):
 
-1. The session cookie `flowgate_s_<roomId>` (cookie sessions), or the request header `x-flowgate-session` (native/header sessions). The value is `v1.<kid>.<rid>.<qid>.<iat>.<sv>.<sm>.<rt>.<idh>.<mac>`: ten dot-separated parts, none of which contains a dot. **`qid` is the 4th part and `rid` (your `roomId`) the 3rd.** The connector has already verified the MAC on this same request (a request with an invalid session never reaches your handler in `enforce` mode), so your order handler only splits the string; do not trust a cookie from any other source. Read it when the checkout request is made and keep it with the order (for example in the cart or order row), because the payment confirmation may arrive from a webhook with no cookie.
-2. The admission token (`flowgate_token`, claims `qid`, `rid`, `jti`...) exists only on the first request after the queue; the connector strips it with a `302`, so do not use it.
+```ts
+interface FlowGateVisitor {
+  rid: string;                  // your `roomId`
+  qid?: string;                 // present only when it is a real queue id (16 to 64 chars of A-Za-z0-9_-)
+  reason: "queue" | "exempt" | "safetynet" | "timeout" | ...; // how the visitor was admitted (the session's `rt`)
+  via: "cookie" | "header";     // where the session came from
+}
+```
 
-Two cases where there is **no queue item** to complete, so do not send a `flowgateQid`: `rt` (8th part) = `timeout` (a fail-open pass of a safety-net room; the `qid` part is the literal `timeout`), and no session at all (the matched URL was not protected). For those, send `userId` if the visitor is logged in, otherwise do not publish the event (it would only be dead-lettered). For `rt` = `exempt` (a linked room's pass) send the `roomId` and `qid` from the same cookie.
+It is `undefined` when the request was not admitted through a session: no rule matched, the room is disabled, or the connector runs in `shadow` mode. Because the connector has already verified the session on this request, the accessor is trustworthy; read it when the **checkout request** is made and store `visitor.rid` / `visitor.qid` with the cart or order row, because the payment confirmation may arrive from a webhook that carries no cookie.
+
+Fastify (`@flowgate/connector-fastify`): `request.flowgate`.
+
+```ts
+app.post("/checkout", async (request) => {
+  const visitor = request.flowgate; // FlowGateVisitor | undefined
+  const order = await createOrder({ flowgateRid: visitor?.rid, flowgateQid: visitor?.qid });
+  return order;
+});
+// later, in the order service, when publishing:
+// data: { roomId: order.flowgateRid, orderId, ...(order.flowgateQid ? { flowgateQid: order.flowgateQid } : userId ? { userId } : {}) }
+```
+
+NestJS (`@flowgate/connector-nestjs`, Express and Fastify platforms): the `@FlowGateVisitor()` parameter decorator (the connector also sets `req.flowgate`).
+
+```ts
+import { FlowGateVisitor } from "@flowgate/connector-nestjs";
+
+@Post("checkout")
+checkout(@FlowGateVisitor() visitor: FlowGateVisitor | undefined) {
+  return this.orders.create({ flowgateRid: visitor?.rid, flowgateQid: visitor?.qid });
+}
+```
+
+Cloudflare Worker (`@flowgate/connector-cloudflare`): the Worker forwards the visitor to the origin as request headers `x-flowgate-visitor-rid`, `x-flowgate-visitor-qid` (only when there is a real qid) and `x-flowgate-visitor-reason`. The Worker removes every incoming `x-flowgate-visitor-*` header before forwarding, so a client cannot spoof them. **The origin must only trust these headers when it is reachable solely through the Worker** (lock it down with Cloudflare Authenticated Origin Pulls, a private tunnel or an IP allow-list); otherwise anyone who can call the origin directly can set them.
+
+```ts
+const rid = req.headers["x-flowgate-visitor-rid"];     // string | undefined
+const qid = req.headers["x-flowgate-visitor-qid"];     // string | undefined: absent when there is no real qid
+```
+
+**When `qid` is `undefined`, there is no queue item to complete, so do not send `flowgateQid`.** Send `userId` instead when the visitor is logged in; if the visitor is anonymous, publish nothing (the event would only be dead-lettered). This covers `reason` = `timeout` (a fail-open pass of a safety-net room: the session carries the pseudo qid `timeout`, which the accessor never exposes) and a missing visitor (the matched URL was not protected). For `reason` = `exempt` (a linked room's pass) send the `roomId` and `qid` from the visitor as usual.
+
+*Fallback (only if you cannot use the accessor, for example an NGINX or custom connector):* parse the session yourself. The session lives in the cookie `flowgate_s_<roomId>` (cookie sessions) or the request header `x-flowgate-session` (native/header sessions); the value is `v1.<kid>.<rid>.<qid>.<iat>.<sv>.<sm>.<rt>.<idh>.<mac>`: ten dot-separated parts. `qid` is the 4th part, `rid` the 3rd and `rt` the 8th. Only do this on a request the connector has already admitted (it verified the MAC), never with a cookie from another source, and treat a `qid` that does not match `^[A-Za-z0-9_-]{16,64}$` (such as the literal `timeout`) as absent. The admission token (`flowgate_token`) is not an option: it exists only on the first request after the queue and the connector strips it with a `302`.
 
 #### `tazkarti.checkout.health`
 

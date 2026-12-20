@@ -1,8 +1,14 @@
-import type { Decision } from "./types.ts";
+import type { Decision, FlowGateVisitor } from "./types.ts";
 
 /** What an adapter must do with the current request. Framework-neutral. */
 export type Outcome =
-  | { kind: "continue"; headers: Record<string, string>; setCookies: string[] }
+  | {
+      kind: "continue";
+      headers: Record<string, string>;
+      setCookies: string[];
+      /** Who was let through (passes backed by a session only); adapters expose it to the app. */
+      visitor?: FlowGateVisitor;
+    }
   | {
       kind: "respond";
       status: number;
@@ -21,6 +27,12 @@ export function outcomeFor(d: Decision): Outcome {
     case "ignore":
       return CONTINUE;
     case "pass":
+      return {
+        kind: "continue",
+        headers: d.responseHeaders,
+        setCookies: d.setCookies,
+        ...(d.visitor ? { visitor: d.visitor } : {}),
+      };
     case "cancel":
       return { kind: "continue", headers: d.responseHeaders, setCookies: d.setCookies };
     case "redirect":

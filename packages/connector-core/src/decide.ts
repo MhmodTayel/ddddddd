@@ -21,6 +21,8 @@ import {
   type ConnectorRequest,
   type Decision,
   type DecisionDetail,
+  type FlowGateVisitor,
+  isRealQid,
   NATIVE_CLIENT_HEADER,
   NATIVE_CLIENT_VALUE,
   type ResponseHeaders,
@@ -168,7 +170,20 @@ const pass = (
     setCookies: [],
     responseHeaders: {},
   },
-): Decision => ({ type: "pass", ...s });
+  visitor?: FlowGateVisitor,
+): Decision => ({ type: "pass", ...s, ...(visitor ? { visitor } : {}) });
+
+/** The visitor behind a session; `qid` only when it is a real queue id (not `"timeout"`). */
+const visitorOf = (
+  rid: string,
+  s: { qid: string; rt: AdmissionReason },
+  via: "cookie" | "header",
+): FlowGateVisitor => ({
+  rid,
+  ...(isRealQid(s.qid) ? { qid: s.qid } : {}),
+  reason: s.rt,
+  via,
+});
 
 // ---------- queue ----------
 /**
@@ -338,10 +353,11 @@ async function doQueue(
     if (room.sessionMode === "s" && own.fields.rt !== "timeout") {
       const d = pass(
         await issueSession(env, rid, room, { ...own.fields, rt: own.fields.rt }, own.via),
+        visitorOf(rid, own.fields, own.via),
       );
       return detail(d, rid, "session");
     }
-    return detail(pass(), rid, "session");
+    return detail(pass(undefined, visitorOf(rid, own.fields, own.via)), rid, "session");
   }
 
   // 3. linked rooms
@@ -356,7 +372,8 @@ async function doQueue(
         { qid: s.fields.qid, rt: EXEMPT_REASON, idh: s.fields.idh },
         s.via,
       );
-      return detail(pass(issued), rid, "session_linked");
+      const visitor = visitorOf(rid, { qid: s.fields.qid, rt: EXEMPT_REASON }, s.via);
+      return detail(pass(issued, visitor), rid, "session_linked");
     }
   }
 
@@ -387,7 +404,11 @@ async function doQueue(
           "token_accepted",
         );
       }
-      return detail(pass(issued), rid, "token_accepted");
+      return detail(
+        pass(issued, visitorOf(rid, { qid: out.claims.qid, rt: out.claims.rt }, via)),
+        rid,
+        "token_accepted",
+      );
     }
     ctx.onEvent?.({ type: "token_rejected", rid, reason: out.reason });
     reason = `token_rejected:${out.reason}`;
@@ -472,7 +493,11 @@ async function safetyNetTryPass(
         { qid: claims.qid, rt: claims.rt, idh },
         via,
       );
-      return detail(pass(issued), rid, "try_pass_pass");
+      return detail(
+        pass(issued, visitorOf(rid, { qid: claims.qid, rt: claims.rt }, via)),
+        rid,
+        "try_pass_pass",
+      );
     }
     failure = "bad_token";
   } else if (out.kind === "queue") {
@@ -493,7 +518,11 @@ async function safetyNetTryPass(
     validityMin: sn.timeoutSessionMin,
     mode: "f",
   });
-  return detail(pass(issued), rid, "try_pass_timeout_open");
+  return detail(
+    pass(issued, visitorOf(rid, { qid: TIMEOUT_QID, rt: "timeout" }, via)),
+    rid,
+    "try_pass_timeout_open",
+  );
 }
 
 async function doCancel(env: Env, rid: string): Promise<DecisionDetail> {

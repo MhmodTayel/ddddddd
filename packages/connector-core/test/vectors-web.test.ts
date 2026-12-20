@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   type ConnectorContext,
   type ConnectorRequest,
+  type Decision,
   decide,
   type FrontApiPort,
   webCrypto,
@@ -71,8 +72,11 @@ describe("decision conformance vectors (WebCrypto)", () => {
         consumed?: string[];
         cancelled?: unknown[];
         tryPass?: Array<{ rid: string; url: string; ua: string; idh?: string }>;
+        visitor?: unknown;
       };
-      expect(decision).toEqual(exp.decision);
+      const { visitor, ...rest } = decision as Decision & { visitor?: unknown };
+      expect(rest).toEqual(exp.decision);
+      expect(visitor).toEqual(exp.visitor);
       expect(
         tryPassCalls.map(({ rid, body }) => ({
           rid,

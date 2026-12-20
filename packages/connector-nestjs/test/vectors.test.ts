@@ -8,6 +8,7 @@ import {
   PLATFORMS,
   startFrontApi,
   startNest,
+  VISITOR_ECHO_HEADER,
   vectors,
 } from "./harness.ts";
 
@@ -16,6 +17,7 @@ type Expect = {
   consumed?: string[];
   cancelled?: unknown[];
   tryPass?: unknown[];
+  visitor?: unknown;
 };
 
 const flowgateHeaders = (h: Record<string, unknown>) =>
@@ -79,6 +81,11 @@ for (const platform of PLATFORMS) {
         for (const [k, v] of Object.entries(headers)) expect(res.headers[k]).toBe(v);
         expect(setCookies(res)).toEqual((d.setCookies as string[] | undefined) ?? []);
         if (d.type === "ignore") expect(flowgateHeaders(res.headers)).toEqual([]);
+        // `@FlowGateVisitor()` reaches the handler exactly when the connector let the request in.
+        if (d.type === "pass" || d.type === "ignore") {
+          const echoed = res.headers[VISITOR_ECHO_HEADER] as string | undefined;
+          expect(echoed ? JSON.parse(echoed) : undefined).toEqual(exp.visitor);
+        }
         expect(front.state.consumed).toEqual(exp.consumed ?? []);
         expect(front.state.cancelled).toEqual(exp.cancelled ?? []);
         expect(front.state.tryPassCalls).toEqual(exp.tryPass ?? []);

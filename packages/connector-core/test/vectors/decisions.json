@@ -1080,6 +1080,11 @@
           "type": "pass",
           "setCookies": [],
           "responseHeaders": {}
+        },
+        "visitor": {
+          "rid": "match-1",
+          "reason": "queue",
+          "via": "cookie"
         }
       }
     },
@@ -1201,6 +1206,11 @@
           "type": "pass",
           "setCookies": [],
           "responseHeaders": {}
+        },
+        "visitor": {
+          "rid": "match-1",
+          "reason": "queue",
+          "via": "cookie"
         }
       }
     },
@@ -1224,6 +1234,11 @@
             "flowgate_s_match-sliding=v1.ik-1.match-sliding.qid-1.1800000200.20.s.queue.._DyXuaDRo8ga_KZHn0hkTgbUuq4cXm1I-mffV-CpROo; Path=/; Max-Age=1200; Domain=.tazkarti.com; Secure; HttpOnly; SameSite=Lax"
           ],
           "responseHeaders": {}
+        },
+        "visitor": {
+          "rid": "match-sliding",
+          "reason": "queue",
+          "via": "cookie"
         }
       }
     },
@@ -1245,6 +1260,11 @@
           "type": "pass",
           "setCookies": [],
           "responseHeaders": {}
+        },
+        "visitor": {
+          "rid": "match-1",
+          "reason": "queue",
+          "via": "header"
         }
       }
     },
@@ -1268,6 +1288,11 @@
             "flowgate_s_match-linked=v1.ik-1.match-linked.qid-9.1800000200.20.f.exempt..SI1qDmJh9URdaa2_tz_4E0HyxG-aqVE9qlZYupP7Ssw; Path=/; Max-Age=1200; Domain=.tazkarti.com; Secure; HttpOnly; SameSite=Lax"
           ],
           "responseHeaders": {}
+        },
+        "visitor": {
+          "rid": "match-linked",
+          "reason": "exempt",
+          "via": "cookie"
         }
       }
     },
@@ -1404,6 +1429,11 @@
             "flowgate_s_match-1=v1.ik-1.match-1.qid-1.1800000200.20.f.queue..nSbkkh8cAGoaQ-tt_mSL3c8Q3aym4SS5si_5XqV0sh0; Path=/; Max-Age=1200; Domain=.tazkarti.com; Secure; HttpOnly; SameSite=Lax"
           ],
           "responseHeaders": {}
+        },
+        "visitor": {
+          "rid": "match-1",
+          "reason": "queue",
+          "via": "cookie"
         }
       }
     },
@@ -1427,6 +1457,11 @@
           "responseHeaders": {
             "x-flowgate-session": "v1.ik-1.match-1.qid-1.1800000200.20.f.queue..nSbkkh8cAGoaQ-tt_mSL3c8Q3aym4SS5si_5XqV0sh0"
           }
+        },
+        "visitor": {
+          "rid": "match-1",
+          "reason": "queue",
+          "via": "header"
         }
       }
     },
@@ -1874,6 +1909,11 @@
           "type": "pass",
           "setCookies": [],
           "responseHeaders": {}
+        },
+        "visitor": {
+          "rid": "match-ident",
+          "reason": "queue",
+          "via": "cookie"
         }
       }
     },
@@ -2142,7 +2182,12 @@
             "url": "https://tazkarti.com/safety/book?x=1",
             "ua": "Mozilla/5.0 vector"
           }
-        ]
+        ],
+        "visitor": {
+          "rid": "match-safety",
+          "reason": "safetynet",
+          "via": "cookie"
+        }
       },
       "shadow": {
         "decision": "pass",
@@ -2183,7 +2228,12 @@
             "url": "https://tazkarti.com/safety/api/seats",
             "ua": "Mozilla/5.0 vector"
           }
-        ]
+        ],
+        "visitor": {
+          "rid": "match-safety",
+          "reason": "safetynet",
+          "via": "header"
+        }
       },
       "shadow": {
         "decision": "pass",
@@ -2305,7 +2355,12 @@
             "url": "https://tazkarti.com/safety/book?x=1",
             "ua": "Mozilla/5.0 vector"
           }
-        ]
+        ],
+        "visitor": {
+          "rid": "match-safety",
+          "reason": "timeout",
+          "via": "cookie"
+        }
       },
       "shadow": {
         "decision": "pass",
@@ -2345,7 +2400,12 @@
             "url": "https://tazkarti.com/safety/book?x=1",
             "ua": "Mozilla/5.0 vector"
           }
-        ]
+        ],
+        "visitor": {
+          "rid": "match-safety",
+          "reason": "timeout",
+          "via": "cookie"
+        }
       },
       "shadow": {
         "decision": "pass",
@@ -2456,7 +2516,12 @@
             "url": "https://tazkarti.com/safety/book?x=1",
             "ua": "Mozilla/5.0 vector"
           }
-        ]
+        ],
+        "visitor": {
+          "rid": "match-safety",
+          "reason": "timeout",
+          "via": "cookie"
+        }
       },
       "shadow": {
         "decision": "pass",
@@ -2489,7 +2554,12 @@
           "setCookies": [],
           "responseHeaders": {}
         },
-        "tryPass": []
+        "tryPass": [],
+        "visitor": {
+          "rid": "match-safety",
+          "reason": "safetynet",
+          "via": "cookie"
+        }
       }
     },
     {
@@ -2518,7 +2588,12 @@
           "setCookies": [],
           "responseHeaders": {}
         },
-        "tryPass": []
+        "tryPass": [],
+        "visitor": {
+          "rid": "match-safety",
+          "reason": "timeout",
+          "via": "cookie"
+        }
       }
     },
     {
@@ -2617,6 +2692,147 @@
           "responseHeaders": {}
         },
         "cancelled": []
+      }
+    },
+    {
+      "name": "visitor: own session with a real qid exposes it",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/m1/book",
+        "headers": {
+          "accept": "text/html"
+        },
+        "cookies": {
+          "flowgate_s_match-1": "v1.ik-1.match-1.Q7mK2xT9bVwL4nR8sD1fGh.1800000140.20.f.queue..-nNqR0CLhagSnF9vjTxvD1hziv1N3U6PwbrdKv_Xvxw"
+        },
+        "isNavigation": true
+      },
+      "expect": {
+        "decision": {
+          "type": "pass",
+          "setCookies": [],
+          "responseHeaders": {}
+        },
+        "visitor": {
+          "rid": "match-1",
+          "qid": "Q7mK2xT9bVwL4nR8sD1fGh",
+          "reason": "queue",
+          "via": "cookie"
+        }
+      }
+    },
+    {
+      "name": "visitor: sliding re-issue keeps the real qid",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/sliding/x",
+        "headers": {
+          "accept": "text/html"
+        },
+        "cookies": {
+          "flowgate_s_match-sliding": "v1.ik-1.match-sliding.Q7mK2xT9bVwL4nR8sD1fGh.1800000140.20.s.queue..fZ90P_tHRX1XOxRBFMY86TiGgovyCzawn0htTrg570k"
+        },
+        "isNavigation": true
+      },
+      "expect": {
+        "decision": {
+          "type": "pass",
+          "setCookies": [
+            "flowgate_s_match-sliding=v1.ik-1.match-sliding.Q7mK2xT9bVwL4nR8sD1fGh.1800000200.20.s.queue..ZAcMztXQ0h3EnY3nVOmpQwfz-b28GMtNXdsAVmIv_GA; Path=/; Max-Age=1200; Domain=.tazkarti.com; Secure; HttpOnly; SameSite=Lax"
+          ],
+          "responseHeaders": {}
+        },
+        "visitor": {
+          "rid": "match-sliding",
+          "qid": "Q7mK2xT9bVwL4nR8sD1fGh",
+          "reason": "queue",
+          "via": "cookie"
+        }
+      }
+    },
+    {
+      "name": "visitor: linked-room exemption carries the real qid with reason exempt",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/linked/x",
+        "headers": {
+          "accept": "text/html"
+        },
+        "cookies": {
+          "flowgate_s_match-1": "v1.ik-1.match-1.Q7mK2xT9bVwL4nR8sD1fGh.1800000140.20.f.queue..-nNqR0CLhagSnF9vjTxvD1hziv1N3U6PwbrdKv_Xvxw"
+        },
+        "isNavigation": true
+      },
+      "expect": {
+        "decision": {
+          "type": "pass",
+          "setCookies": [
+            "flowgate_s_match-linked=v1.ik-1.match-linked.Q7mK2xT9bVwL4nR8sD1fGh.1800000200.20.f.exempt..uqhRI4OfOXWAEgazrHufiZ2ah4CuX3KgcytXfd4z4xU; Path=/; Max-Age=1200; Domain=.tazkarti.com; Secure; HttpOnly; SameSite=Lax"
+          ],
+          "responseHeaders": {}
+        },
+        "visitor": {
+          "rid": "match-linked",
+          "qid": "Q7mK2xT9bVwL4nR8sD1fGh",
+          "reason": "exempt",
+          "via": "cookie"
+        }
+      }
+    },
+    {
+      "name": "visitor: token redemption exposes the token's real qid",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/m1/api/seats?flowgate_token=eyJhbGciOiJFZERTQSIsImtpZCI6ImstMjAyNi0wMSIsInR5cCI6ImZsb3dnYXRlLWFkbStqd3MifQ.eyJyaWQiOiJtYXRjaC0xIiwicWlkIjoiWnAzWWM2SG4wSnFVNWVXZDhBdEItXyIsInJ0IjoicXVldWUiLCJpYXQiOjE4MDAwMDAxMDAsImV4cCI6MTgwMDAwMDIyMCwidGd0IjoiaHR0cHM6Ly90YXprYXJ0aS5jb20vbTEvYXBpL3NlYXRzIiwic3YiOjIwLCJzbSI6ImYiLCJqdGkiOiJKeWdwS2lzc0xTNHZNREV5TXpRMU5nIn0.97K76qxnKHZZdrneqqpOKLuWIMlLT9rz6y-hP1Hs2mmBElZ2Qy-7Gd3_MPVCSgGVKZsxws4vc-KmlyjlTwm3CQ",
+        "headers": {
+          "accept": "application/json"
+        },
+        "cookies": {},
+        "isNavigation": false
+      },
+      "expect": {
+        "decision": {
+          "type": "pass",
+          "setCookies": [
+            "flowgate_s_match-1=v1.ik-1.match-1.Zp3Yc6Hn0JqU5eWd8AtB-_.1800000200.20.f.queue..FrSS9u7KJNy8WjiAiNGuJTNaudssaN6rDldpig8K13A; Path=/; Max-Age=1200; Domain=.tazkarti.com; Secure; HttpOnly; SameSite=Lax"
+          ],
+          "responseHeaders": {}
+        },
+        "visitor": {
+          "rid": "match-1",
+          "qid": "Zp3Yc6Hn0JqU5eWd8AtB-_",
+          "reason": "queue",
+          "via": "cookie"
+        }
+      }
+    },
+    {
+      "name": "visitor: native token redemption reports via=header",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/m1/api/seats",
+        "headers": {
+          "accept": "application/json",
+          "x-flowgate-client": "native",
+          "x-flowgate-token": "eyJhbGciOiJFZERTQSIsImtpZCI6ImstMjAyNi0wMSIsInR5cCI6ImZsb3dnYXRlLWFkbStqd3MifQ.eyJyaWQiOiJtYXRjaC0xIiwicWlkIjoiWnAzWWM2SG4wSnFVNWVXZDhBdEItXyIsInJ0IjoicXVldWUiLCJpYXQiOjE4MDAwMDAxMDAsImV4cCI6MTgwMDAwMDIyMCwidGd0IjoiaHR0cHM6Ly90YXprYXJ0aS5jb20vbTEvYXBpL3NlYXRzIiwic3YiOjIwLCJzbSI6ImYiLCJqdGkiOiJLQ2txS3l3dExpOHdNVEl6TkRVMk53In0.rMD2RXo_p1tkYtxGuOzu-h6f1nG4lXN20GvIRwoQcFrBuOIwZ4BoTNG0H8zQnNbvPoGAvdSYn6X3OjaZMym7AA"
+        },
+        "cookies": {},
+        "isNavigation": false
+      },
+      "expect": {
+        "decision": {
+          "type": "pass",
+          "setCookies": [],
+          "responseHeaders": {
+            "x-flowgate-session": "v1.ik-1.match-1.Zp3Yc6Hn0JqU5eWd8AtB-_.1800000200.20.f.queue..FrSS9u7KJNy8WjiAiNGuJTNaudssaN6rDldpig8K13A"
+          }
+        },
+        "visitor": {
+          "rid": "match-1",
+          "qid": "Zp3Yc6Hn0JqU5eWd8AtB-_",
+          "reason": "queue",
+          "via": "header"
+        }
       }
     }
   ],
