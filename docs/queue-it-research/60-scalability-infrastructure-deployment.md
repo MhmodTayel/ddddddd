@@ -70,7 +70,7 @@ flowchart TB
 
 | Need | Cloud design (rev 2) | On-prem choice (rev 3) | Notes |
 |---|---|---|---|
-| Room Redis | Managed Multi-AZ primaries | **Valkey (or Redis OSS) + Sentinel on Kubernetes**, via an operator; one primary + one replica per room instance, in different failure domains; 3 Sentinels per pool | Dedicated nodes, no CPU limits (avoid throttling), `min-replicas-to-write 1`; AOF `everysec` on replicas only; anti-affinity by rack |
+| Room Redis | Managed Multi-AZ primaries | **Valkey (or Redis OSS) + Sentinel on Kubernetes**, via an operator; one primary + one replica per room instance (**two replicas for on-sale and mega-room instances**, wave 4 drill finding #83), in different failure domains; 3 Sentinels per pool | Dedicated nodes, no CPU limits (avoid throttling), `min-replicas-to-write 1`; AOF `everysec` on replicas only; anti-affinity by rack |
 | PostgreSQL | Managed HA | **Patroni or CloudNativePG**: primary + synchronous standby + optional read replica | etcd/Kubernetes as the DCS; backups to object storage (WAL archiving) |
 | Keys | Cloud KMS | **HashiCorp Vault** (transit), backed by an HSM if the DC has one (D18) | Ed25519 signing in the Front API with keys from Vault; rotation unchanged |
 | Object storage | Cloud bucket | **S3-compatible on-prem** (MinIO or Huawei OceanStor) | Snapshot mirror, archives, PG backups |

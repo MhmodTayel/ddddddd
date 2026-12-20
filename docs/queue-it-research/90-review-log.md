@@ -280,3 +280,32 @@ Merged `@flowgate/connector-nestjs` (Express and Fastify platforms, 222 tests), 
 | 78 | A room pinned to an unconfigured instance gives admin 500 | minor | Accepted: the admin API refuses to pin to unknown instances, so this only follows a config removal; Controller logs and skips the room |
 | 79 | Front API `/state` for an unknown room now 404 (was 503) | note | Accepted: correct per contract |
 | 80 | Shared dev database accumulates test rooms; every local Controller restores them all | note | Accepted for dev (production: one database per environment); e2e cleanup can be added later |
+
+## Wave 4 review: HA, drills, load, monitoring + architect fixes (2026-12-20)
+
+Merged the local Sentinel topology (`pnpm infra:ha:up`), the gated Sentinel failover test, the
+Valkey-kill and controller-kill drills, k6 scripts, queue-page runtime `config.json`, and Helm
+ServiceMonitors / PrometheusRule (9 alerts) / two Grafana dashboards.
+
+**Architect-run drill after fixes #81/#82 (Valkey primary killed, two runs):** all 7 invariants pass —
+θ monotone; only 503s during the gap; recovery 8.1 s and 19.5 s (election 3.35 s); `/readyz` stays 200;
+θ advances after recovery; 6/6 held eligible tickets redeem; no qid admitted twice (93–95 redeems checked
+against PostgreSQL). Controller-kill drill (builder-run): takeover 3.3 s with lease TTL 3 s, 0 failures.
+Local k6 smoke: 92,882 requests, 0 failures, enqueue p99 12.8 ms (one VM — not a capacity result).
+
+| # | Finding | Severity | Resolution |
+|---|---------|----------|------------|
+| 81 | An enqueue acknowledged just before a primary crash is lost; redeem rejected the visitor's valid signed ticket | **major** | **Fixed by architect**: `redeem.lua` rebuilds a missing item from the verified, unexpired ticket (still one atomic call; `rebuilt` counter). Trade-off: an item cancelled and then lost comes back (rare, accepted). WAIT in the enqueue path was rejected: it would add a second round trip |
+| 82 | `/readyz` pinged every Valkey instance and PostgreSQL: one failed instance would pull every pod out of service, taking down rooms on healthy instances | **major (blast radius)** | **Fixed by architect**: readiness = the room directory can answer; rooms on a failed instance fail closed per request. Drill invariant corrected and a test added |
+| 83 | With one replica and `min-replicas-to-write 1`, a promoted primary refuses writes until the old node resyncs (8–19 s gap) | design | **Decision**: two replicas for on-sale / mega-room instances (doc 60 updated); one replica stays acceptable for small rooms. RTO target ≤ 30 s holds in both drills |
+| 84 | Design-point load test needs a PoW solver at scale | open | Go-live gate on real hardware (precomputed solutions per challenge batch) |
+
+## Wave 5 review: access rules, abuse analytics, identity (architect) — 2026-12-20
+
+| # | Finding | Severity | Resolution |
+|---|---------|----------|------------|
+| 85 | `RoomInfo.captcha` cannot say "a rule may demand CAPTCHA" | minor | Accepted workaround: `/info` returns the site key whenever a `challenge` rule exists; the admin API should require a site key on rooms targeted by `challenge` rules (wave 5 console/API follow-up) |
+| 86 | A rule republish that fails for one room is only logged | major | Open → wave 6: surface per-room republish failures in the response and retry in the background like room publishes |
+| 87 | 200 rules per tenant cap (every rule rides in every snapshot) | note | Accepted |
+| 88 | `challenge` rules are enforced at enqueue only (challenge has no captcha input) | minor | Accepted: enqueue is the gate that matters |
+| 89 | Identity binding: most of it already existed (JWT, dedupe by idh, connector check, vectors) | note | Builder added the end-to-end test and documentation |
