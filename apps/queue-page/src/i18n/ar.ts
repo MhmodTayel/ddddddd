@@ -10,7 +10,7 @@ function arMinutes(n: number, f: string): string {
 export const ar: Copy = {
   pageTitle: "فلوجيت · غرفة انتظار تذكرتي",
   forTazkarti: "لتذكرتي",
-  poweredBy: "بدعم من Flowgate",
+  poweredBy: "بدعم من FlowGate",
   switchLang: "English",
   switchLangLabel: "التبديل إلى الإنجليزية",
   brandAria: "فلوجيت لتذكرتي",

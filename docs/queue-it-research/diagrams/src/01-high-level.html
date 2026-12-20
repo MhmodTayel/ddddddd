@@ -1,8 +1,8 @@
 <!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="diagram.css"><script src="wires.js"></script>
 <style>.w170{width:170px}.w230{width:235px}.w250{width:255px}</style></head><body>
 <div id="canvas" style="padding-right:90px">
-<h1>Flowgate — High-Level Architecture</h1>
-<div class="sub">Flowgate · revision 3 (approved 2026-12-20) · out-of-band, redirect-based waiting room with a separate data plane and control plane</div>
+<h1>FlowGate — High-Level Architecture</h1>
+<div class="sub">FlowGate · revision 3 (approved 2026-12-20) · out-of-band, redirect-based waiting room with a separate data plane and control plane</div>
 <div class="row" style="gap:80px;align-items:flex-start;margin-top:40px">
   <div class="zone z-user col" style="margin-top:110px"><div class="zt">Visitors</div>
     <div class="box c-user w170" id="br"><b>Web browser</b><small>queue page SPA, cookies</small></div>
@@ -13,7 +13,7 @@
   <div class="col" style="gap:60px">
     <div class="zone z-tz" id="tzz"><div class="zt">Tazkarti ecosystem (existing)</div>
       <div class="row" style="gap:120px;align-items:center">
-        <div class="box c-tz w230" id="con"><b>Flowgate Connector</b><small>app middleware (Fastify / NestJS plugin)<br>trigger match · local token &amp; cookie check<br>no network call per request</small></div>
+        <div class="box c-tz w230" id="con"><b>FlowGate Connector</b><small>app middleware (Fastify / NestJS plugin)<br>trigger match · local token &amp; cookie check<br>no network call per request</small></div>
         <div class="box c-tz w230" id="bk"><b>Booking · Checkout · Inventory</b><small>NestJS / Fastify services<br>(protected origin)</small></div>
         <div class="col" style="gap:18px">
           <div class="box c-tz" style="width:200px" id="auth"><b>Tazkarti Auth</b><small>JWT / JWKS (identity binding)</small></div>
@@ -28,13 +28,13 @@
     </div>
   </div>
 
-  <div class="zone z-dp col" style="margin-top:300px;gap:30px"><div class="zt">Flowgate Data plane — hot path</div>
+  <div class="zone z-dp col" style="margin-top:300px;gap:30px"><div class="zt">FlowGate Data plane — hot path</div>
     <div class="box c-dp w250" id="fa"><b>Front API</b><small>challenge · enqueue · redeem · try-pass · cancel<br>stateless, Ed25519 signer</small></div>
     <div class="box c-dp w250" id="fc"><b>Flow Controller</b><small>fenced lease per room · 1 s tick<br>θ eligibility + redeem token bucket</small></div>
     <div class="box c-red db w250" id="rr"><b>Room Redis</b><small>Valkey primary + replica per room (Sentinel)<br>atomic Lua enqueue / redeem</small></div>
   </div>
 
-  <div class="zone z-cp col" style="gap:22px"><div class="zt">Flowgate Control plane</div>
+  <div class="zone z-cp col" style="gap:22px"><div class="zt">FlowGate Control plane</div>
     <div class="box c-cp w230" id="adm"><b>Admin API + UI</b><small>NestJS · RBAC · SSO · audit · live ops</small></div>
     <div class="box c-cp w230" id="pub"><b>Config Publisher</b><small>versioned, signed snapshots</small></div>
     <div class="box c-cp w230" id="kms"><b>Key service</b><small>Vault (on-prem) · Ed25519 keys · JWKS</small></div>

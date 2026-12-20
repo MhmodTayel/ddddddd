@@ -1,6 +1,6 @@
-# 45 — Flowgate UI/UX Design (HeroUI)
+# 45 — FlowGate UI/UX Design (HeroUI)
 
-> **Flowgate** = traffic **flow** through a **gate**: Tazkarti's own waiting room. This doc is the UX specification for its three interfaces. Stack and evidence: [ADR-0017](adr/ADR-0017-ui-stack-heroui.md). Every component named here is from the **HeroUI v3 docs** (`@heroui/react@3.2.9`) and is used with its documented compound API.
+> **FlowGate** = traffic **flow** through a **gate**: Tazkarti's own waiting room. This doc is the UX specification for its three interfaces. Stack and evidence: [ADR-0017](adr/ADR-0017-ui-stack-heroui.md). Every component named here is from the **HeroUI v3 docs** (`@heroui/react@3.2.9`) and is used with its documented compound API.
 >
 > The mockups below were rendered with the real HeroUI components. They are **design artefacts**, not production code.
 
@@ -8,7 +8,7 @@
 
 | Element | Choice |
 |---|---|
-| Name | **Flowgate**, written in Latin letters in **both** Arabic and English interfaces (your decision, 2026-12-20: no Arabic transliteration). Shown as "Flowgate for Tazkarti" / "Flowgate لتذكرتي" on the queue page. |
+| Name | **FlowGate**, written in Latin letters in **both** Arabic and English interfaces (your decision, 2026-12-20: no Arabic transliteration). Shown as "FlowGate for Tazkarti" / "FlowGate لتذكرتي" on the queue page. |
 | Mark | A gate (two pillars + lintel) in the accent colour, with three dots flowing through it in success green: traffic passing the gate |
 | Accent | Indigo `oklch(0.52 0.2 272)` light / `oklch(0.7 0.15 272)` dark: the gate, calm and trustworthy |
 | "Go" colour | HeroUI `--success` green, only for admission ("It's your turn", the live dot) |

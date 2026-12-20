@@ -10,7 +10,7 @@ flowchart LR
   subgraph SemiTrusted["Tazkarti apps (connector)"]
     C[Connector: holds JWKS (public) + integration HMAC key]
   end
-  subgraph Trusted["Flowgate data plane"]
+  subgraph Trusted["FlowGate data plane"]
     F[Front API: holds Ed25519 signing keys (ticket/admission)]
     R[(Redis)]
   end
@@ -40,7 +40,7 @@ flowchart LR
 | **Replay / sharing** | Reusing an admission token or sharing a session cookie | Admission `exp` ≤ 120 s. **Single-use `jti` consumed server-side** at first use (anonymous on-sale rooms). **Identity binding** (`idh` checked against the logged-in user). Optional IP-prefix binding. Max redirects per qid. `Referrer-Policy: no-referrer` on the target. Cancel after purchase. **Limitation:** in anonymous rooms, a session cookie copied to another device stays valid for its session; only identity binding fully prevents this. |
 | **Queue skipping** | Going straight to the target URL | Server or edge connector (never JS-only for on-sales); every protected route is covered by triggers (verified with a route-coverage test) |
 | **Bots / scalping** | Mass enqueue, many identities | PoW (adaptive), Turnstile/CAPTCHA, identity required for hot rooms (KYC'd accounts if available), per-IP/ASN/datacenter rules, randomized pre-queue (removes timing advantage), abuse analytics |
-| **Sybil identities** | Farms of Tazkarti accounts | Out of Flowgate's scope but central: account-creation controls (phone/ID verification) in Tazkarti Auth. 🔶 policy decision. |
+| **Sybil identities** | Farms of Tazkarti accounts | Out of FlowGate's scope but central: account-creation controls (phone/ID verification) in Tazkarti Auth. 🔶 policy decision. |
 | **DoS on the data plane** | Floods on enqueue or redeem | CDN/WAF in front; PoW gate before any Redis write; per-IP token buckets at the edge; enqueue is idempotent per identity; cells isolate rooms |
 | **Info disclosure** | PII in tokens | Only hashes (`idh`, `iph`), peppered with HMAC; no PII in Redis; archives in PostgreSQL protected by row-level access; logs scrubbed |
 | **Open redirect** | `t=` parameter abused | The target is a **signed target reference** created by the connector. It is carried in the ticket and the admission token, and **always re-checked against the room's allowlist at redeem**, never a raw URL. Queue-it uses `TargetUrlValidationRegex`. |
@@ -92,6 +92,6 @@ flowchart LR
 | Integrity | None trusted | Everything is signed or verified server-side |
 
 ## 6. Privacy and compliance notes
-- Data minimization: no names, emails or phone numbers in Flowgate. Identity is an HMAC hash.
+- Data minimization: no names, emails or phone numbers in FlowGate. Identity is an HMAC hash.
 - Retention: Redis items expire 24 h after the room ends. Archives are kept for 90 days (🔶 for disputes), then aggregated.
 - Cookies: essential/functional (waiting-room operation). Confirm with Tazkarti legal under Egypt's Personal Data Protection Law (Law 151/2020).

@@ -37,5 +37,5 @@ Format: each ADR has these sections:
 | [0014](ADR-0014-layered-bot-defense-identity-binding.md) | Layered bot defence with identity-bound queue places | Accepted |
 | [0015](ADR-0015-on-prem-hosting-and-edge.md) | On-prem Huawei DC on Kubernetes, Cloudflare edge, self-run Valkey/Sentinel | Accepted |
 | [0016](ADR-0016-native-mobile-queue.md) | Native mobile queue screens over the same Front API | Accepted |
-| [0017](ADR-0017-ui-stack-heroui.md) | UI stack: HeroUI v3 (web) and HeroUI Native (mobile); product name Flowgate | Accepted |
+| [0017](ADR-0017-ui-stack-heroui.md) | UI stack: HeroUI v3 (web) and HeroUI Native (mobile); product name FlowGate | Accepted |
 | [0018](ADR-0018-configurable-waiting-room-layouts.md) | Configurable waiting-room layouts: theme, drag-and-drop blocks, sanitized HTML templates (no customer JS) | Accepted |

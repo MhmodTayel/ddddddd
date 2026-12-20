@@ -2,7 +2,7 @@
 **Status:** Accepted (your requirement, 2026-12-20) · **Date:** 2026-12-20
 
 ## Context
-You asked for the waiting-room UI to be **configurable from the Flowgate admin dashboard, as Queue-it does it**, in two ways: uploading an HTML template, or building the page with **drag-and-drop components**, uploading a logo and a background image, and writing the texts.
+You asked for the waiting-room UI to be **configurable from the FlowGate admin dashboard, as Queue-it does it**, in two ways: uploading an HTML template, or building the page with **drag-and-drop components**, uploading a logo and a background image, and writing the texts.
 
 What Queue-it does:
 
@@ -20,7 +20,7 @@ A room's look is a **`LayoutDoc`**: a versioned JSON document, immutable once pu
 
 The admin console offers three authoring modes, and all of them produce the same document:
 
-1. **Theme mode** (the default; most rooms). The Flowgate layout from doc 45, plus:
+1. **Theme mode** (the default; most rooms). The FlowGate layout from doc 45, plus:
    - brand tokens: accent and surface colours for light and dark, corner radius, and a font from an allowlist;
    - a logo (light and dark), favicon and background image (fit, position, overlay and blur);
    - **copy overrides** for every visible text, in Arabic and English, with typed placeholders (`{usersAhead}`, `{eta}`, …).

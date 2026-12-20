@@ -22,17 +22,17 @@ td.arw{width:22px;border-left:none;border-right:none;text-align:center;color:#3e
 .kv div:nth-child(odd){font-family:Consolas,monospace;font-size:11.5px;font-weight:700}
 </style></head><body>
 <div id="canvas">
-<h1>Flowgate — Low-Level Architecture</h1>
+<h1>FlowGate — Low-Level Architecture</h1>
 <div class="sub">Components, endpoints, atomic Redis scripts, keys and tables · revision 3 (approved 2026-12-20) · names match docs 30 and 40</div>
 
-<div class="sec z-tz" style="border-color:#d0bfff"><div class="zt">A · Flowgate Connector — runs inside Tazkarti apps as Fastify / NestJS middleware (D4) · zero network calls on the hot path</div>
+<div class="sec z-tz" style="border-color:#d0bfff"><div class="zt">A · FlowGate Connector — runs inside Tazkarti apps as Fastify / NestJS middleware (D4) · zero network calls on the hot path</div>
  <div class="pipe">
   <div class="box c-tz"><b>1 · Match triggers</b><small>signed integration config, pulled every 60 s<br><span class="mono">GET /v1/integrations/{iid}/config</span> (ETag)<br>no match → pass through</small></div><div class="ar">→</div>
   <div class="box c-tz"><b>2 · Session cookie?</b><small><span class="mono">flowgate_s_{rid}</span> HMAC, fixed / sliding<br>valid → <b style="display:inline">pass</b></small></div><div class="ar">→</div>
   <div class="box c-tz"><b>3 · <span class="mono">?flowgate_token</span> present?</b><small>verify Ed25519 with cached JWKS (<span class="mono">kid</span>)<br>check <span class="mono">rid · tgt · exp ≤ 120 s</span><br><span class="mono">idh</span> = hash(logged-in user)</small></div><div class="ar">→</div>
   <div class="box c-tz"><b>4 · Single-use (optional)</b><small><span class="mono">POST /v1/admissions/{jti}/consume</span><br>204 first time · 409 replay</small></div><div class="ar">→</div>
   <div class="box c-tz"><b>5 · Admit</b><small>set <span class="mono">flowgate_s_{rid}</span>, strip token (302 to clean URL), pass to Booking</small></div><div class="ar">⇢</div>
-  <div class="box c-user"><b>else · Send to queue</b><small>302 → <span class="mono">queue.tazkarti.com/{rid}?t=signedTarget</span><br>AJAX: 200 + <span class="mono">X-Flowgate-Redirect</span><br>native app API: 403 + <span class="mono">X-Flowgate-Queue</span></small></div>
+  <div class="box c-user"><b>else · Send to queue</b><small>302 → <span class="mono">queue.tazkarti.com/{rid}?t=signedTarget</span><br>AJAX: 200 + <span class="mono">X-FlowGate-Redirect</span><br>native app API: 403 + <span class="mono">X-FlowGate-Queue</span></small></div>
  </div>
  <div class="out"><span class="tag">Dormant safety-net rooms only: <span class="mono">POST /try-pass</span> with 3 s timeout → <b>fail open</b></span><span class="tag">Active rooms: Front API unreachable → <b>fail closed</b> (stay queued)</span></div>
 </div>

@@ -1,6 +1,6 @@
 # 00 — Executive Summary
 
-**Status:** research complete. **Architecture revision 3 approved on 2026-12-20**; decisions D1–D20 resolved. The product is named **Flowgate**; its UI uses **HeroUI** ([doc 45](45-ui-ux-design.md)). **No implementation has been done; it starts only on your explicit go-ahead.**
+**Status:** research complete. **Architecture revision 3 approved on 2026-12-20**; decisions D1–D20 resolved. The product is named **FlowGate**; its UI uses **HeroUI** ([doc 45](45-ui-ux-design.md)). **No implementation has been done; it starts only on your explicit go-ahead.**
 
 ## What Queue-it is, architecturally
 
@@ -19,7 +19,7 @@ Queue-it is a **redirect-based, out-of-band waiting room**. It is not a proxy. I
   - **Regions:** eu-west-1, us-west-2, ap-northeast-1 and sa-east-1.
 - **Still unknown or our inference** (labelled with confidence in [doc 10](10-queue-it-architecture-reconstruction.md)): the DynamoDB schema, how numbers are generated, the exact safety-net formula, and DR for live queue state.
 
-## What we propose: Flowgate, Tazkarti's own waiting room
+## What we propose: FlowGate, Tazkarti's own waiting room
 
 We keep Queue-it's proven principles and improve where the evidence shows weaknesses:
 

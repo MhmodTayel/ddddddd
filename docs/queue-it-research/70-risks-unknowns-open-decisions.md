@@ -33,7 +33,7 @@
 | D17 | Cloudflare plan and origin | **Cloudflare Enterprise** (or the lowest plan that allows a 1 s edge TTL and the needed rate limiting, confirmed in spike 2); origin reached through **Cloudflare Tunnel**, with an IP allowlist + Authenticated Origin Pulls as the fallback | Spike 2 confirms the plan features |
 | D18 | On-prem capacity and platform services | **Dedicated data-plane node pool sized for peak + 50 %**; **Vault** (with HSM if the DC has one); **MinIO** (or OceanStor if already available) for S3-compatible storage | Spike 5 measures node headroom, uplink and ingress throughput |
 | D19 | Mobile abuse controls | **App attestation** (Google Play Integrity, Apple App Attest) + login for hot rooms; **lower PoW difficulty** for attested apps | Shared with the app teams with ADR-0016 |
-| D20 | UI stack and product name | **Product name: Flowgate** (first chosen as "Gatra", renamed to Flowgate the same day). **UI: HeroUI v3** for the web queue page and admin console; **HeroUI Native** for the native queue screens if the apps are built with React Native / Expo. **Open:** whether the apps use React Native is not known yet (2026-12-20). The Arabic name is **Flowgate** in Latin letters (no transliteration). | ADR-0017, doc 45 |
+| D20 | UI stack and product name | **Product name: FlowGate** (first chosen as "Gatra", renamed to FlowGate the same day). **UI: HeroUI v3** for the web queue page and admin console; **HeroUI Native** for the native queue screens if the apps are built with React Native / Expo. **Open:** whether the apps use React Native is not known yet (2026-12-20). The Arabic name is **FlowGate** in Latin letters (no transliteration). | ADR-0017, doc 45 |
 
 ## 2. Architectural risks
 
@@ -45,7 +45,7 @@
 | Node.js tail latency under burst | M | M | Benchmark gate; Go fallback (ADR-0004) |
 | The CDN caches `/state` incorrectly (too long or per-user variance) | L | H | Single cache key per room; `max-age=1`; signed state with version; tests |
 | Clock skew between controller and Front API nodes affects the validity window | L | M | Controller timestamps are used everywhere (thetalog); NTP; tolerance margins |
-| Bots with valid Tazkarti accounts (account farms) | H | H | Account-creation hardening (outside Flowgate); PoW and CAPTCHA; analytics; per-identity limits |
+| Bots with valid Tazkarti accounts (account farms) | H | H | Account-creation hardening (outside FlowGate); PoW and CAPTCHA; analytics; per-identity limits |
 | Over-admission | L | M | The redeem token bucket hard-caps admissions regardless of θ or compensation |
 | Connector coverage gaps (an unprotected route lets visitors skip the queue) | M | H | Route-coverage test in CI; deny-by-default trigger on booking paths |
 | Operational complexity (new controller, cells) | M | M | Runbooks, game days, phased rollout behind a feature flag |
