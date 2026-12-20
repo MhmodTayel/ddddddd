@@ -42,9 +42,12 @@ the same idempotency key therefore returns the same place; any other replay fail
 KEYS: 1 state, 2 item, 3 cohort, 4 thetalog, 5 bucket
 ARGV: 1 qid, 2 ticketK ("" when the ticket carries `ke` and the API has not decrypted it), 3 validityMs, 4 maxRedirects,
 5 rebuildTtlMs ("" = never rebuild), 6 tgt (wave 4, review #81), 7 cap, 8 sessionMs,
-9 enqAtMs (wave 7, review #124: optional trailing; epoch ms, "" = none)
+9 enqAtMs (wave 7, review #124: optional trailing; epoch ms, "" = none), 10 outcomesMaxLen (review H11, default 100000)
+KEYS (appended, review H11): 7 outcomes (`flowgate:{R}:outcomes` stream)
 
-1. phase: nil → `ROOM_NOT_FOUND`; `paused` → `ROOM_PAUSED`; `post` → `ROOM_ENDED`; `pre`/`idle`/`dormant` → `NOT_YET_ELIGIBLE`.
+1. phase: nil → `ROOM_NOT_FOUND`; `paused` → `ROOM_PAUSED`; `post` → `ROOM_ENDED`; `pre`/`idle` → `NOT_YET_ELIGIBLE`.
+   **`dormant` (review H15)** is handled like `queue`: a safety-net room that deactivated still lets a visitor who was
+   already eligible (`k ≤ θ`, still valid) redeem; anyone else gets `NOT_YET_ELIGIBLE` from step 4.
 2. Item missing: if rebuildTtlMs = "" or ticketK = "" → `INVALID_TICKET`. Otherwise **rebuild from the signed
    ticket** (the API has verified its signature and expiry, so the item was lost to a failover or wipe):
    `HSET item k=ticketK ph=(pre|q) status=waiting redirects=0 tgt rebuilt=1` plus `enqAt=enqAtMs` when given (#124: the
@@ -57,13 +60,20 @@ ARGV: 1 qid, 2 ticketK ("" when the ticket carries `ke` and the API has not decr
 3. status `cancelled` → `CANCELLED`; `blocked` → `BLOCKED_BY_RULE`; `completed` → `ALREADY_USED`.
    `waiting` and `redeemed` continue (re-redeem = "token lost" fallback).
 4. `theta = HGET state theta`. If `k > theta` → `{"NOT_YET_ELIGIBLE","theta",theta}`.
-5. `tEligible` = member (tick ms) of `ZRANGEBYSCORE thetalog k +inf WITHSCORES LIMIT 0 1`. None → `ELIGIBILITY_EXPIRED`.
-   `start = max(tEligible, lastResumeAt or 0)`. If `nowMs - start > validityMs` → `ELIGIBILITY_EXPIRED`.
+5. First thetalog entry with score ≥ k (`ZRANGEBYSCORE thetalog k +inf WITHSCORES LIMIT 0 1`). None → `ELIGIBILITY_EXPIRED`.
+   **Validity (review H6)** counts elapsed queue time, not time since the last resume:
+   `elapsedValidMs = (nowMs − tEligible) − (pausedTotalMs_now − pausedTotalMs_at_tEligible)`; if it is
+   `> validityMs` → `ELIGIBILITY_EXPIRED`. `tEligible` and `pausedTotalMs_at_tEligible` come from the thetalog member
+   `"<tickMs>:<pausedTotalMs>"` (see tick.lua); `pausedTotalMs_now` is the state field (the room is in `queue`/`dormant`
+   here, so it is current). A pause therefore extends the window by exactly its length, and a resume never revives
+   an expired window. A **legacy** member (just `"<tickMs>"`, written before H6) keeps the old rule
+   `nowMs − max(tEligible, lastResumeAt or 0)`.
 6. If redirects ≥ maxRedirects → `MAX_REDIRECTS`.
 7. Bucket: if `tokens < 1` → `{"RATE_LIMITED","retryAfterMs", ceil((1-tokens)/ratePerMs)}`, using bucket field
    `ratePerMs` (default 1000 ms when it is 0). Otherwise `HINCRBYFLOAT bucket tokens -1`.
 8. `HINCRBY item redirects 1`. If status was `waiting`: `HSET item status redeemed`, `HINCRBY state redeemed 1`,
-   and return `first=1`.
+   and return `first=1`, and `XADD outcomes MAXLEN ~ outcomesMaxLen * qid <qid> status redeemed redirects <n> at <nowMs>`
+   (review H11: durable outcome record on the room's own instance, same Lua call; the controller drains it).
 9. Return `{"OK","k",k,"redirects",n,"first",0|1}`.
 
 ## lease.lua (acquire or renew the controller lease)
@@ -86,15 +96,18 @@ ARGV: 1 controllerId, 2 epoch, 3 advanceN (non-negative integer: positions to ma
    `HSET state epoch epoch`.
 2. Phase command (only valid transitions; others → `{"BAD_REQUEST","reason","transition"}`):
    - idle→pre; idle→queue; pre→queue (**T0**: `HSET phase queue t0At now cohortN=ZCARD cohort` atomically);
-   - queue→paused (`pausedAt = now`); paused→queue (`lastResumeAt = now`, `pausedTotalMs += now - pausedAt`);
+   - queue→paused (`pausedAt = now`); paused→queue (`lastResumeAt = now`, `pausedTotalMs += now - pausedAt`;
+     `pausedTotalMs` is a monotonically increasing integer, ms spent in `paused`, Redis `TIME`);
    - any → post; idle↔dormant; dormant→queue.
 3. Advance (only when phase = `queue` and advanceN > 0):
    - `a = min(advanceN, cohortN - admittedCohort)`. If a > 0: `admittedCohort += a`;
      `candidate = score of ZRANGE cohort (admittedCohort-1) (admittedCohort-1) WITHSCORES`.
    - remaining `n = advanceN - a`. If n > 0: `b = min(n, (GET seq or 0) - admittedSeq)`; `admittedSeq += b`;
      if admittedSeq > 0 then `candidate = FIFO_BASE + admittedSeq`.
-   - `theta = max(theta, candidate)` (monotonic). If theta increased: `ZADD thetalog theta nowMs`
-     (member = nowMs as string, score = theta), then `ZREMRANGEBYRANK thetalog 0 -(maxLogEntries+1)`.
+   - `theta = max(theta, candidate)` (monotonic). If theta increased: `ZADD thetalog theta "<nowMs>:<pausedTotalMs>"`
+     (score = theta; review H6: member = Redis-TIME ms and the state's `pausedTotalMs` at that moment, both
+     integers, so validity can subtract the pause time elapsed since θ reached k), then
+     `ZREMRANGEBYRANK thetalog 0 -(maxLogEntries+1)`.
    - Edge case: when the cohort is fully admitted and FIFO is empty, theta stays put.
 4. Bucket: `tokens = min(cap, tokens + refillTokens)`; `HSET bucket tokens cap refilledAt=now ratePerMs`.
 5. `HSET state updatedAt now`. Return `{"OK", <all state fields as k/v>, "tokens", tokens, "seq", seqValue}`.
@@ -104,7 +117,7 @@ ARGV 9 `autoPreAtMs`, 10 `autoT0AtMs`, 11 `autoEndAtMs` (epoch ms from the room 
 Evaluated with Redis TIME **before** step 2 and only when ARGV 7 is "": idle and now ≥ autoPreAtMs → pre;
 (idle or pre) and now ≥ autoT0AtMs → queue (the T0 transition, same fields as above); phase ∉ {post} and
 now ≥ autoEndAtMs → post. At most one automatic transition per tick, except idle→queue when both pre and T0
-are due. Step 5 also does `HINCRBY state sv 1` and returns it as `sv` (the RoomStateDoc `v`).
+are due. Step 5 also does `HINCRBY state sv 1` and returns it as `sv` (the RoomStateDoc `v`; floored by restore, review H5).
 
 ## consume.lua (single-use admission)
 
@@ -112,9 +125,10 @@ KEYS: 1 `jti:{jti}` ARGV: 1 ttlMs → `SET NX PX`: OK → `{"OK"}`, exists → `
 
 ## cancel.lua
 
-KEYS: 1 state, 2 item ARGV: 1 reason (`cancelled` | `completed` | `blocked`)
+KEYS: 1 state, 2 item, 3 outcomes (review H11) ARGV: 1 reason (`cancelled` | `completed` | `blocked`), 2 qid, 3 outcomesMaxLen (default 100000)
 
 - Item missing → `INVALID_TICKET`. Otherwise `HSET status reason`; `HINCRBY state cancelled 1` when reason = cancelled.
+  When the status actually changed (`old ≠ reason`): `XADD outcomes MAXLEN ~ max * qid <qid> status <reason> redirects <item redirects> at <nowMs>`.
   Return `{"OK","previous",oldStatus}`.
 
 ## rank.lua (exact users ahead; rate-limited by the API)
@@ -127,12 +141,25 @@ KEYS: 1 state, 2 item, 3 cohort, 4 seq
 
 ## restore.lua (DR / failover floor, doc 60 §1.2)
 
-KEYS: 1 state, 2 seq, 3 thetalog ARGV: 1 epoch, 2 theta, 3 seqHwm, 4 margin, 5 cohortN, 6 admittedCohort, 7 admittedSeq, 8 phase (optional)
+KEYS: 1 state, 2 seq, 3 thetalog ARGV: 1 epoch, 2 theta, 3 seqHwm, 4 margin, 5 cohortN, 6 admittedCohort, 7 admittedSeq, 8 phase (optional),
+9 checkpointAtMs (review H5/H6: Redis-clock ms of the checkpoint, "" = unknown), 10 mode (`restore` default | `floor`, review H8)
+
+- **Review H5:** when `checkpointAtMs` is given, `sv = max(sv, checkpointAtMs)` (the state version never goes
+  backwards across a restore; the next tick increments it).
+- **Review H6 (restore mode):** the outage counts as a pause: `pausedTotalMs += max(0, now − checkpointAtMs)`; a room that
+  comes back `paused` also gets `pausedAt = now` (the downtime is already counted, a later resume adds only the time
+  paused after the restore). The thetalog seed (below) uses member `"<nowMs>:<pausedTotalMs>"` with the updated total,
+  so nobody's window burns during the outage.
+- **Review H8 (`mode = floor`):** used by the controller on every lease acquisition when Redis is behind the latest
+  checkpoint (seq < seqHwm, or θ / cohortN / admittedCohort / admittedSeq below the checkpoint: writes lost in a failover).
+  It applies only the monotonic floors (seq, epoch, θ, cohortN, admittedCohort, admittedSeq, sv) in one atomic call. It
+  does **not** change the phase, `pausedTotalMs`, `pausedAt` or the cohort-quantile flags, and seeds thetalog only when θ
+  actually moved. Returns `{"OK"}`.
 
 - `seq = max(GET seq or 0, seqHwm + margin)`. Then `theta`, `admittedCohort`, `admittedSeq` and `cohortN` = max(current, given).
 - Set `phase = ARGV[8]` when it is `idle`, `pre` or `dormant` (checkpoint taken before anyone was admitted); otherwise `phase = paused` (live rooms come back paused for an operator).
-- Review #104: if `theta > 0`, `ZADD thetalog theta nowMs` (Redis TIME), so already-eligible visitors get a validity
-  window counted from `max(restore, lastResumeAt)` instead of `ELIGIBILITY_EXPIRED`.
+- Review #104 (as amended by H6): if `theta > 0`, `ZADD thetalog theta "<nowMs>:<pausedTotalMs>"` (Redis TIME), so
+  already-eligible visitors get a validity window counted from the restore instead of `ELIGIBILITY_EXPIRED`.
 - Review #105: restored with phase `idle`/`pre` and `cohortN > 0` → `HSET cohortBase=cohortN cohortQuantile=1`;
   any other phase with `cohortN > admittedCohort` → `HSET cohortQuantile=1`. Return `{"OK"}`.
 
@@ -147,9 +174,10 @@ KEYS: 1 state, 2 item, 3 cohort, 4 seq, 5 thetalog ARGV: 1 qid, 2 validityMs
 
 - Item missing → `INVALID_TICKET`. Cohort item not in cohort (ZSCORE ≠ k) → `INVALID_TICKET`.
 - `ahead`: same as rank.lua. Before T0 (phase `pre`/`idle`) for a cohort item, return ahead `""` (unknown; D10).
-- `eligible = phase ∈ {queue, paused} and k ≤ theta`.
-- If eligible: `tEligible` = score-ordered first thetalog entry with score ≥ k (same as redeem);
-  `eligibleUntil = max(tEligible, lastResumeAt) + validityMs`. While paused, return
+- `eligible = phase ∈ {queue, paused, dormant} and k ≤ theta` (`dormant` added by review H15).
+- If eligible: first thetalog entry with score ≥ k (same as redeem). Review H6:
+  `eligibleUntil = tEligible + validityMs + (pausedTotalMs_now − pausedTotalMs_at_tEligible)` (member
+  `"<tickMs>:<pausedTotalMs>"`); a legacy member keeps `max(tEligible, lastResumeAt) + validityMs`. While paused, return
   `eligibleUntil = ""` (clock stopped). Otherwise `""`.
 - Return `{"OK","status",status,"k",k,"ahead",n|"","eligible","1"|"0","eligibleUntil",ms|"","now",nowMs}`.
 
@@ -169,11 +197,24 @@ KEYS: 1 lease, 2 statejws ARGV: 1 controllerId, 2 epoch, 3 jws, 4 ttlMs
 
 ## TypeScript wrapper (src/)
 
-- `roomKeys(rid)` → all key names; `itemKey(rid,qid)`, `powKey(rid,nonce)`, `jtiKey(rid,jti)`.
+- `roomKeys(rid)` → all key names (incl. `outcomes`, review H11); `itemKey(rid,qid)`, `powKey(rid,nonce)`, `jtiKey(rid,jti)`.
 - `registerScripts(redis: Redis)` → `defineCommand` for each script.
-- Typed functions: `enqueue`, `redeem`, `acquireLease`, `tick`, `consume`, `cancel`, `rank`, `restore`. Each returns a
+- Typed functions: `enqueue`, `redeem`, `acquireLease`, `tick`, `consume`, `cancel`, `rank`, `restore` (`checkpointAtMs`, `mode`), `drainOutcomes`/`readOutcomes`. Each returns a
   discriminated union `{ ok: true, ... } | { ok: false, code: ApiErrorCode | "FENCED", ... }`.
 - `createRoom(redis, rid, init)`: test/dev helper that writes the initial state (`phase`, `theta=0`, counters) and bucket.
+
+## Outcomes stream (review H11)
+
+`flowgate:{R}:outcomes` is a Redis STREAM on the room's own instance. Entries: `qid`, `status`
+(`redeemed|cancelled|completed|blocked`), `redirects`, `at` (Redis TIME, epoch ms). Writers: `redeem.lua` (first redeem →
+`redeemed`) and `cancel.lua` (status change). Both `XADD ... MAXLEN ~ 100000` (`OUTCOMES_MAXLEN`; ≈ 10 MB worst case
+per room: a bound for a stalled drain, not a retention policy). `complete.lua` does not write the stream: the event-bridge
+inserts the `completed`/`cancelled` row for `order.completed` directly in PostgreSQL.
+
+Drain (`drainOutcomes(redis, db, rid, batch=500)`, called by the leading flow controller after every tick):
+`XRANGE - + COUNT n` → `INSERT INTO queue_item_outcome ... ON CONFLICT DO NOTHING` (PRIMARY KEY `(room_id, qid, status)`)
+→ `XDEL` the ids, in that order. No consumer group or last-id field is needed: a crash, a failover or two drainers just
+re-insert the same rows. The Front API no longer keeps an in-memory outbox.
 
 ## Safety net (wave 5; doc 30 §4.7, §5.4)
 
@@ -204,6 +245,8 @@ ARGV: 1 controllerId, 2 epoch, 3 activatePerMin, 4 deactivatePerMin, 5 deactivat
    first time sets `snLowSince = now` (persisted in the room hash, so a controller failover keeps the streak);
    once `now - snLowSince ≥ deactivateAfterMin·minuteMs` → `phase dormant`, `snLowSince 0`. Any other tick resets `snLowSince` to 0.
 5. Other phases (`paused`, `idle`, `pre`, `post`) are left alone. A transition does `HINCRBY sv 1`.
+   Review H15: deactivation needs `waiting ≤ 0` (everyone admitted), but admitted visitors may not have redeemed yet;
+   after it `redeem.lua` and `ticket-status.lua` still honour `k ≤ θ` visitors within validity (see redeem step 1).
 6. Returns `{"OK","transition","activated"|"deactivated"|"","inflow",n,"lowSince",ms,"ph",phase}`.
 
 ## Wave 6 (phase 3) — contract for the builders
@@ -276,3 +319,14 @@ published `outflowPerMin` the AIMD start was derived from, as state field `dynOu
 every tick of a `dynamicOutflow` room. On takeover, if `dynOutflowBase` exists and differs from the current
 `outflowPerMin`, an operator edited it while no controller led: AIMD restarts from the clamped new value instead of
 the stored `dynOutflow`. A missing base (state written before wave 7) keeps the stored `dynOutflow`.
+
+## Hardening wave C1: controller-side rules that rely on these scripts
+
+- **H7:** the controller `LPOP`s an operator command before the fenced tick. On `FENCED` / `ROOM_NOT_FOUND` (the tick did
+  not run) it `LPUSH`es the raw entry back to the head of `flowgate:{R}:cmds` for the next leader; a `BAD_REQUEST` (invalid
+  transition) is dropped with a warn log containing the command.
+- **H8:** `WAIT n 100` results are checked; fewer acks than `n` increment `flowgate_controller_wait_short_total` and log at
+  warn. On every lease acquisition with an existing room hash, the controller compares Redis (`seq`, θ, counters) with the
+  latest PostgreSQL checkpoint and, when behind, calls `restore` with `mode = floor` (counter
+  `flowgate_controller_failover_floors_total`).
+- **H5/H6:** the controller passes `checkpointAtMs = checkpoint.atMs` to `restore` (wipe restore and floor mode).

@@ -471,18 +471,15 @@ describe("redeem", () => {
     });
   });
 
-  it("the validity clock restarts at lastResumeAt after a pause", async () => {
+  it("pause then resume does not revive an expired window (review H6)", async () => {
     const { c, qids } = await eligibleRoom(1);
     const qid = qids[0] as string;
     await doTick(c, { advanceN: 1 });
     await sleep(200);
     await doTick(c, { cmd: "pause" });
     await doTick(c, { cmd: "resume" });
-    await sleep(100);
-    // 300 ms since tEligible, 100 ms since resume: valid within 250 ms
-    expect(await redeemOf(c, qid, { validityMs: 250 })).toMatchObject({ ok: true });
-    await sleep(200);
-    expect(await redeemOf(c, qid, { validityMs: 250 })).toMatchObject({
+    // 200 ms of queue time elapsed and ~0 ms paused: a 150 ms window stays expired
+    expect(await redeemOf(c, qid, { validityMs: 150 })).toMatchObject({
       code: "ELIGIBILITY_EXPIRED",
     });
   });

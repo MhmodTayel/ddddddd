@@ -271,6 +271,17 @@ describe("deriveViewModel", () => {
     ).toBe("ended");
   });
 
+  it("dormant keeps an already-eligible visitor in their turn (review H15)", () => {
+    const vm = deriveViewModel({
+      ticket,
+      k: 5,
+      state: state({ phase: "dormant", theta: 10 }),
+      nowMs: NOW,
+      flags: flags(),
+    });
+    expect(vm.kind).toBe("your_turn");
+  });
+
   it("error_offline: fail closed, keeps the last number", () => {
     const vm = deriveViewModel({
       ticket,

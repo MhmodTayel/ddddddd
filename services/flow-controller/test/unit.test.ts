@@ -128,11 +128,9 @@ describe("helpers", () => {
   });
 
   it("parseCommand accepts the five operator commands and rejects anything else", () => {
-    expect(parseCommand('{"cmd":"pause","by":"ops","at":1}')).toEqual({
-      cmd: "pause",
-      by: "ops",
-      at: 1,
-    });
+    const raw = '{"cmd":"pause","by":"ops","at":1}';
+    // `raw` keeps the exact list entry so a fenced command can be pushed back unchanged (H7).
+    expect(parseCommand(raw)).toEqual({ cmd: "pause", by: "ops", at: 1, raw });
     for (const c of ["resume", "post", "queue", "pre"])
       expect(parseCommand(JSON.stringify({ cmd: c }))?.cmd).toBe(c);
     expect(parseCommand("not json")).toBeNull();

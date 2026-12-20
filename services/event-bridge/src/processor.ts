@@ -83,6 +83,7 @@ export class EventProcessor {
       if (!qid) continue;
       const r = await complete(this.d.redisPool.get(room.instance), { rid: room.id, qid });
       if (!r.ok) throw new Error(`complete.lua failed in ${room.id}: ${r.code}`);
+      await recordOutcome(db, room.id, qid, r.was, ev.at);
     }
     return "ok";
   }
@@ -134,4 +135,33 @@ async function publishedRooms(
         [d.eventId],
       );
   return rows.map((r) => ({ id: r.id, instance: r.redis_instance || DEFAULT_INSTANCE }));
+}
+
+/**
+ * Review H11: `order.completed` leaves a `queue_item_outcome` row (same PostgreSQL transaction as the
+ * inbox row, idempotent by PRIMARY KEY (room_id, qid, status)). A waiting item that was cancelled by
+ * complete.lua is a `cancelled` outcome; a redeemed, already completed or expired (`missing`) item is
+ * `completed`. Items that were already cancelled or blocked change nothing.
+ */
+async function recordOutcome(
+  db: pg.PoolClient,
+  rid: string,
+  qid: string,
+  was: string,
+  at: string,
+): Promise<void> {
+  const status =
+    was === "waiting"
+      ? "cancelled"
+      : ["redeemed", "completed", "missing"].includes(was)
+        ? "completed"
+        : null;
+  if (!status) return;
+  const atMs = Date.parse(at);
+  await db.query(
+    `INSERT INTO queue_item_outcome (room_id, qid, status, redirects, at)
+     VALUES ($1, $2, $3, 0, $4)
+     ON CONFLICT DO NOTHING`,
+    [rid, qid, status, new Date(Number.isFinite(atMs) ? atMs : Date.now()).toISOString()],
+  );
 }

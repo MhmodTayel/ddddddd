@@ -67,6 +67,12 @@ export class Metrics {
   tickErrors = 0;
   checkpointFailures = 0;
   checkpointsWritten = 0;
+  /** Review H8: WAIT returned fewer acked replicas than required. */
+  waitShort = 0;
+  /** Review H8: lease acquisitions that found Redis behind the checkpoint and applied the floors. */
+  failoverFloors = 0;
+  /** Review H11: outcome stream entries moved to PostgreSQL. */
+  outcomesDrained = 0;
 
   updateRoom(rid: string, g: Partial<RoomGauges>): void {
     const cur = this.rooms.get(rid) ?? EMPTY;
@@ -250,6 +256,24 @@ export class Metrics {
     out.push(`flowgate_controller_tick_errors_total ${this.tickErrors}`);
     head("flowgate_controller_checkpoints_total", "Checkpoints written to PostgreSQL", "counter");
     out.push(`flowgate_controller_checkpoints_total ${this.checkpointsWritten}`);
+    head(
+      "flowgate_controller_wait_short_total",
+      "WAIT calls where fewer replicas acked than required (ADR-0009)",
+      "counter",
+    );
+    out.push(`flowgate_controller_wait_short_total ${this.waitShort}`);
+    head(
+      "flowgate_controller_failover_floors_total",
+      "Lease acquisitions that found Redis behind the checkpoint and applied the restore floors",
+      "counter",
+    );
+    out.push(`flowgate_controller_failover_floors_total ${this.failoverFloors}`);
+    head(
+      "flowgate_controller_outcomes_drained_total",
+      "Queue-item outcomes moved from the Redis stream to PostgreSQL",
+      "counter",
+    );
+    out.push(`flowgate_controller_outcomes_drained_total ${this.outcomesDrained}`);
     return `${out.join("\n")}\n`;
   }
 }

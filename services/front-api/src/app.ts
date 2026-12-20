@@ -65,7 +65,6 @@ import {
   type RedeemResult,
   UNKNOWN_RID,
 } from "./metrics.ts";
-import { Outbox } from "./outbox.ts";
 import { KeyedRateLimiter } from "./rateLimit.ts";
 import type { RedisRouter, RoutedRedis } from "./redisRouter.ts";
 import { type CachedRoom, RoomConfigCache } from "./roomConfig.ts";
@@ -77,7 +76,6 @@ declare module "fastify" {
     rawBody?: string;
   }
   interface FastifyInstance {
-    outbox: Outbox;
     /** Prometheus registry; served on the separate metrics listener, never on the public port. */
     metrics: FrontMetrics;
     /** Abuse-analytics counters (tests flush them explicitly). */
@@ -102,7 +100,6 @@ export interface AppDeps {
   /** Set false to skip the pub/sub subscriber (tests). */
   subscribeConfig?: boolean;
   roomConfigRefreshMs?: number;
-  outboxIntervalMs?: number;
   /** Abuse-analytics flush period (default 10 s). */
   abuseFlushMs?: number;
 }
@@ -184,7 +181,6 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     refreshMs: deps.roomConfigRefreshMs,
     subscribe: deps.subscribeConfig,
   });
-  const outbox = new Outbox(deps.pg, app.log, { intervalMs: deps.outboxIntervalMs });
   const integrations = new IntegrationConfigStore(deps.pg, clock);
   const ticketLimiter = new KeyedRateLimiter(30_000, 100_000, clock);
   // Abuse counters live in memory and are flushed off the request path (wave 5).
@@ -197,15 +193,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     { flushMs: deps.abuseFlushMs, clock },
   );
   await rooms.start();
-  outbox.start();
   abuse.start();
   app.addHook("onClose", async () => {
     await rooms.close();
-    await outbox.close();
     await abuse.close();
   });
   app.decorate("abuse", abuse);
-  app.decorate("outbox", outbox);
   const metrics = new FrontMetrics();
   app.decorate("metrics", metrics);
 
@@ -938,9 +931,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
           ...(t.iph ? { iph: t.iph } : {}),
         };
         const admissionToken = signAdmission(claims, cfg.keyrings.admission.active);
-        if (r.first) {
-          outbox.push({ rid, qid: t.qid, status: "redeemed", redirects: r.redirects, at: clock() });
-        }
+        // The "redeemed" outcome was XADDed to `flowgate:{R}:outcomes` by redeem.lua itself (review H11).
         const url = new URL(t.tgt);
         url.searchParams.set(QUERY_TOKEN, admissionToken);
         reply.header("cache-control", "no-store");
@@ -1030,7 +1021,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       }
       const r = await withRedis(rid, "cancel", (redis) => cancel(redis, { rid, qid, reason }));
       if (!r.ok) throw new HttpError(scriptCode(r.code));
-      outbox.push({ rid, qid, status: reason, redirects: 0, at: clock() });
+      // The outcome row is XADDed by cancel.lua; the flow controller drains it to PostgreSQL (review H11).
       return reply.code(204).send();
     },
   );

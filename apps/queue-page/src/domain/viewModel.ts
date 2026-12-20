@@ -125,7 +125,9 @@ export function deriveViewModel(input: ViewModelInput): QueueViewModel {
   const base: Base = { message };
 
   if (flags.cancelled || flags.ended) return { ...base, kind: "ended" };
-  if (state && (state.phase === "post" || state.phase === "dormant")) {
+  if (state?.phase === "post") return { ...base, kind: "ended" };
+  // Review H15: a dormant (safety-net) room keeps honouring visitors who were already eligible.
+  if (state?.phase === "dormant" && !(ticket && k !== null && k <= state.theta)) {
     return { ...base, kind: "ended" };
   }
 

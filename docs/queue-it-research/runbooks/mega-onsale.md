@@ -32,7 +32,7 @@ Markers: **[REPO]** checked against code/config here, **[UNVERIFIED]** needs the
    ```
    The result must be **≤ `frontApi.autoscaling.maxReplicas`** (40 in `values-prod.yaml`), or the CronJob patch is rejected, and must fit in the **pre-provisioned data-plane node pool** (no node autoscaling on-prem, doc 60 §1.2). Ask platform on-call to confirm free CPU/memory for `replicas_to_set × (2 CPU, 1 GiB)` on pool label `flowgate.tazkarti.com/pool=data-plane` **[UNVERIFIED]**.
 4. **Ingress, DC uplink, Cloudflare Tunnel.** Spike 5 measures them; get the written result **[UNVERIFIED]**. If there is none, the event is not ready.
-5. **PostgreSQL.** Not on the hot path, but the controller checkpoints once a second per room and the outbox flushes outcome rows (`services/front-api/src/outbox.ts`). Confirm `max_connections` (300 in `20-cnpg-cluster.yaml`) covers all pods **[REPO]/[UNVERIFIED]**.
+5. **PostgreSQL.** Not on the hot path, but the controller checkpoints once a second per room and the flow controller drains outcome rows from each room's `outcomes` stream into `queue_item_outcome`. Confirm `max_connections` (300 in `20-cnpg-cluster.yaml`) covers all pods **[REPO]/[UNVERIFIED]**.
 6. **Tick:** `tickMs` default 1000, allowed 250–5000. `bucketBurstSec × outflowPerMin ≥ 60`, otherwise publish is refused (HTTP 422, issue `bucket.capacity`) **[REPO]** (`services/admin-api/src/rooms/draft.ts`).
 
 ## 2. T-3 days: a dedicated Valkey instance for the room

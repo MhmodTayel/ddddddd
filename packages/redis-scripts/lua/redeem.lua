@@ -1,7 +1,9 @@
 -- redeem.lua: see SPEC.md. KEYS: state, item, cohort, thetalog, bucket, active
 -- ARGV: qid, ticketK, validityMs, maxRedirects, rebuildTtlMs ("" = no rebuild), tgt,
 --       cap ("" = no cap), sessionMs (fixed session length, used with cap),
---       [enqAtMs] (wave 7, #124: ticket enqueue time in epoch ms, set on a rebuilt item; "" = none)
+--       [enqAtMs] (wave 7, #124: ticket enqueue time in epoch ms, set on a rebuilt item; "" = none),
+--       [outcomesMaxLen] (review H11: approximate MAXLEN of the outcomes stream; default 100000)
+-- KEYS[7] (review H11): outcomes stream, XADDed on the first redeem of an item.
 local FIFO_BASE = 4503599627370496
 
 local phase = redis.call("HGET", KEYS[1], "phase")
@@ -14,7 +16,9 @@ end
 if phase == "post" then
   return { "ROOM_ENDED" }
 end
-if phase ~= "queue" then
+-- Review H15: a safety-net room that went dormant still honours visitors who were already eligible
+-- (k <= theta and still valid, checked below); everyone else is NOT_YET_ELIGIBLE as before.
+if phase ~= "queue" and phase ~= "dormant" then
   return { "NOT_YET_ELIGIBLE" }
 end
 
@@ -63,7 +67,7 @@ if status == "completed" then
   return { "ALREADY_USED" }
 end
 
-local st = redis.call("HMGET", KEYS[1], "theta", "lastResumeAt")
+local st = redis.call("HMGET", KEYS[1], "theta", "lastResumeAt", "pausedTotalMs")
 local theta = tonumber(st[1]) or 0
 if k > theta then
   return { "NOT_YET_ELIGIBLE", "theta", string.format("%.0f", theta) }
@@ -76,9 +80,18 @@ local entry = redis.call("ZRANGEBYSCORE", KEYS[4], kStr, "+inf", "WITHSCORES", "
 if #entry == 0 then
   return { "ELIGIBILITY_EXPIRED" }
 end
-local tEligible = tonumber(entry[1])
-local start = math.max(tEligible, tonumber(st[2]) or 0)
-if nowMs - start > tonumber(ARGV[3]) then
+-- Review H6: validity counts elapsed queue time minus time spent paused since θ reached k:
+--   elapsed = (now - tEligible) - (pausedTotalMs_now - pausedTotalMs_at_tEligible)
+-- The thetalog member is "<tickMs>:<pausedTotalMs>". A legacy member (just "<tickMs>") has no paused
+-- total, so it keeps the old rule: now - max(tEligible, lastResumeAt).
+local tEligible, pausedAt = string.match(entry[1], "^(%d+):(%d+)$")
+local elapsed
+if tEligible then
+  elapsed = (nowMs - tonumber(tEligible)) - ((tonumber(st[3]) or 0) - tonumber(pausedAt))
+else
+  elapsed = nowMs - math.max(tonumber(entry[1]), tonumber(st[2]) or 0)
+end
+if elapsed > tonumber(ARGV[3]) then
   return { "ELIGIBILITY_EXPIRED" }
 end
 
@@ -120,6 +133,10 @@ if status == "waiting" then
   redis.call("HSET", KEYS[2], "status", "redeemed")
   redis.call("HINCRBY", KEYS[1], "redeemed", 1)
   first = 1
+  -- Review H11: durable outcome record on the room's own instance; the flow controller drains it to
+  -- PostgreSQL (queue_item_outcome, idempotent). Capped so a stalled drain cannot fill memory.
+  redis.call("XADD", KEYS[7], "MAXLEN", "~", tonumber(ARGV[10]) or 100000, "*",
+    "qid", ARGV[1], "status", "redeemed", "redirects", tostring(n), "at", string.format("%.0f", nowMs))
 end
 if cap and cap > 0 then
   redis.call("ZADD", KEYS[6], "NX", string.format("%.0f", nowMs), ARGV[1])

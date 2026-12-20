@@ -8,6 +8,7 @@ import { type Keyring, signState } from "@flowgate/protocol/node";
 import {
   acquireLease,
   createRoom,
+  drainOutcomes,
   type PhaseCmd,
   publishState,
   type RoomStateSnapshot,
@@ -67,6 +68,8 @@ export interface OperatorCommand {
   cmd: PhaseCmd;
   by: string;
   at: number | string;
+  /** The exact list entry, so a command that could not run (fencing) is pushed back unchanged (H7). */
+  raw?: string;
 }
 
 /** Parses an operator command; returns null (caller logs and drops) for invalid input. */
@@ -84,6 +87,7 @@ export function parseCommand(raw: string): OperatorCommand | null {
     cmd: o.cmd as PhaseCmd,
     by: typeof o.by === "string" ? o.by : "unknown",
     at: typeof o.at === "number" || typeof o.at === "string" ? o.at : 0,
+    raw,
   };
 }
 
@@ -160,6 +164,7 @@ export class RoomRunner {
   private minuteGauges: MinuteGauges | null = null;
   private statsJobs: { minuteMs: number; gauges: MinuteGauges; seq: number }[] = [];
   private statsBusy = false;
+  private outcomesBusy = false;
   private archived = false;
   private archiving = false;
   private postAt: number | null = null;
@@ -354,7 +359,16 @@ export class RoomRunner {
   private async waitReplicas(): Promise<void> {
     if (this.o.waitReplicas <= 0) return;
     try {
-      await this.o.redis.wait(this.o.waitReplicas, 100);
+      const acked = await this.o.redis.wait(this.o.waitReplicas, 100);
+      // Review H8 (ADR-0009): WAIT returns how many replicas acked in time; fewer than required means a
+      // failover right now could lose this write.
+      if (acked < this.o.waitReplicas) {
+        this.o.metrics.waitShort++;
+        this.o.log.warn(
+          { rid: this.rid, acked, required: this.o.waitReplicas },
+          "WAIT: fewer replicas acked than required",
+        );
+      }
     } catch (err) {
       this.o.log.warn({ rid: this.rid, err }, "WAIT failed");
     }
@@ -399,6 +413,7 @@ export class RoomRunner {
           cohortN: cp.cohortN,
           admittedCohort: cp.admittedCohort,
           admittedSeq: cp.admittedSeq,
+          checkpointAtMs: cp.atMs,
           ...(preT0 ? { phase: cp.phase as "idle" | "pre" | "dormant" } : {}),
         });
         log.error(
@@ -415,9 +430,63 @@ export class RoomRunner {
         );
       }
       this.resetCounters();
+    } else {
+      await this.floorAgainstCheckpoint(epoch);
     }
     this.revealKey = await ensureRevealKey(this.o.pool, redis, this.rid, this.o.kek, log);
     this.ready = true;
+  }
+
+  /**
+   * Review H8: on every lease acquisition, compare what Redis holds with the latest PostgreSQL checkpoint.
+   * Redis behind the checkpoint means writes were lost (a failover to a replica that had not received
+   * them): apply the restore floors (seq ≥ HWM + margin, θ/counters = max, sv ≥ checkpoint ms) in one
+   * atomic Lua call (`restore` in `floor` mode), without wiping or pausing the room.
+   */
+  private async floorAgainstCheckpoint(epoch: number): Promise<void> {
+    const { redis, log } = this.o;
+    try {
+      const cp = await this.o.store.latest(this.rid);
+      if (!cp) return;
+      const k = roomKeys(this.rid);
+      const [st, seqRaw] = await Promise.all([
+        redis.hmget(k.state, "theta", "admittedCohort", "admittedSeq", "cohortN"),
+        redis.get(k.seq),
+      ]);
+      const [theta, admittedCohort, admittedSeq, cohortN] = st.map((v) => Number(v ?? 0));
+      const seq = Number(seqRaw ?? 0);
+      const behind =
+        seq < cp.seqHwm ||
+        (theta ?? 0) < cp.theta ||
+        (admittedCohort ?? 0) < cp.admittedCohort ||
+        (admittedSeq ?? 0) < cp.admittedSeq ||
+        (cohortN ?? 0) < cp.cohortN;
+      if (!behind) return;
+      const r = await restore(redis, {
+        rid: this.rid,
+        epoch,
+        theta: cp.theta,
+        seqHwm: cp.seqHwm,
+        margin: this.o.restoreSeqMargin,
+        cohortN: cp.cohortN,
+        admittedCohort: cp.admittedCohort,
+        admittedSeq: cp.admittedSeq,
+        checkpointAtMs: cp.atMs,
+        mode: "floor",
+      });
+      this.o.metrics.failoverFloors++;
+      log.error(
+        {
+          rid: this.rid,
+          checkpoint: cp,
+          redis: { seq, theta, admittedCohort, admittedSeq, cohortN },
+          applied: r.ok,
+        },
+        "REDIS BEHIND POSTGRES CHECKPOINT (lost writes after a failover?): applied restore floors",
+      );
+    } catch (err) {
+      log.warn({ rid: this.rid, err }, "could not compare Redis with the checkpoint; continuing");
+    }
   }
 
   /**
@@ -499,6 +568,21 @@ export class RoomRunner {
     }
   }
 
+  /** Review H7: puts a popped command back at the head of the list (`LPUSH`) so the next leader runs it. */
+  private async requeueCommand(cmd: OperatorCommand | null, why: string): Promise<void> {
+    if (!cmd?.raw) return;
+    try {
+      await this.o.redis.lpush(roomKeys(this.rid).cmds, cmd.raw);
+      this.o.log.warn(
+        { rid: this.rid, cmd: cmd.cmd, by: cmd.by, why },
+        "operator command pushed back for the next leader",
+      );
+    } catch (err) {
+      this.pendingCmd = cmd; // keep it in memory if Redis refused; the next tick retries
+      this.o.log.error({ rid: this.rid, err }, "could not push the operator command back");
+    }
+  }
+
   private async popCommand(): Promise<OperatorCommand | null> {
     if (this.pendingCmd) {
       const c = this.pendingCmd;
@@ -520,7 +604,10 @@ export class RoomRunner {
     try {
       cmd = await this.popCommand();
       const net = await this.safetyNetStep(cfg, epoch);
-      if (net === "stop") return;
+      if (net === "stop") {
+        await this.requeueCommand(cmd, "safety-net step fenced");
+        return;
+      }
       const adv = this.accAdvanceDtMs;
       const sum = this.tracker.summary(this.prev?.updatedAt ?? 0);
       const outflow = this.outflowNow(cfg);
@@ -553,12 +640,26 @@ export class RoomRunner {
         }),
       );
       if (!res.ok) {
-        cmd = null; // consumed by the script (or invalid) either way
-        if (res.code === "FENCED") return this.loseLeadership("FENCED on tick");
+        // Review H7: the command was LPOPed before the fenced tick. When the tick did not run (FENCED,
+        // ROOM_NOT_FOUND) it goes back to the head of the list for the next leader; a genuinely invalid
+        // transition is dropped, but loudly.
+        const dropped = cmd;
+        cmd = null;
+        if (res.code === "FENCED") {
+          await this.requeueCommand(dropped, "FENCED on tick");
+          return this.loseLeadership("FENCED on tick");
+        }
         if (res.code === "ROOM_NOT_FOUND") {
+          await this.requeueCommand(dropped, "room state missing");
           this.ready = false; // state wiped: lease loop re-runs setup/restore
           log.error({ rid: this.rid }, "room state missing during tick");
           return;
+        }
+        if (dropped) {
+          log.warn(
+            { rid: this.rid, code: res.code, cmd: dropped.cmd, by: dropped.by, at: dropped.at },
+            "operator command rejected (invalid transition); dropped",
+          );
         }
         log.warn({ rid: this.rid, code: res.code, fields: res.fields }, "tick rejected");
         return;
@@ -575,7 +676,9 @@ export class RoomRunner {
       const nowOutflow = this.outflowNow(cfg);
       const win = this.tracker.summary(res.state.updatedAt);
       await this.publish(res.state, res.seq, cfg, nowOutflow);
-      if (res.state.theta > prevTheta) await this.waitReplicas();
+      // Review H8: replicate θ moves and every operator command / phase change before relying on them.
+      if (res.state.theta > prevTheta || cmd || res.state.phase !== this.lastTickPhase)
+        await this.waitReplicas();
       this.maybeCheckpoint(res.state, res.seq);
       this.lastTickPhase = res.state.phase;
       if (res.state.phase === "post") this.markEnded();
@@ -736,7 +839,29 @@ export class RoomRunner {
     this.observeMinute(s, seq, outflow, waiting);
     this.maybeNotify(cfg, { state: s, seq }, outflow);
     this.maybeArchive(s);
+    void this.drainOutcomeStream();
     if (this.o.outbox.pending > 0) void this.o.outbox.flush();
+  }
+
+  /**
+   * Review H11: moves queue-item outcomes from the room's Redis stream to `queue_item_outcome`
+   * (idempotent inserts, XDEL after commit), off the tick path. Whoever leads drains; a failover only
+   * means the next leader re-reads entries that were not yet deleted.
+   */
+  private async drainOutcomeStream(): Promise<void> {
+    if (this.outcomesBusy) return;
+    this.outcomesBusy = true;
+    try {
+      const batch = 500;
+      for (let n = batch; n === batch && this.epoch !== null; ) {
+        n = await drainOutcomes(this.o.redis, this.o.pool, this.rid, batch);
+        this.o.metrics.outcomesDrained += n;
+      }
+    } catch (err) {
+      this.o.log.warn({ rid: this.rid, err }, "outcome drain failed; will retry next tick");
+    } finally {
+      this.outcomesBusy = false;
+    }
   }
 
   /** Per-minute stats (runbook F17): closes finished minutes in the background, never on the tick path. */

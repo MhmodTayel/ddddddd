@@ -18,7 +18,7 @@ import {
   verifyState,
   verifyTicket,
 } from "@flowgate/protocol/node";
-import { itemKey } from "@flowgate/redis-scripts";
+import { drainOutcomes, itemKey, roomKeys } from "@flowgate/redis-scripts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { JwksIdentityVerifier } from "../src/identity.ts";
 import {
@@ -198,7 +198,10 @@ describe("end to end (pre-queue → T0 → redeem → consume)", () => {
     expect(c2.statusCode).toBe(409);
     expect(c2.json().code).toBe("ALREADY_USED");
 
-    await env.app.outbox.flush();
+    // Review H11: redeem.lua XADDed the outcome to the room's stream; the controller (here: the helper) drains it.
+    expect(await env.redis.xlen(roomKeys(s.rid).outcomes)).toBe(1);
+    await drainOutcomes(env.redis, env.pool, s.rid);
+    expect(await env.redis.xlen(roomKeys(s.rid).outcomes)).toBe(0);
     const rows = await env.pool.query(
       "SELECT status, redirects FROM queue_item_outcome WHERE room_id=$1 AND qid=$2",
       [s.rid, body.qid],
@@ -222,7 +225,7 @@ describe("end to end (pre-queue → T0 → redeem → consume)", () => {
     await ctlTick(env, s, { advanceN: 1 });
     expect((await redeemReq(s.rid, b.ticket)).statusCode).toBe(200);
     expect((await redeemReq(s.rid, b.ticket)).statusCode).toBe(200); // token-lost fallback
-    await env.app.outbox.flush();
+    await drainOutcomes(env.redis, env.pool, s.rid);
     const rows = await env.pool.query("SELECT 1 FROM queue_item_outcome WHERE room_id=$1", [s.rid]);
     expect(rows.rowCount).toBe(1); // logged once
     await clearOutcomes(s.rid);
@@ -712,7 +715,7 @@ describe("cancel and consume auth", () => {
     });
     expect(r.statusCode).toBe(204);
     expect(await env.redis.hget(`flowgate:{${s.rid}}:q:${e.qid}`, "status")).toBe("cancelled");
-    await env.app.outbox.flush();
+    await drainOutcomes(env.redis, env.pool, s.rid);
     const rows = await env.pool.query(
       "SELECT status FROM queue_item_outcome WHERE room_id=$1 AND qid=$2",
       [s.rid, e.qid],
@@ -743,7 +746,7 @@ describe("cancel and consume auth", () => {
     });
     expect(ok.statusCode).toBe(204);
     expect(await env.redis.hget(`flowgate:{${s.rid}}:q:${e.qid}`, "status")).toBe("completed");
-    await env.app.outbox.flush();
+    await drainOutcomes(env.redis, env.pool, s.rid);
     await clearOutcomes(s.rid);
   });
 
@@ -794,7 +797,7 @@ describe("connector room scope (#37)", () => {
     await grantRoom(s.rid);
     expect((await callConsume()).statusCode).toBe(204);
     expect((await callCancel()).statusCode).toBe(204);
-    await env.app.outbox.flush();
+    await drainOutcomes(env.redis, env.pool, s.rid);
     await clearOutcomes(s.rid);
   });
 });
