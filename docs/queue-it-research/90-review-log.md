@@ -261,3 +261,22 @@ Merged `@flowgate/connector-nestjs` (Express and Fastify platforms, 222 tests), 
 | 73 | `consumeFailPolicy: "open"` lets a verified, unexpired admission token through when consume fails | decision | **Accepted with limits**: the visitor has already passed the queue and holds a signed token valid for `admissionTtlSec`; fail-open here only weakens *single use*, not queue fairness. Default stays `closed`; mega on-sales must keep `closed` (runbook) |
 | 74 | Shadow mode does not call consume/cancel (assumes consume ok) | note | Accepted: calling them would burn real tokens; documented in the guide |
 | 75 | Package name differs from doc 30 (`@tazkarti/flowgate-connector`) | minor | Accepted: workspace name `@flowgate/connector-*`; the publish name is chosen when the private registry is set up |
+
+## Wave 4 review: data-plane routing, metrics, admin API (architect) — 2026-12-20
+
+| # | Finding | Severity | Resolution |
+|---|---------|----------|------------|
+| 51/59 | Rooms ignored `room.redis_instance` | major | **Fixed**: Front API, Controller and admin API route every room to its instance via `@flowgate/redis-pool` (in-memory directory; still one Redis round trip per data-plane request, asserted on the second instance) |
+| 58 | No Sentinel support | blocker for HA | **Fixed in code**: Sentinel endpoints follow the primary (`READONLY` reconnect). Real failover drill: see HA review |
+| 60 | No Front API metrics | major | **Fixed**: doc 60 §5.1 names on an internal-only port; Controller metrics renamed to the contract |
+| 65 | Bucket below one token stalls redeem | major | **Fixed** in `buildRoomSnapshot` and the admin API (`bucket.capacity`) |
+| 66 | Connector-room mismatch returned 401 | minor | **Fixed**: 403 `FORBIDDEN`; connector treats it as a configuration error |
+| 49 | If-Match optional | minor | **Fixed**: 428 when missing |
+| 50 | No "state published" flag | minor | **Fixed**: `RoomLive.statePublished`; `/live` returns 200 for an existing room without state |
+| 52 | Audit had no IP/tenant | minor | **Fixed**: AsyncLocalStorage audit context fills both on every row |
+| 68 | No published draft to diff against | minor | **Fixed**: `room_config_version.draft` |
+| 76 | ioredis "Unhandled error event" for an unreachable instance | minor | **Fixed by architect**: pool always attaches an error listener (`onError` hook) |
+| 77 | `bundle-smoke` lacked the KEK env; never checked `/metrics` | minor | **Fixed by architect**; all four bundles verified |
+| 78 | A room pinned to an unconfigured instance gives admin 500 | minor | Accepted: the admin API refuses to pin to unknown instances, so this only follows a config removal; Controller logs and skips the room |
+| 79 | Front API `/state` for an unknown room now 404 (was 503) | note | Accepted: correct per contract |
+| 80 | Shared dev database accumulates test rooms; every local Controller restores them all | note | Accepted for dev (production: one database per environment); e2e cleanup can be added later |
