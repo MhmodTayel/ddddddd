@@ -4,6 +4,12 @@ import { DEFAULT_INSTANCE, type RedisInstance, type RedisInstances } from "./con
 export interface RedisPoolOptions {
   /** Called once per new connection (e.g. `registerScripts`). */
   onConnect?: (redis: Redis, instance: string) => void;
+  /**
+   * Connection errors (ioredis emits them while reconnecting). Default: ignored here, because every
+   * command failure already reaches the caller, which fails closed; pass a logger to record them.
+   * A listener is always attached so ioredis never reports an "Unhandled error event".
+   */
+  onError?: (err: Error, instance: string) => void;
   /** Extra ioredis options (defaults: maxRetriesPerRequest 2, enableAutoPipelining false). */
   redisOptions?: RedisOptions;
 }
@@ -62,6 +68,7 @@ export class RedisPool {
     if (!inst) throw new UnknownRedisInstanceError(instance);
     const { url, ...o } = connectionOptions(inst, this.opts.redisOptions);
     const redis = url ? new Redis(url, o) : new Redis(o);
+    redis.on("error", (err: Error) => this.opts.onError?.(err, instance));
     this.opts.onConnect?.(redis, instance);
     this.conns.set(instance, redis);
     return redis;

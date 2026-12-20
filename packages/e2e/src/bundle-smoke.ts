@@ -5,6 +5,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { b64uEncode } from "@flowgate/protocol";
 import { newKeyringEntry } from "@flowgate/protocol/node";
 
@@ -23,7 +24,11 @@ const env = {
   FLOWGATE_KEYS_SNAPSHOT: ring("snap"),
   FLOWGATE_ROOM_SECRET: secret(),
   FLOWGATE_HASH_PEPPER: secret(),
+  // Same stable KEK as stack.ts, so rooms other local runs left in the dev database still decrypt.
+  FLOWGATE_KEK: b64uEncode(createHash("sha256").update("flowgate-e2e-kek").digest()),
+  FLOWGATE_KEK_ID: "kek-e2e",
   FRONT_PORT: "28081",
+  FRONT_METRICS_PORT: "28091",
   CONTROLLER_ID: "bundle-smoke",
   CONTROLLER_PORT: "29101",
 };
@@ -35,7 +40,12 @@ const kids = [
 ];
 await new Promise((r) => setTimeout(r, 4000));
 let failed = false;
-for (const u of ["http://localhost:28081/readyz", "http://localhost:29101/healthz"]) {
+for (const u of [
+  "http://localhost:28081/readyz",
+  "http://localhost:28091/metrics",
+  "http://localhost:29101/healthz",
+  "http://localhost:29101/metrics",
+]) {
   const r = await fetch(u).catch(() => null);
   console.log(u, r?.status ?? "unreachable");
   if (r?.status !== 200) failed = true;
