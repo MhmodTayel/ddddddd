@@ -1,0 +1,17 @@
+# Local development stack for Flowgate. Not a production topology (see docs/queue-it-research/60).
+name: flowgate
+services:
+  valkey:
+    image: valkey/valkey:8
+    command: ["valkey-server", "--appendonly", "no", "--save", ""]
+    ports: ["6379:6379"]
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: flowgate
+      POSTGRES_PASSWORD: flowgate
+      POSTGRES_DB: flowgate
+    ports: ["5432:5432"]
+  rabbitmq:
+    image: rabbitmq:4-management
+    ports: ["5672:5672", "15672:15672"]

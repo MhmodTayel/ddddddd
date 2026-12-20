@@ -17,7 +17,7 @@
 | `flowgate:{R}:state` | Hash | `phase` (idle/pre/queue/paused/post/dormant), `theta` (int64), `admittedCohort`, `admittedSeq`, `cohortN`, `redeemed`, `cancelled`, `outflowEff`, `cfgVersion`, `epoch`, `t0At`, `lastResumeAt`, `pausedTotalMs`, `updatedAt` |
 | `flowgate:{R}:lease` | String (PX 3000) | `controllerId:epoch`. The epoch comes from a PostgreSQL sequence. Written with `WAIT 1`. |
 | `flowgate:{R}:seq` | String (int) | **Dense** FIFO counter (`INCR` inside the enqueue Lua; no leasing) |
-| `flowgate:{R}:cohort` | ZSET | member `qid`, score `k` (integer in [0, 2^53), exact in a double). Frozen atomically by `phase=queue`. |
+| `flowgate:{R}:cohort` | ZSET | member `qid`, score `k` (integer in [0, 2^52); every key incl. FIFO `2^52 + seq` stays below 2^53, so it is exact in a double — Lua numbers, ZSET scores and JS numbers are all IEEE-754 doubles). Frozen atomically by `phase=queue`. |
 | `flowgate:{R}:thetalog` | ZSET | member = tick timestamp (ms), score = θ. Trimmed to 2 × validity. |
 | `flowgate:{R}:bucket` | Hash | `tokens`, `cap`, `refilledAt`. Redeem token bucket; refilled by the controller and consumed by the redeem Lua. |
 | `flowgate:{R}:inflow` | Hash | `{podId}:{sec}` → count, flushed by pods every second; summed by the controller (safety net) |
@@ -39,7 +39,7 @@
   - **Pre-queue arrivals lose nothing by retrying**, because order is random. That is where mega bursts happen.
   - After T0, FIFO order is by successful enqueue time, which is acceptable.
 - **If one primary is ever not enough** (e.g. 5M people in one pre-queue within seconds):
-  - **Option B:** for anonymous pre-queue visitors, issue a **stateless ticket** with no Redis write (the random `k` is signed into the ticket; per-pod counters give N), and set θ statistically as `θ = (admitted+n)/N × 2^53`. The admitted count is then approximate (±√N).
+  - **Option B:** for anonymous pre-queue visitors, issue a **stateless ticket** with no Redis write (the random `k` is signed into the ticket; per-pod counters give N), and set θ statistically as `θ = (admitted+n)/N × 2^52`. The admitted count is then approximate (±√N).
   - Or shard the cohort over several instances and merge at T0.
   - Both are documented options, not v1.
 
@@ -97,7 +97,7 @@ All signed artefacts are **JWS compact, `alg: EdDSA` (Ed25519)**, with header `{
 |---|---|
 | `rid` | room ID |
 | `qid` | queue ID (128-bit random, base64url) |
-| `k` | FIFO tickets only: the integer `2^53 + seq` |
+| `k` | FIFO tickets only: the integer `2^52 + seq` |
 | `ke` | Cohort tickets only: `k` encrypted with AES-256-GCM under the room's **reveal key**. The key is published in `/state` at T0 (commit-reveal, ADR-0007). |
 | `tgt` | Signed target URL reference. Re-checked against the room's target allowlist at redeem. |
 | `iat` | issue time |
@@ -133,7 +133,7 @@ All signed artefacts are **JWS compact, `alg: EdDSA` (Ed25519)**, with header `{
   "rid": "ahly-zamalek-2026",
   "phase": "queue",             // idle | pre | queue | paused | post | dormant
   "startsAt": "2026-12-28T18:00:00Z",
-  "theta": "2814749767106560",  // int64 as string; < 2^53 = cohort zone, ≥ 2^53 = FIFO zone (2^53 + admittedSeq)
+  "theta": 1407374883553280,    // JSON number, always < 2^53 so exact; < 2^52 = cohort zone, ≥ 2^52 = FIFO zone (2^52 + admittedSeq)
   "revealKey": "base64url…",    // present only from T0 on: decrypts cohort tickets' ke
   "cohortN": 1850000,
   "admittedCohort": 412000,
@@ -155,7 +155,7 @@ The whole document is delivered as a **JWS** (`typ: flowgate-state+jws`, Ed25519
 **Client-side calculations:**
 - **Eligible** if `k ≤ θ`.
 - **Users ahead**:
-  - cohort ticket (after T0): ≈ `(k / 2^53) × cohortN − admittedCohort`;
+  - cohort ticket (after T0): ≈ `(k / 2^52) × cohortN − admittedCohort`;
   - FIFO ticket: `(cohortN − admittedCohort) + (seq − admittedSeq)`.
 - **Before T0:** the visitor sees "you're in the draw" and no position.
 - **ETA** = usersAhead / `rateObservedPerMin`.

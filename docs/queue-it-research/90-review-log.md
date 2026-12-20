@@ -68,3 +68,9 @@ New open questions: D15–D19. New risks: on-prem elasticity, self-run HA operat
   - the measured mockup bundle size led to a queue-page budget.
 
 ## Round 4 — Implementation go-ahead (pending)
+
+## Implementation review (architect, before coding) — 2026-12-20
+
+| # | Severity | Finding | Resolution | Where |
+|---|---|---|---|---|
+| 21 | Critical | FIFO keys `k = 2^53 + seq` cannot be represented: Lua numbers, Redis ZSET scores and JavaScript numbers are IEEE-754 doubles, exact only up to 2^53, so `2^53 + 1` rounds to `2^53` and FIFO keys would collide and mis-order. | Key space shifted one bit down: cohort `k ∈ [0, 2^52)`, FIFO `k = 2^52 + seq`. Every key and θ stays < 2^53, exact in every runtime; θ becomes a plain JSON number. Cohort collision probability for 2M entries ≈ 4×10⁻⁴; ties break by `qid` (ZSET lexicographic order), so ordering stays deterministic. | doc 30 §4, doc 40 §1/§3, ADR-0007, low-level diagram |

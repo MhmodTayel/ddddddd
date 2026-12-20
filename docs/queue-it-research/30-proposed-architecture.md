@@ -251,11 +251,11 @@ Queue-it's equivalent (R4) is a load-balanced pool of flow managers where "one o
 
 | Arrival | Sort key `k` (stored as a 64-bit integer) | Notes |
 |---|---|---|
-| During **PreQueue** | `k = random integer in [0, 2^53)` (CSPRNG in the Front API, passed into Lua) | Order within the cohort is uniformly random. The key is stored in the item and in the cohort ZSET (on the same instance). The ticket carries `k` **encrypted** under the room's reveal key (commit-reveal), so nobody, bots included, can see or sell their draw before T0 (ADR-0007). |
-| After **start** | `k = 2^53 + INCR(seq)`, a **dense** counter with no leasing | Strict FIFO after start, always behind the entire cohort |
+| During **PreQueue** | `k = random integer in [0, 2^52)` (CSPRNG in the Front API, passed into Lua) | Order within the cohort is uniformly random. The key is stored in the item and in the cohort ZSET (on the same instance). The ticket carries `k` **encrypted** under the room's reveal key (commit-reveal), so nobody, bots included, can see or sell their draw before T0 (ADR-0007). |
+| After **start** | `k = 2^52 + INCR(seq)`, a **dense** counter with no leasing | Strict FIFO after start, always behind the entire cohort |
 
 - The enqueue Lua reads `phase` **inside the same atomic call** that assigns `k` (review finding #2). A pod with a stale cached phase therefore cannot issue a cohort key after T0.
-- Redeem also rejects any ticket whose item is not in the cohort ZSET but has `k < 2^53`.
+- Redeem also rejects any ticket whose item is not in the cohort ZSET but has `k < 2^52`.
 - **Idempotency:**
   - For identified visitors, `qid = HMAC(roomSecret, rid‖idh)` and the dedupe key equals the item key (`HSETNX`), so retries return the same ticket.
   - For anonymous visitors, a client-generated idempotency key is bound to the PoW challenge.
@@ -263,7 +263,7 @@ Queue-it's equivalent (R4) is a load-balanced pool of flow managers where "one o
 ### 4.2 Admission threshold θ and the redeem bucket
 - θ increases monotonically in the same integer key space. A ticket is **eligible** when `k ≤ θ`.
   - **Cohort part:** to make `n` more visitors eligible, the controller sets `θ = ZRANGE cohort (admittedCohort+n−1) (admittedCohort+n−1) WITHSCORES` (index mode), an O(log N) operation.
-  - **FIFO part:** `θ = 2^53 + admittedSeq`.
+  - **FIFO part:** `θ = 2^52 + admittedSeq`.
 - **Eligibility is not admission.** Admission also requires a **redeem token** from the room's bucket, which the controller refills at the target rate. So even if θ jumps (resume after a pause, catch-up, slow pollers redeeming together), **actual admissions per second stay capped**. Excess redeemers get `425 Retry-After` with jitter (review finding #5).
 - θ is published in the signed `/state` document. Every client checks its own eligibility locally, so per-visitor polling never reaches the origin.
 
@@ -272,14 +272,14 @@ Queue-it's equivalent (R4) is a load-balanced pool of flow managers where "one o
 - **No batch rewrite at T0.** Queue-it assigns consecutive numbers at T0 (CONFIRMED-DOC, R4 #7). We only flip the phase and publish the reveal key.
 - **"Users ahead":**
   - FIFO tickets: exact.
-  - Cohort tickets: estimated as `(k / 2^53) × cohortN − admittedCohort`. The standard error is about √N ≈ 1.4k at N = 2M, i.e. ±0.07%. The exact rank is available from `/tickets/{qid}` (rate-limited).
+  - Cohort tickets: estimated as `(k / 2^52) × cohortN − admittedCohort`. The standard error is about √N ≈ 1.4k at N = 2M, i.e. ±0.07%. The exact rank is available from `/tickets/{qid}` (rate-limited).
 - **Auditable fairness:** the frozen cohort plus the thetalog fully determine eligibility order.
 
 ### 4.4 Redemption and validity (one Lua call on the room's instance)
 1. Verify the ticket signature and room (in the Front API, no I/O).
 2. The Lua script, using `redis.call('TIME')`:
    - checks `phase ∉ {paused, ended}`;
-   - checks that the item exists and is consistent with its ticket (`k`, and cohort membership if `k < 2^53`);
+   - checks that the item exists and is consistent with its ticket (`k`, and cohort membership if `k < 2^52`);
    - checks `k ≤ θ`;
    - finds `t_eligible` from the thetalog;
    - computes the validity clock as `now − max(t_eligible, lastResumeAt)` and rejects with `410 ELIGIBILITY_EXPIRED` once it exceeds `queueNumberValidity`;
@@ -343,7 +343,7 @@ sequenceDiagram
   B->>CDN: GET queue page SPA (cached)
   B->>F: POST /challenge → PoW (+ CAPTCHA only if risk-based policy says so)
   B->>F: POST /enqueue {pow, tazkartiJWT?, target}
-  F->>R: Lua (atomic): read phase · dedupe · k = rand (pre) or 2^53+INCR seq · HSET item · ZADD cohort (pre)
+  F->>R: Lua (atomic): read phase · dedupe · k = rand (pre) or 2^52+INCR seq · HSET item · ZADD cohort (pre)
   F-->>B: ticket = Ed25519{rid,qid,enc(k) or k,tgt,iat,idh?}
   loop at pollAfterSec (jittered)
     B->>CDN: GET /rooms/R1/state (TTL 1s, path-only cache key)
@@ -383,7 +383,7 @@ sequenceDiagram
   FC->>R: T0: Lua sets phase=queue (atomic freeze), N=ZCARD; publish revealKey in /state
   B->>B: decrypt own k with revealKey → usersAhead estimate
   FC->>R: ticks: θ = cohort key at index (admitted+n−1); bucket refill
-  Note over F,R: post-T0 arrivals: same Lua sees phase=queue → k = 2^53+INCR seq (behind cohort)
+  Note over F,R: post-T0 arrivals: same Lua sees phase=queue → k = 2^52+INCR seq (behind cohort)
 ```
 
 ### 5.3 Purchase completion → Cancel (free the session)

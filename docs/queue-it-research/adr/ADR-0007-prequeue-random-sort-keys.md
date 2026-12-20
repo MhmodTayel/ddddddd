@@ -16,9 +16,9 @@ At sale start, arriving early must not be an advantage, because bots win timing 
 
 ## Proposed decision (rev 2)
 - Option 2, with three hardening rules from the review:
-  1. **Atomic phase check:** the enqueue Lua reads `phase` and assigns a cohort or FIFO key in the same atomic call, so a stale pod cannot issue a cohort key after T0. Redeem verifies cohort membership for any `k < 2^53` (review finding #2).
+  1. **Atomic phase check:** the enqueue Lua reads `phase` and assigns a cohort or FIFO key in the same atomic call, so a stale pod cannot issue a cohort key after T0. Redeem verifies cohort membership for any `k < 2^52` (review finding #2).
   2. **Commit-reveal:** cohort tickets carry `k` encrypted under a per-room reveal key (AES-256-GCM). `/state` publishes that key only at T0, so nobody can see, harvest or sell a good draw before the sale (review finding #6).
-  3. **Integer keys:** cohort `k ∈ [0, 2^53)` and FIFO `k = 2^53 + seq`, stored as integers, so they are exactly representable.
+  3. **Integer keys:** cohort `k ∈ [0, 2^52)` and FIFO `k = 2^52 + seq`, stored as integers, so they are exactly representable.
 - The cohort is held in one ZSET on the room instance. θ is found with a `ZRANGE` index lookup.
 
 ## Consequences
