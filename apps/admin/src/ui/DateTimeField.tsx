@@ -81,6 +81,7 @@ export function DateTimeField({
           value={time}
           onChange={setTime}
           hourCycle={24}
+          shouldForceLeadingZeros
           isDisabled={isDisabled || !z}
           isInvalid={!!error}
           className="w-28"

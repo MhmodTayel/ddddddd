@@ -276,7 +276,7 @@ export function BlockInspector({
                   <span className="text-xs text-muted">{t.layoutEditor.visibleAll}</span>
                   <div className="grid grid-cols-2 gap-2">
                     {PREVIEW_STATES.map((s) => (
-                      <Checkbox key={s.state} value={s.state}>
+                      <Checkbox key={s.state} value={s.state} variant="secondary">
                         <Checkbox.Content>
                           <Checkbox.Control>
                             <Checkbox.Indicator />
