@@ -195,7 +195,14 @@ export class MockQueueClient implements QueueClient {
       ph: vt < 0 ? "pre" : "q",
     };
     const jws = `${b64url('{"alg":"EdDSA","kid":"mock","typ":"flowgate-ticket+jws"}')}.${b64url(JSON.stringify(claims))}.mock`;
-    return { ticket: jws, qid: claims.qid, phase: claims.ph, stateUrl: "mock", claims };
+    return {
+      ticket: jws,
+      qid: claims.qid,
+      phase: claims.ph,
+      stateUrl: "mock",
+      existing: false,
+      claims,
+    };
   }
 
   async resolveSortKey(_ticket: QueueTicket, state: RoomStateDoc): Promise<number | null> {

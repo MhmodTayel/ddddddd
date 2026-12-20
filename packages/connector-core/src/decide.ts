@@ -28,11 +28,8 @@ import {
 
 const NO_STORE = { "cache-control": "no-store" } as const;
 
-/**
- * CONTRACT GAP: the linked-room exemption is `rt=exempt` in doc 40 §4, but `AdmissionReason`
- * has no "exempt" and the session cookie parser rejects unknown reasons. "bypass" is used.
- */
-const EXEMPT_REASON: AdmissionReason = "bypass";
+/** Linked-room pass (double-queue exemption, F15). */
+const EXEMPT_REASON: AdmissionReason = "exempt";
 
 const compiledCache = new WeakMap<object, CompiledRules>();
 function compiledFor(ctx: ConnectorContext): CompiledRules {
