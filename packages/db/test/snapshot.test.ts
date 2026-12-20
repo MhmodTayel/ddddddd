@@ -62,6 +62,11 @@ describe("buildRoomSnapshot", () => {
     expect(() => bad({ bucketBurstSec: 10, outflowPerMin: 6 })()).not.toThrow();
   });
 
+  it("requires itemTtlSec >= queueNumberValiditySec + 900 (itemTtlSec.archive)", () => {
+    expect(bad({ queueNumberValiditySec: 600, itemTtlSec: 1499 })).toThrow(/itemTtlSec\.archive/);
+    expect(() => bad({ queueNumberValiditySec: 600, itemTtlSec: 1500 })()).not.toThrow();
+  });
+
   it("rejects bad schedule order", () => {
     expect(bad({ prequeueStartAt: new Date("2030-01-01T10:01:00Z") })).toThrow(/prequeueStartAt/);
     expect(bad({ endAt: new Date("2030-01-01T09:00:00Z") })).toThrow(/startAt must be <= endAt/);

@@ -1,9 +1,10 @@
-import type { RepublishResult } from "@flowgate/protocol";
+import { HEADERS, type RepublishResult } from "@flowgate/protocol";
 import {
   Body,
   Controller,
   Delete,
   Get,
+  Headers,
   HttpCode,
   Inject,
   Param,
@@ -18,9 +19,13 @@ import { type AuthedRequest, Perm } from "../auth/auth.guard.ts";
 import { RulesService } from "./rules.service.ts";
 
 /** Header carrying the `RepublishResult` JSON (keeps the response bodies unchanged). */
-export const REPUBLISH_HEADER = "x-flowgate-republish";
-const withHeader = <T>(reply: FastifyReply, r: { value: T; republish: RepublishResult }): T => {
+export const REPUBLISH_HEADER = HEADERS.republish;
+const withHeader = <T extends { revision?: number }>(
+  reply: FastifyReply,
+  r: { value: T; republish: RepublishResult },
+): T => {
   reply.header(REPUBLISH_HEADER, JSON.stringify(r.republish));
+  if (r.value.revision !== undefined) reply.header("etag", `"${r.value.revision}"`);
   return r.value;
 };
 
@@ -49,10 +54,11 @@ export class RulesController {
   async update(
     @Param("id") id: string,
     @Body() body: unknown,
+    @Headers("if-match") ifMatch: string | undefined,
     @Req() req: AuthedRequest,
     @Res({ passthrough: true }) reply: FastifyReply,
   ) {
-    return withHeader(reply, await this.rules.update(id, body, req.user.id));
+    return withHeader(reply, await this.rules.update(id, body, ifMatch, req.user.id));
   }
 
   @Delete("access-rules/:id")
@@ -60,10 +66,14 @@ export class RulesController {
   @Perm("rules.write")
   async remove(
     @Param("id") id: string,
+    @Headers("if-match") ifMatch: string | undefined,
     @Req() req: AuthedRequest,
     @Res({ passthrough: true }) reply: FastifyReply,
   ): Promise<void> {
-    reply.header(REPUBLISH_HEADER, JSON.stringify(await this.rules.remove(id, req.user.id)));
+    reply.header(
+      REPUBLISH_HEADER,
+      JSON.stringify(await this.rules.remove(id, ifMatch, req.user.id)),
+    );
   }
 
   @Get("rooms/:id/abuse")

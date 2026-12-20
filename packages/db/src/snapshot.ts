@@ -224,6 +224,9 @@ export function validateWave6(r: RoomRow): string[] {
   return issues;
 }
 
+/** Seconds an eligible item must outlive its queue-number validity (archive grace, review #125). */
+export const ITEM_TTL_ARCHIVE_GRACE_SEC = 900;
+
 export function validateRoomRow(r: RoomRow): string[] {
   const issues: string[] = [...validateSafetyNet(r), ...validateWave6(r)];
   if (!(r.outflowPerMin > 0)) issues.push("outflowPerMin must be > 0");
@@ -240,6 +243,10 @@ export function validateRoomRow(r: RoomRow): string[] {
   if (p !== null && e !== null && p > e) issues.push("prequeueStartAt must be <= endAt");
   if (r.queueNumberValiditySec < 3 * r.pollAfterSec)
     issues.push("queueNumberValiditySec must be >= 3 x pollAfterSec");
+  if (r.itemTtlSec < r.queueNumberValiditySec + ITEM_TTL_ARCHIVE_GRACE_SEC)
+    issues.push(
+      `itemTtlSec.archive: itemTtlSec must be >= queueNumberValiditySec + ${ITEM_TTL_ARCHIVE_GRACE_SEC} (got ${r.itemTtlSec} vs ${r.queueNumberValiditySec})`,
+    );
   for (const entry of r.targetUrlAllowlist) {
     const issue = checkAllowlistEntry(entry);
     if (issue) issues.push(issue);

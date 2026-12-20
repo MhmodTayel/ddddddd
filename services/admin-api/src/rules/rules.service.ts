@@ -20,18 +20,12 @@ import type { AdminConfig } from "../config.ts";
 import { AdminError, issue, validationFailed } from "../errors.ts";
 import { RoomPublisher } from "../rooms/publisher.ts";
 import { CONFIG, LOGGER, POOL } from "../tokens.ts";
-import { inTx } from "../util.ts";
+import { inTx, parseIfMatch, type WithRepublish } from "../util.ts";
 import { parseAccessRuleInput } from "./validate.ts";
 
 /** Upper bound on rules per tenant: every rule rides inside each room's config snapshot. */
 export const MAX_RULES_PER_TENANT = 200;
 const MAX_ABUSE_RANGE_MS = 24 * 3600_000;
-
-/** A change's result plus what happened to the rooms it republished (review #86). */
-export interface WithRepublish<T> {
-  value: T;
-  republish: RepublishResult;
-}
 
 const mergeRepublish = (a: RepublishResult, b: RepublishResult): RepublishResult => ({
   republishedRoomIds: [...new Set([...a.republishedRoomIds, ...b.republishedRoomIds])],
@@ -57,6 +51,7 @@ export class RulesService {
       conditions,
       expiresAt,
       note,
+      revision: row.revision,
       createdAt: row.createdAt.toISOString(),
       createdBy: row.createdBy ?? "",
       recentHits: hits.get(id) ?? 0,
@@ -98,6 +93,18 @@ export class RulesService {
       args,
     );
     return this.records(rows.map(rowToAccessRule));
+  }
+
+  private requireIfMatch(ifMatch: string | undefined): number {
+    const expected = parseIfMatch(ifMatch);
+    if (expected === null)
+      throw new AdminError("PRECONDITION_REQUIRED", 'If-Match: "<revision>" is required');
+    return expected;
+  }
+
+  private assertRevision(cur: AccessRuleRow, expected: number): void {
+    if (expected !== cur.revision)
+      throw new AdminError("CONFLICT", `stale revision: current is ${cur.revision}`);
   }
 
   private async load(c: Pick<Pool, "query">, id: string, lock = false): Promise<AccessRuleRow> {
@@ -154,14 +161,21 @@ export class RulesService {
     return { value: await this.recordOf(id), republish };
   }
 
-  async update(id: string, body: unknown, actor: string): Promise<WithRepublish<AccessRuleRecord>> {
+  async update(
+    id: string,
+    body: unknown,
+    ifMatch: string | undefined,
+    actor: string,
+  ): Promise<WithRepublish<AccessRuleRecord>> {
+    const expected = this.requireIfMatch(ifMatch);
     const input = this.parse(body);
     if (input.roomId) await this.assertRoom(input.roomId);
     const before = await inTx(this.pool, async (c) => {
       const cur = await this.load(c, id, true);
+      this.assertRevision(cur, expected);
       await c.query(
         `UPDATE access_rule SET room_id = $2, priority = $3, action = $4, conditions = $5::jsonb,
-                expires_at = $6, note = $7 WHERE id = $1`,
+                expires_at = $6, note = $7, revision = revision + 1 WHERE id = $1`,
         [
           id,
           input.roomId,
@@ -188,9 +202,11 @@ export class RulesService {
     return { value: await this.recordOf(id), republish };
   }
 
-  async remove(id: string, actor: string): Promise<RepublishResult> {
+  async remove(id: string, ifMatch: string | undefined, actor: string): Promise<RepublishResult> {
+    const expected = this.requireIfMatch(ifMatch);
     const before = await inTx(this.pool, async (c) => {
       const cur = await this.load(c, id, true);
+      this.assertRevision(cur, expected);
       await c.query("DELETE FROM access_rule WHERE id = $1", [id]);
       await writeAudit(c, {
         actor,

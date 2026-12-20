@@ -1,4 +1,9 @@
-import { checkAllowlistEntry, dynamicOutflowShape, notifyProblems } from "@flowgate/db";
+import {
+  checkAllowlistEntry,
+  dynamicOutflowShape,
+  ITEM_TTL_ARCHIVE_GRACE_SEC,
+  notifyProblems,
+} from "@flowgate/db";
 import type { RoomDraft, ValidationIssue } from "@flowgate/protocol";
 import { issue } from "../errors.ts";
 
@@ -226,6 +231,14 @@ export function crossCheckDraft(d: RoomDraft): ValidationIssue[] {
         "bucketBurstSec × outflowPerMin must be >= 60 (the redeem bucket needs capacity for 1 token)",
       ),
     );
+  if (d.itemTtlSec < d.queueNumberValiditySec + ITEM_TTL_ARCHIVE_GRACE_SEC)
+    out.push(
+      issue(
+        "itemTtlSec",
+        ITEM_TTL_ARCHIVE,
+        `must be >= queueNumberValiditySec + ${ITEM_TTL_ARCHIVE_GRACE_SEC} (eligible items must outlive the archive grace)`,
+      ),
+    );
   if (d.mode === "safety_net" && d.safetyNet === null)
     out.push(issue("safetyNet", "required", "is required when mode is safety_net"));
   if (d.mode !== "safety_net" && d.safetyNet !== null)
@@ -274,6 +287,8 @@ function crossCheckWave6(d: RoomDraft): ValidationIssue[] {
 }
 
 export const BUCKET_CAPACITY = "bucket.capacity";
+export const PER_MIN_RANGE = "perMin.range";
+export const ITEM_TTL_ARCHIVE = "itemTtlSec.archive";
 
 export const hasErrors = (issues: ValidationIssue[]): boolean =>
   issues.some((i) => i.severity === "error");
