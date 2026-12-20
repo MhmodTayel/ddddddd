@@ -1,0 +1,22 @@
+{
+  "name": "@flowgate/front-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@flowgate/protocol": "workspace:*",
+    "@flowgate/redis-scripts": "workspace:*",
+    "fastify": "5.12.10",
+    "ioredis": "6.2.0",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/pg": "8.23.1"
+  }
+}

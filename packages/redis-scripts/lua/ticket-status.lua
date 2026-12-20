@@ -1,0 +1,65 @@
+-- ticket-status.lua: see SPEC.md. KEYS: state, item, cohort, seq, thetalog
+-- ARGV: qid, validityMs
+local FIFO_BASE = 4503599627370496
+
+local item = redis.call("HMGET", KEYS[2], "k", "status")
+local kStr = item[1]
+if not kStr then
+  return { "INVALID_TICKET" }
+end
+local k = tonumber(kStr)
+if k < FIFO_BASE then
+  local score = redis.call("ZSCORE", KEYS[3], ARGV[1])
+  if not score or tonumber(score) ~= k then
+    return { "INVALID_TICKET" }
+  end
+end
+
+local st = redis.call("HMGET", KEYS[1], "phase", "theta", "cohortN", "admittedCohort", "admittedSeq", "lastResumeAt")
+local phase = st[1]
+if not phase then
+  return { "ROOM_NOT_FOUND" }
+end
+local theta = tonumber(st[2]) or 0
+local cohortN = tonumber(st[3]) or 0
+local admittedCohort = tonumber(st[4]) or 0
+local admittedSeq = tonumber(st[5]) or 0
+local lastResumeAt = tonumber(st[6]) or 0
+
+local t = redis.call("TIME")
+local nowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+
+local ahead = ""
+if k >= FIFO_BASE or (phase ~= "pre" and phase ~= "idle") then
+  local a
+  if k < FIFO_BASE then
+    a = redis.call("ZCOUNT", KEYS[3], "-inf", "(" .. kStr) - admittedCohort
+  else
+    a = (cohortN - admittedCohort) + (k - FIFO_BASE - 1 - admittedSeq)
+  end
+  if a < 0 then
+    a = 0
+  end
+  ahead = string.format("%.0f", a)
+end
+
+local eligible = (phase == "queue" or phase == "paused") and k <= theta
+local eligibleUntil = ""
+if eligible and phase ~= "paused" then
+  local entry = redis.call("ZRANGEBYSCORE", KEYS[5], kStr, "+inf", "WITHSCORES", "LIMIT", 0, 1)
+  local tEligible = 0
+  if #entry > 0 then
+    tEligible = tonumber(entry[1])
+  end
+  eligibleUntil = string.format("%.0f", math.max(tEligible, lastResumeAt) + tonumber(ARGV[2]))
+end
+
+return {
+  "OK",
+  "status", item[2] or "waiting",
+  "k", kStr,
+  "ahead", ahead,
+  "eligible", eligible and "1" or "0",
+  "eligibleUntil", eligibleUntil,
+  "now", string.format("%.0f", nowMs),
+}
