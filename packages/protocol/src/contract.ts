@@ -114,6 +114,8 @@ export interface EnqueueResponse {
   qid: string;
   phase: EnqueuePhase;
   stateUrl: string;
+  /** true when the visitor was already queued: the existing place is returned (HTTP 200, not 201). */
+  existing: boolean;
 }
 export interface RedeemRequest {
   ticket: string;
@@ -122,6 +124,30 @@ export interface RedeemResponse {
   redirectUrl: string;
   admissionToken: string;
   expiresIn: number;
+}
+
+/** `GET /v1/rooms/{rid}/info`: public room metadata from the published snapshot (CDN 60 s). */
+export interface RoomInfo {
+  rid: string;
+  title: { en: string; ar: string };
+  venue: { en: string; ar: string } | null;
+  startsAt: string | null; // ISO-8601
+  defaultLocale: "ar" | "en";
+  identityPolicy: IdentityPolicy;
+  captcha: { provider: "turnstile"; siteKey: string } | null;
+  /** queueNumberValiditySec: how long an eligible visitor has to redeem. */
+  bookingWindowSec: number;
+  configVersion: number;
+}
+
+/** `GET /v1/rooms/{rid}/tickets/{qid}` (header `x-flowgate-ticket`), rate-limited 1 / 30 s per qid. */
+export interface TicketStatusResponse {
+  status: ItemStatus;
+  eligible: boolean;
+  /** Exact rank; null before T0 for cohort tickets. */
+  usersAhead: number | null;
+  /** Epoch ms (Redis TIME): max(tEligible, lastResumeAt) + validity. Null if not eligible. */
+  eligibleUntil: number | null;
 }
 
 export type ApiErrorCode =
@@ -171,6 +197,117 @@ export const API_ERROR_STATUS: Record<ApiErrorCode, number> = {
   INTERNAL: 500,
 };
 
+// ---------- Room config snapshot (control plane → data plane, ADR-0010) ----------
+export type IdentityPolicy = "none" | "optional" | "required";
+export type RoomMode = "scheduled" | "safety_net" | "always";
+
+/**
+ * Published by the control plane into Redis key `flowgate:{R}:config` (JSON) and announced on
+ * pub/sub channel `flowgate:config` (message = rid). Front API and Flow Controller cache it in
+ * memory (refresh on message, and every 5 s as a fallback). Immutable per `version`.
+ */
+export interface RoomConfigSnapshot {
+  v: 1;
+  rid: string;
+  version: number;
+  enabled: boolean; // false = "admit all" (connectors pass with rt=disabled)
+  mode: RoomMode;
+  title: { en: string; ar: string };
+  venue: { en: string; ar: string } | null;
+  defaultLocale: "ar" | "en";
+  prequeueStartAt: string | null; // ISO-8601
+  startAt: string | null;
+  endAt: string | null;
+  outflowPerMin: number;
+  tickMs: number; // 250..5000
+  bucketBurstSec: number; // redeem bucket capacity = outflowPerMin/60 × burst
+  queueNumberValiditySec: number;
+  maxRedirects: number;
+  itemTtlSec: number;
+  sessionValidityMin: number;
+  sessionMode: SessionMode;
+  singleUseAdmission: boolean;
+  admissionTtlSec: number; // ≤ 120
+  identityPolicy: IdentityPolicy;
+  pow: { enabled: boolean; diff: number }; // leading zero bits; adaptive later
+  captcha: { mode: "off" | "risk" | "always"; siteKey: string | null };
+  /** Allowed target URL prefixes (scheme + host + optional path prefix), e.g. https://tazkarti.com/book/ */
+  targetAllowlist: string[];
+  afterRedirectUrl: string | null;
+  usersAheadCap: number | null;
+  pollAfterSec: number;
+  noShow: { enabled: boolean; alpha: number; beta: number };
+  layoutRef: string | null; // "{layoutId}@{version}"
+  message: { en: string; ar: string } | null;
+  publishedAt: string;
+}
+
+// ---------- Integration config snapshot (control plane → connectors) ----------
+export type TriggerValidator = "url" | "path" | "host" | "cookie" | "header" | "user-agent";
+export type TriggerOperator =
+  "equals" | "contains" | "starts-with" | "ends-with" | "regex" | "exists";
+export interface TriggerPart {
+  validator: TriggerValidator;
+  /** Cookie or header name (cookie / header validators). */
+  name?: string;
+  operator: TriggerOperator;
+  values: string[]; // any value matches
+  negate: boolean;
+  ignoreCase: boolean;
+}
+export interface Trigger {
+  parts: TriggerPart[];
+  logic: "and" | "or";
+}
+export interface IntegrationAction {
+  type: "queue" | "cancel" | "ignore";
+  rid: string;
+  layoutId?: string;
+  locale?: "ar" | "en";
+}
+export interface IntegrationRule {
+  name: string;
+  triggers: Trigger[]; // a rule matches if ANY trigger matches
+  action: IntegrationAction;
+}
+export interface ConnectorRoomConfig {
+  rid: string;
+  enabled: boolean;
+  mode: RoomMode;
+  sessionValidityMin: number;
+  sessionMode: SessionMode;
+  cookieDomain: string | null;
+  singleUseAdmission: boolean;
+  consumeFailPolicy: "open" | "closed";
+  identityRequired: boolean;
+  /** A valid session for any of these rooms also passes this room (rt=exempt). */
+  linkedRoomIds: string[];
+}
+/** Served by `GET /v1/integrations/{iid}/config` as a JWS (typ flowgate-snap+jws, see JWS_TYP). */
+export interface IntegrationConfigSnapshot {
+  v: 1;
+  iid: string;
+  version: number;
+  queueBaseUrl: string; // e.g. https://queue.tazkarti.com
+  rooms: Record<string, ConnectorRoomConfig>;
+  rules: IntegrationRule[]; // evaluated in order; the first match wins
+  publishedAt: string;
+}
+
+/** Queue page URL: `{queueBaseUrl}/r/{rid}?target=<url>[&l=<layoutId>][&lang=ar|en]`. */
+export function queueUrl(
+  queueBaseUrl: string,
+  rid: string,
+  target: string,
+  opts: { layoutId?: string; locale?: "ar" | "en" } = {},
+): string {
+  const u = new URL(`/r/${encodeURIComponent(rid)}`, queueBaseUrl);
+  u.searchParams.set("target", target);
+  if (opts.layoutId) u.searchParams.set("l", opts.layoutId);
+  if (opts.locale) u.searchParams.set("lang", opts.locale);
+  return u.toString();
+}
+
 // ---------- Connector ↔ client protocol ----------
 export const HEADERS = {
   ajax: "x-flowgate-ajax",
@@ -178,6 +315,7 @@ export const HEADERS = {
   queue: "x-flowgate-queue", // native API clients: 403 + this header
   token: "x-flowgate-token",
   session: "x-flowgate-session",
+  ticket: "x-flowgate-ticket", // GET /tickets/{qid}
 } as const;
 export const QUERY_TOKEN = "flowgate_token";
 export const cookieName = (rid: string) => `flowgate_s_${rid}`;

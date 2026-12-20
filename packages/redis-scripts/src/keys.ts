@@ -6,6 +6,10 @@ export interface RoomKeys {
   thetalog: string;
   bucket: string;
   inflow: string;
+  /** RoomConfigSnapshot JSON (control plane writes; data plane reads). */
+  config: string;
+  /** Latest signed RoomStateDoc (compact JWS), written by the Flow Controller each tick. */
+  stateJws: string;
 }
 
 const prefix = (rid: string) => `flowgate:{${rid}}:`;
@@ -20,6 +24,8 @@ export function roomKeys(rid: string): RoomKeys {
     thetalog: `${p}thetalog`,
     bucket: `${p}bucket`,
     inflow: `${p}inflow`,
+    config: `${p}config`,
+    stateJws: `${p}statejws`,
   };
 }
 
@@ -27,3 +33,6 @@ export const itemKey = (rid: string, qid: string) => `${prefix(rid)}q:${qid}`;
 export const powKey = (rid: string, nonce: string) => `${prefix(rid)}pow:${nonce}`;
 export const jtiKey = (rid: string, jti: string) => `${prefix(rid)}jti:${jti}`;
 export const roomPattern = (rid: string) => `${prefix(rid)}*`;
+
+/** Pub/sub channel announcing a new RoomConfigSnapshot (message = rid). */
+export const CONFIG_CHANNEL = "flowgate:config";

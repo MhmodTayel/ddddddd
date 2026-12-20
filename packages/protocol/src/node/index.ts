@@ -337,4 +337,5 @@ export function verifyPow(nonce: string, solution: string, diff: number): boolea
   return leadingZeroBits(out) >= diff;
 }
 
+export { type Keyring, type KeyringEntry, newKeyringEntry, parseKeyring } from "./keyring.ts";
 export { POW_PARAMS };

@@ -107,6 +107,32 @@ KEYS: 1 state, 2 seq ARGV: 1 epoch, 2 theta, 3 seqHwm, 4 margin, 5 cohortN, 6 ad
 - `seq = max(GET seq or 0, seqHwm + margin)`. Then `theta`, `admittedCohort`, `admittedSeq` and `cohortN` = max(current, given).
 - Set `phase = paused` (rooms come back paused). Return `{"OK"}`.
 
+## ticket-status.lua (wave 2; `GET /tickets/{qid}`, rate-limited by the API)
+
+KEYS: 1 state, 2 item, 3 cohort, 4 seq, 5 thetalog ARGV: 1 qid, 2 validityMs
+
+- Item missing → `INVALID_TICKET`. Cohort item not in cohort (ZSCORE ≠ k) → `INVALID_TICKET`.
+- `ahead`: same as rank.lua. Before T0 (phase `pre`/`idle`) for a cohort item, return ahead `""` (unknown; D10).
+- `eligible = phase ∈ {queue, paused} and k ≤ theta`.
+- If eligible: `tEligible` = score-ordered first thetalog entry with score ≥ k (same as redeem);
+  `eligibleUntil = max(tEligible, lastResumeAt) + validityMs`. While paused, return
+  `eligibleUntil = ""` (clock stopped). Otherwise `""`.
+- Return `{"OK","status",status,"k",k,"ahead",n|"","eligible","1"|"0","eligibleUntil",ms|"","now",nowMs}`.
+
+## publish-state.lua (wave 2; controller only; fenced)
+
+KEYS: 1 lease, 2 statejws ARGV: 1 controllerId, 2 epoch, 3 jws, 4 ttlMs
+
+- Lease must equal `"id:epoch"`, otherwise `{"FENCED"}`. `SET statejws jws PX ttlMs`. Return `{"OK"}`.
+- ttlMs is about 10 × tick, so a dead controller's state disappears and the Front API answers
+  `503` (fail closed) rather than serving a stale θ forever.
+
+## Room config and state (wave 2)
+
+- `flowgate:{R}:config`: `RoomConfigSnapshot` JSON (contract.ts), written by the control plane, announced on
+  pub/sub `flowgate:config` (message = rid). Not used inside Lua.
+- `flowgate:{R}:statejws`: latest signed `RoomStateDoc`, written only by publish-state.lua.
+
 ## TypeScript wrapper (src/)
 
 - `roomKeys(rid)` → all key names; `itemKey(rid,qid)`, `powKey(rid,nonce)`, `jtiKey(rid,jti)`.
