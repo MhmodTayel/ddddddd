@@ -159,6 +159,10 @@ export interface TickParams {
   ratePerMs: number;
   phaseCmd?: PhaseCmd;
   maxLogEntries: number;
+  /** Wave 2: schedule as epoch ms, compared with Redis TIME inside Lua. Omit/null = off. */
+  autoPreAtMs?: number | null;
+  autoT0AtMs?: number | null;
+  autoEndAtMs?: number | null;
 }
 export interface RoomStateSnapshot {
   phase: RoomPhase;
@@ -174,6 +178,8 @@ export interface RoomStateSnapshot {
   pausedTotalMs: number;
   pausedAt: number;
   updatedAt: number;
+  /** State version, incremented by every tick (RoomStateDoc.v). */
+  sv: number;
   /** All raw hash fields. */
   raw: Record<string, string>;
 }
@@ -195,6 +201,7 @@ export function toSnapshot(f: Record<string, string>): RoomStateSnapshot {
     pausedTotalMs: num(f.pausedTotalMs),
     pausedAt: num(f.pausedAt),
     updatedAt: num(f.updatedAt),
+    sv: num(f.sv),
     raw: f,
   };
 }
@@ -214,6 +221,9 @@ export async function tick(redis: Redis, p: TickParams): Promise<TickResult> {
       p.ratePerMs,
       p.phaseCmd ?? "",
       p.maxLogEntries,
+      p.autoPreAtMs ?? "",
+      p.autoT0AtMs ?? "",
+      p.autoEndAtMs ?? "",
     ],
   );
   if (r.status !== "OK") return fail(r);

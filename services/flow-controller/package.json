@@ -1,0 +1,25 @@
+{
+  "name": "@flowgate/flow-controller",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "tsx src/main.ts",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@flowgate/protocol": "workspace:*",
+    "@flowgate/redis-scripts": "workspace:*",
+    "ioredis": "6.2.0",
+    "pg": "8.16.3",
+    "pino": "9.9.0"
+  },
+  "devDependencies": {
+    "@types/pg": "8.15.5"
+  }
+}

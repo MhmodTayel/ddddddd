@@ -10,6 +10,7 @@ export const SCRIPT_NAMES = [
   "cancel",
   "rank",
   "restore",
+  "publish-state",
 ] as const;
 export type ScriptName = (typeof SCRIPT_NAMES)[number];
 
@@ -22,12 +23,13 @@ const NUM_KEYS: Record<ScriptName, number> = {
   cancel: 2,
   rank: 4,
   restore: 2,
+  "publish-state": 2,
 };
 
 type Command = (...args: (string | number)[]) => Promise<unknown>;
 
 const registered = new WeakSet<object>();
-const cmdName = (n: ScriptName) => `fg_${n}`;
+const cmdName = (n: ScriptName) => `fg_${n.replaceAll("-", "_")}`;
 
 function loadLua(name: ScriptName): string {
   return readFileSync(new URL(`../lua/${name}.lua`, import.meta.url), "utf8");
