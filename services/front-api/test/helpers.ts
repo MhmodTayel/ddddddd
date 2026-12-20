@@ -7,6 +7,7 @@ import {
   solvePow,
 } from "@flowgate/protocol";
 import { newKeyringEntry, signState } from "@flowgate/protocol/node";
+import { type RedisInstances, RedisPool } from "@flowgate/redis-pool";
 import {
   acquireLease,
   cancel,
@@ -21,16 +22,20 @@ import {
   ticketStatus,
 } from "@flowgate/redis-scripts";
 import type { FastifyInstance } from "fastify";
-import { Redis } from "ioredis";
+import type { Redis } from "ioredis";
 import pg from "pg";
 import { type AppDeps, buildApp } from "../src/app.ts";
 import { FakeCaptchaVerifier } from "../src/captcha.ts";
 import { type FrontConfig, loadConfig } from "../src/config.ts";
 import type { IdentityVerifier } from "../src/identity.ts";
+import { type InstanceDirectory, RedisRouter, StaticDirectory } from "../src/redisRouter.ts";
 
 export const REDIS_URL = process.env.REDIS_URL ?? "redis://localhost:6379";
 export const DATABASE_URL =
   process.env.DATABASE_URL ?? "postgres://flowgate:flowgate@localhost:5432/flowgate";
+
+/** A second logical Valkey DB that plays the role of another instance. */
+export const SECOND_REDIS_URL = `${REDIS_URL.replace(/\/\d+$/, "")}/3`;
 
 export const TARGET = "https://tazkarti.example/book/event-1?x=1";
 export const IID = `it-${randomUUID().slice(0, 8)}`;
@@ -102,7 +107,12 @@ export function roomConfig(
 
 export interface Env {
   app: FastifyInstance;
+  /** Connection to the "default" instance. */
   redis: Redis;
+  /** Connection to the "second" instance (only opened on demand). */
+  redis2: Redis;
+  redisPool: RedisPool;
+  router: RedisRouter;
   pool: pg.Pool;
   config: FrontConfig;
   clock: { now: number };
@@ -111,10 +121,23 @@ export interface Env {
 }
 
 export async function setupEnv(
-  opts: { config?: FrontConfig; identity?: IdentityVerifier | null; deps?: Partial<AppDeps> } = {},
+  opts: {
+    config?: FrontConfig;
+    identity?: IdentityVerifier | null;
+    deps?: Partial<AppDeps>;
+    directory?: InstanceDirectory;
+    /** Extra named instances (e.g. an unreachable one). */
+    extraInstances?: RedisInstances;
+  } = {},
 ): Promise<Env> {
-  const redis = new Redis(REDIS_URL, { maxRetriesPerRequest: 2 });
-  registerScripts(redis);
+  const instances: RedisInstances = new Map([
+    ["default", { name: "default", endpoint: { url: REDIS_URL } }],
+    ["second", { name: "second", endpoint: { url: SECOND_REDIS_URL } }],
+    ...(opts.extraInstances ?? []),
+  ]);
+  const redisPool = new RedisPool(instances, { onConnect: registerScripts });
+  const redis = redisPool.get("default");
+  const router = new RedisRouter(redisPool, opts.directory ?? new StaticDirectory());
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 4 });
   await migrate(pool);
   await warmScripts(redis);
@@ -131,7 +154,7 @@ export async function setupEnv(
   const config = opts.config ?? makeConfig();
   const clock = { now: Date.now() };
   const app = await buildApp({
-    redis,
+    router,
     pg: pool,
     config,
     clock: () => clock.now,
@@ -145,13 +168,18 @@ export async function setupEnv(
   return {
     app,
     redis,
+    get redis2() {
+      return redisPool.get("second");
+    },
+    redisPool,
+    router,
     pool,
     config,
     clock,
     commands,
     async close() {
       await app.close();
-      redis.disconnect();
+      await redisPool.quit();
       await pool.end();
     },
   };
@@ -196,16 +224,17 @@ export async function seedRoom(
   env: Env,
   over: Partial<RoomConfigSnapshot> = {},
   phase: "pre" | "queue" | "idle" = "pre",
+  on: Redis = env.redis,
 ): Promise<Seeded> {
   const rid = `t-${randomUUID().slice(0, 12)}`;
   const k = roomKeys(rid);
   const reveal = b64uEncode(randomBytes(32));
   const cfg = roomConfig(rid, over);
-  await createRoom(env.redis, rid, { phase, bucket: { tokens: 100, cap: 100, ratePerMs: 0.01 } });
-  const l = await acquireLease(env.redis, { rid, controllerId: "ctl", epoch: 1, ttlMs: 120_000 });
+  await createRoom(on, rid, { phase, bucket: { tokens: 100, cap: 100, ratePerMs: 0.01 } });
+  const l = await acquireLease(on, { rid, controllerId: "ctl", epoch: 1, ttlMs: 120_000 });
   if (!l.ok) throw new Error("lease");
-  await env.redis.set(k.config, JSON.stringify(cfg));
-  await env.redis.set(k.reveal, reveal);
+  await on.set(k.config, JSON.stringify(cfg));
+  await on.set(k.reveal, reveal);
   return { rid, cid: "ctl", epoch: 1, reveal, cfg };
 }
 
@@ -213,8 +242,9 @@ export async function ctlTick(
   env: Env,
   s: Seeded,
   o: { cmd?: "queue" | "pause" | "resume" | "post"; advanceN?: number } = {},
+  on: Redis = env.redis,
 ) {
-  const r = await tick(env.redis, {
+  const r = await tick(on, {
     rid: s.rid,
     controllerId: s.cid,
     epoch: s.epoch,
@@ -230,7 +260,12 @@ export async function ctlTick(
 }
 
 /** Signs a RoomStateDoc with the state key and stores it as statejws (what the controller does). */
-export async function publishState(env: Env, s: Seeded, over: Partial<RoomStateDoc> = {}) {
+export async function publishState(
+  env: Env,
+  s: Seeded,
+  over: Partial<RoomStateDoc> = {},
+  on: Redis = env.redis,
+) {
   const doc: RoomStateDoc = {
     v: 1,
     rid: s.rid,
@@ -251,12 +286,12 @@ export async function publishState(env: Env, s: Seeded, over: Partial<RoomStateD
     ...over,
   };
   const jws = signState(doc, env.config.keyrings.state.active);
-  await env.redis.set(roomKeys(s.rid).stateJws, jws, "PX", 60_000);
+  await on.set(roomKeys(s.rid).stateJws, jws, "PX", 60_000);
   return { doc, jws };
 }
 
-export async function cleanupRoom(env: Env, rid: string) {
-  await deleteRoom(env.redis, rid);
+export async function cleanupRoom(env: Env, rid: string, on: Redis = env.redis) {
+  await deleteRoom(on, rid);
 }
 
 export const CF = (ip: string) => ({ "cf-connecting-ip": ip });

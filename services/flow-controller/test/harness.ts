@@ -2,8 +2,9 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import type { RoomConfigSnapshot } from "@flowgate/protocol";
 import { newKeyringEntry, parseKeyring } from "@flowgate/protocol/node";
+import { RedisPool } from "@flowgate/redis-pool";
 import { deleteRoom, registerScripts, roomKeys } from "@flowgate/redis-scripts";
-import { Redis } from "ioredis";
+import type { Redis } from "ioredis";
 import pg from "pg";
 import { pino } from "pino";
 import { Controller } from "../src/controller.ts";
@@ -17,10 +18,17 @@ export const testKek = { key: new Uint8Array(randomBytes(32)), id: "kek-test" };
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const newRid = () => `fc-${randomUUID().slice(0, 12)}`;
 
-export function connectRedis(): Redis {
-  const r = new Redis(REDIS_URL, { maxRetriesPerRequest: 2 });
-  registerScripts(r);
-  return r;
+/** Logical DB 3 of the same Valkey plays the role of a second instance. */
+export const SECOND_REDIS_URL = `${REDIS_URL.replace(/\/\d+$/, "")}/3`;
+
+export function makeRedisPool(): RedisPool {
+  return new RedisPool(
+    new Map([
+      ["default", { name: "default", endpoint: { url: REDIS_URL } }],
+      ["second", { name: "second", endpoint: { url: SECOND_REDIS_URL } }],
+    ]),
+    { onConnect: registerScripts },
+  );
 }
 
 export async function connectPg(): Promise<pg.Pool> {
@@ -38,6 +46,8 @@ export async function connectPg(): Promise<pg.Pool> {
 
 export interface SeedOptions {
   rid?: string;
+  /** Valkey instance the room is pinned to (`room.redis_instance`). */
+  instance?: string;
   outflowPerMin?: number;
   tickMs?: number;
   startInMs?: number | null;
@@ -50,9 +60,9 @@ export async function seedRoom(redis: Redis, pool: pg.Pool, o: SeedOptions = {})
   const tickMs = o.tickMs ?? 250;
   const outflowPerMin = o.outflowPerMin ?? 600;
   await pool.query(
-    `INSERT INTO room (id, tenant_id, display_name_en, display_name_ar, status, outflow_per_min, tick_ms, created_by)
-     VALUES ($1,'t-fc','Test','اختبار','published',$2,$3,'test')`,
-    [rid, outflowPerMin, tickMs],
+    `INSERT INTO room (id, tenant_id, display_name_en, display_name_ar, status, outflow_per_min, tick_ms, created_by, redis_instance)
+     VALUES ($1,'t-fc','Test','اختبار','published',$2,$3,'test',$4)`,
+    [rid, outflowPerMin, tickMs, o.instance ?? "default"],
   );
   const cfg: RoomConfigSnapshot = {
     v: 1,
@@ -103,14 +113,14 @@ export async function cleanupRoom(redis: Redis, pool: pg.Pool, rid: string) {
 }
 
 export function makeController(
-  redis: Redis,
+  redisPool: RedisPool,
   pool: pg.Pool,
   controllerId: string,
   over: Partial<ConstructorParameters<typeof Controller>[0]> = {},
 ): Controller {
   return new Controller({
     controllerId,
-    redis,
+    redisPool,
     pool,
     log: pino({ level: process.env.TEST_LOG ?? "silent" }),
     stateKeyring: keyring,

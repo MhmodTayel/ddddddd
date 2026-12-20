@@ -20,7 +20,10 @@ import { ensureRevealKey, type Kek, restoreConfigIfMissing } from "./roomSecrets
 
 export interface RunnerOptions {
   controllerId: string;
+  /** Connection to the Valkey instance that hosts this room. */
   redis: Redis;
+  /** Name of that instance (metrics label, logs). */
+  instance: string;
   pool: pg.Pool;
   kek: Kek;
   store: CheckpointStore;
@@ -113,6 +116,7 @@ export class RoomRunner {
   private accRefillDtMs = 0;
   private carry = 0;
   private observedPerMin = 0;
+  private effectivePerMin = 0;
   private readonly tracker = new FlowTracker();
   private lastCheckpointAt = 0;
   private checkpointInFlight = false;
@@ -189,12 +193,14 @@ export class RoomRunner {
         if ((await redis.get(roomKeys(this.rid).lease)) !== null) return;
         epoch = await this.o.nextEpoch();
       }
-      const r = await acquireLease(redis, {
-        rid: this.rid,
-        controllerId,
-        epoch,
-        ttlMs: leaseTtlMs,
-      });
+      const r = await this.o.metrics.timeScript(this.o.instance, "acquire_lease", () =>
+        acquireLease(redis, {
+          rid: this.rid,
+          controllerId,
+          epoch,
+          ttlMs: leaseTtlMs,
+        }),
+      );
       if (!r.ok) {
         this.loseLeadership(`FENCED (holder ${r.holder})`);
         return;
@@ -343,20 +349,22 @@ export class RoomRunner {
         noShow: cfg.noShow,
         ...sum,
       });
-      const res = await tick(redis, {
-        rid: this.rid,
-        controllerId: this.o.controllerId,
-        epoch,
-        advanceN: t.advanceN,
-        refillTokens: t.refillTokens,
-        bucketCap: t.bucketCap,
-        ratePerMs: t.ratePerMs,
-        phaseCmd: cmd?.cmd ?? "",
-        maxLogEntries: Math.ceil((cfg.queueNumberValiditySec * 1000) / cfg.tickMs) + 10,
-        autoPreAtMs: isoToMs(cfg.prequeueStartAt),
-        autoT0AtMs: isoToMs(cfg.startAt),
-        autoEndAtMs: isoToMs(cfg.endAt),
-      });
+      const res = await metrics.timeScript(this.o.instance, "tick", () =>
+        tick(redis, {
+          rid: this.rid,
+          controllerId: this.o.controllerId,
+          epoch,
+          advanceN: t.advanceN,
+          refillTokens: t.refillTokens,
+          bucketCap: t.bucketCap,
+          ratePerMs: t.ratePerMs,
+          phaseCmd: cmd?.cmd ?? "",
+          maxLogEntries: Math.ceil((cfg.queueNumberValiditySec * 1000) / cfg.tickMs) + 10,
+          autoPreAtMs: isoToMs(cfg.prequeueStartAt),
+          autoT0AtMs: isoToMs(cfg.startAt),
+          autoEndAtMs: isoToMs(cfg.endAt),
+        }),
+      );
       if (!res.ok) {
         cmd = null; // consumed by the script (or invalid) either way
         if (res.code === "FENCED") return this.loseLeadership("FENCED on tick");
@@ -375,12 +383,23 @@ export class RoomRunner {
       this.accRefillDtMs = 0;
       const prevTheta = this.prev?.theta ?? res.state.theta;
       this.absorb(res.state, cfg);
+      const win = this.tracker.summary(res.state.updatedAt);
       await this.publish(res.state, res.seq, cfg);
       if (res.state.theta > prevTheta) await this.waitReplicas();
       this.maybeCheckpoint(res.state, res.seq);
       this.lastTickPhase = res.state.phase;
       metrics.updateRoom(this.rid, {
         theta: res.state.theta,
+        waiting: Math.max(
+          0,
+          res.state.cohortN - res.state.admittedCohort + (res.seq - res.state.admittedSeq),
+        ),
+        outflowTargetPerMin: cfg.outflowPerMin,
+        outflowEffectivePerMin: Math.round(this.effectivePerMin * 100) / 100,
+        noshowRatio:
+          win.windowTarget > 0
+            ? Math.min(1, Math.max(0, 1 - win.windowRedeemed / win.windowTarget))
+            : 0,
         tickLagMs: lagMs,
         tickDurationMs: Date.now() - startedMs,
         phase: res.state.phase,
@@ -414,6 +433,7 @@ export class RoomRunner {
         });
       }
       this.observedPerMin = ewmaRate(this.observedPerMin, redeemedDelta, interval);
+      this.effectivePerMin = ewmaRate(this.effectivePerMin, advancedDelta, interval);
     }
     this.prev = {
       updatedAt: s.updatedAt,
@@ -455,13 +475,15 @@ export class RoomRunner {
     if (epoch === null) return;
     const key = this.o.stateKeyring.active;
     const jws = signState(this.buildDoc(s, cfg), { kid: key.kid, privateKey: key.privateKey });
-    const r = await publishState(this.o.redis, {
-      rid: this.rid,
-      controllerId: this.o.controllerId,
-      epoch,
-      jws,
-      ttlMs: 10 * cfg.tickMs,
-    });
+    const r = await this.o.metrics.timeScript(this.o.instance, "publish_state", () =>
+      publishState(this.o.redis, {
+        rid: this.rid,
+        controllerId: this.o.controllerId,
+        epoch,
+        jws,
+        ttlMs: 10 * cfg.tickMs,
+      }),
+    );
     if (!r.ok) this.loseLeadership("FENCED on publish");
   }
 
