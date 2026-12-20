@@ -9,6 +9,11 @@ metadata:
   name: {{ include "fg.fullname" $ctx }}
   labels:
     {{- include "fg.labels" $ctx | nindent 4 }}
+  {{- with $.Values.externalSecrets.rolloutOnChange.annotations }}
+  annotations:
+    # F9: let a secret-reload controller (e.g. Stakater Reloader) roll the pods when the synced Secret changes
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   {{- if not (and $v.autoscaling $v.autoscaling.enabled) }}
   replicas: {{ $v.replicas }}

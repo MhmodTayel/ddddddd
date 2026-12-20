@@ -7,6 +7,10 @@ metadata:
   name: {{ include "fg.fullname" $ctx }}
   labels:
     {{- include "fg.labels" $ctx | nindent 4 }}
+  {{- with $.Values.externalSecrets.rolloutOnChange.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   replicas: {{ $v.replicas }}
   selector:

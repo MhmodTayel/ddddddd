@@ -26,6 +26,12 @@ externalSecrets:
   # (dataFrom/extract): each property becomes an environment variable. Required properties per component are
   # listed in infra/README.md ("Required secrets").
   vaultPathPrefix: flowgate/prod
+  # F9: services read secrets from env at start, so a changed Vault value takes effect only after a rollout.
+  # If the cluster runs a reload controller, put its Deployment annotation here, e.g. Stakater Reloader:
+  #   annotations: { reloader.stakater.com/auto: "true" }
+  # Without one: force the ExternalSecret sync, then `kubectl rollout restart` (key-rotation runbook).
+  rolloutOnChange:
+    annotations: {}
 
 # ---------------------------------------------------------------- Valkey instances (doc 60 §1, FLOWGATE_REDIS_INSTANCES)
 # Every room is pinned to one named instance (room.redis_instance, default "default"). Each instance is a

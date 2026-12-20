@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main, "claude/**"]
+    tags: ["v*.*.*"] # F16: a release tag pushes version-tagged images (helm upgrade --set global.imageTag=<version>)
   pull_request:
 
 concurrency:
@@ -186,11 +187,22 @@ jobs:
         id: push
         if: steps.present.outputs.build == 'true'
         run: |
-          if [ "${{ github.ref }}" = "refs/heads/main" ] && [ "${{ github.event_name }}" = "push" ] && [ -n "$REGISTRY_URL" ]; then
+          REF="${{ github.ref }}"
+          if [ "${{ github.event_name }}" = "push" ] && [ -n "$REGISTRY_URL" ] \
+             && { [ "$REF" = "refs/heads/main" ] || [[ "$REF" == refs/tags/v* ]]; }; then
             echo "push=true" >> "$GITHUB_OUTPUT"
           else
             echo "push=false" >> "$GITHUB_OUTPUT"
           fi
+          # Image tags: always the commit sha; `main` on main; the bare version (v1.2.3 -> 1.2.3) on a release tag.
+          BASE="${REGISTRY_URL:-flowgate}/${{ matrix.image }}"
+          {
+            echo "tags<<EOF"
+            echo "$BASE:${{ github.sha }}"
+            if [ "$REF" = "refs/heads/main" ]; then echo "$BASE:main"; fi
+            if [[ "$REF" == refs/tags/v* ]]; then echo "$BASE:${REF#refs/tags/v}"; fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: docker/login-action@v3
         if: steps.push.outputs.push == 'true'
@@ -199,7 +211,7 @@ jobs:
           username: ${{ secrets.REGISTRY_USERNAME }}
           password: ${{ secrets.REGISTRY_PASSWORD }}
 
-      - name: Build (push only on main with registry secrets)
+      - name: Build (push only on main or a v* tag, with registry secrets)
         if: steps.present.outputs.build == 'true'
         uses: docker/build-push-action@v6
         with:
@@ -207,9 +219,7 @@ jobs:
           file: ${{ matrix.dockerfile }}
           build-args: ${{ matrix.build_args }}
           push: ${{ steps.push.outputs.push == 'true' }}
-          tags: |
-            ${{ secrets.REGISTRY_URL || 'flowgate' }}/${{ matrix.image }}:${{ github.sha }}
-            ${{ secrets.REGISTRY_URL || 'flowgate' }}/${{ matrix.image }}:main
+          tags: ${{ steps.push.outputs.tags }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 

@@ -190,7 +190,7 @@ Events (`onEvent`, also logged): `token_rejected`, `consume_failed_open`, `consu
 
 Integration (session-cookie / Front API signing) keys are a keyring with a `kid`:
 
-1. Add the new key as `next` in FlowGate admin and in your keyring (all statuses verify cookies; only `active` signs).
+1. Add the new key as `next` in your connector keyring **and** in FlowGate's `FRONT_INTEGRATION_KEYS` (Vault, then a Front API rollout; key-rotation runbook §5). The admin console does not manage these keys: `integration.hmac_kid` there is only a label. All statuses verify; only `active` signs.
 2. Deploy to **all** instances so everyone can verify it.
 3. Promote it to `active` (and the old one to `retired`). New cookies are signed with the new key; sessions signed by the retired key still verify until they expire.
 4. After the longest session validity (`sessionValidityMin` of the room), remove the retired key.

@@ -35,6 +35,8 @@ Markers as in the [index](README.md#how-to-read-the-markers).
 
 ### 2.1 Before you start
 
+> **Release tags (F16, review #142).** Pushing a `vX.Y.Z` git tag makes CI build and push every image as `<registry>/<image>:X.Y.Z` (plus `:<sha>`). Prefer `--set global.imageTag=X.Y.Z` over a sha for production releases; a sha still works for hotfixes from `main`.
+
 1. **Check the freeze calendar (§4).** No upgrade from T-24 h to T0+65 min of a mega on-sale, or while any room is `queue`, unless the IC approves.
 2. The commit is green on `main` (all CI jobs), the images for **that sha** exist in the registry: `docker manifest inspect <registry>/front-api:<sha>` for each of the six images `[UNVERIFIED]`. (The `admin-api` and `admin` jobs build only if their directories exist; they do in this repository.)
 3. Read the diff for **migrations** (`packages/db/migrations/*.sql`) and **secret changes** (new `FLOWGATE_*`/`FRONT_*`/`ADMIN_*` variables in `config.ts` of any service). A new secret must be in Vault **before** the pods roll or they will not start (§2.3).
