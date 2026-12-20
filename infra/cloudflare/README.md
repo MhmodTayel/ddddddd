@@ -2,13 +2,13 @@
 
 Terraform in `terraform/` (provider `cloudflare/cloudflare` pinned to `~> 5.12.0`) manages, for the `tazkarti.com` zone:
 
-| File           | What                                                                                                                                                                                              |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tunnel.tf`    | A **Cloudflare Tunnel** (remotely managed) to the in-cluster ingress, the proxied DNS records for `queue.` and `assets.queue.`, and the tunnel token output for the Helm `cloudflared` Deployment |
-| `cache.tf`     | **Cache rules** (below)                                                                                                                                                                           |
-| `ratelimit.tf` | **WAF rate-limit rules** for `challenge`, `enqueue`, `redeem`                                                                                                                                     |
-| `turnstile.tf` | The **Turnstile** widget (site key → room captcha config; secret → Vault)                                                                                                                         |
-| `edge_connector.tf` | Optional **edge connector Worker** + routes on the protected zone (disabled by default; see below)                                                                                           |
+| File                | What                                                                                                                                                                                              |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tunnel.tf`         | A **Cloudflare Tunnel** (remotely managed) to the in-cluster ingress, the proxied DNS records for `queue.` and `assets.queue.`, and the tunnel token output for the Helm `cloudflared` Deployment |
+| `cache.tf`          | **Cache rules** (below)                                                                                                                                                                           |
+| `ratelimit.tf`      | **WAF rate-limit rules** for `challenge`, `enqueue`, `redeem`                                                                                                                                     |
+| `turnstile.tf`      | The **Turnstile** widget (site key → room captcha config; secret → Vault)                                                                                                                         |
+| `edge_connector.tf` | Optional **edge connector Worker** + routes on the protected zone (disabled by default; see below)                                                                                                |
 
 ## Cache rules (doc 40 §3.4)
 
