@@ -309,3 +309,17 @@ Local k6 smoke: 92,882 requests, 0 failures, enqueue p99 12.8 ms (one VM — not
 | 87 | 200 rules per tenant cap (every rule rides in every snapshot) | note | Accepted |
 | 88 | `challenge` rules are enforced at enqueue only (challenge has no captcha input) | minor | Accepted: enqueue is the gate that matters |
 | 89 | Identity binding: most of it already existed (JWT, dedupe by idh, connector check, vectors) | note | Builder added the end-to-end test and documentation |
+
+## Wave 5 review: safety net (architect) — 2026-12-20
+
+Merged `try-pass.lua`, `inflow-flush.lua`, `safetynet.lua`, the Front API `try-pass` route, controller
+hysteresis (activate/deactivate thresholds with `deactivateAfterMin`), and the connector's try-pass path.
+`pnpm --filter @flowgate/e2e safetynet` passes 13 steps, including the dormant fail-open with a
+3-minute `rt=timeout` session.
+
+| # | Finding | Severity | Resolution |
+|---|---------|----------|------------|
+| 90 | Rooms that ended (phase `post`) stayed `published` with no `end_at`, so every controller led them forever. With 384 stale rooms in the dev DB, the local controller fell behind and new rooms returned `ROOM_NOT_OPEN` | **major** | **Fixed by architect**: when a room enters `post`, the runner caps `room.end_at` at now (once, idempotent), and discovery drops it after the existing 1 h grace. Test added. Stale local test rooms archived |
+| 91 | Deviations accepted: try-pass tokens are not consumed (single-use doesn't fit an anonymous pass-through); new connector decision type `fail-closed`; `ConnectorRequest.ip` added; `PASS` for idle/pre/post dormant rooms; `FrontApiPort.tryPass` is required | note | Accepted; recorded for the contract owner |
+| 92 | e2e stack put front metrics at frontPort+1000, which collided with the safety-net suite's controller port (19142) | minor | Fixed: front metrics port = frontPort+2000 (20xxx range) |
+| 93 | Browser e2e logged a 404 for the optional `/config.json` | minor | Fixed: the suite writes `dist/config.json` the way production nginx does, so the runtime-config path is exercised. The suite also logs any ≥400 response |

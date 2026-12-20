@@ -283,4 +283,22 @@ describe("flow controller (real Valkey + PostgreSQL)", () => {
     expect(Number((await stateOf(rid)).sv)).toBe(sv);
     expect(await redis.get(roomKeys(rid).stateJws)).toBeNull();
   });
+
+  it("ending a room caps end_at so discovery drops it after the grace window (#90)", async () => {
+    const { rid } = await seed({ startInMs: 200 });
+    const c = start("ctl-end");
+    await c.start();
+    await waitFor(() => roomExists(rid));
+    await redis.rpush(
+      roomKeys(rid).cmds,
+      JSON.stringify({ cmd: "post", by: "ops", at: Date.now() }),
+    );
+    await waitFor(async () => (await stateOf(rid)).phase === "post");
+    const endAt = await waitFor(async () => {
+      const r = await pool.query("SELECT end_at FROM room WHERE id = $1", [rid]);
+      const v = r.rows[0]?.end_at as Date | null;
+      return v && v.getTime() <= Date.now() + 1000 ? v : null;
+    });
+    expect(endAt).toBeInstanceOf(Date);
+  });
 });

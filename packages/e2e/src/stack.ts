@@ -76,7 +76,8 @@ export function createStack(o: StackOptions): Stack {
     FLOWGATE_KEK: b64uEncode(createHash("sha256").update("flowgate-e2e-kek").digest()),
     FLOWGATE_KEK_ID: "kek-e2e",
     FRONT_PORT: String(o.frontPort),
-    FRONT_METRICS_PORT: String(o.frontPort + 1000),
+    // 20xxx range: fronts use 18xxx and controllers 19xxx, so +1000 collided (safetynet).
+    FRONT_METRICS_PORT: String(o.frontPort + 2000),
     FRONT_CORS_ORIGINS: (o.corsOrigins ?? []).join(","),
     FRONT_INTEGRATION_KEYS: JSON.stringify({ "tz-web": integrationKeys }),
     CONTROLLER_ID: "e2e-controller",

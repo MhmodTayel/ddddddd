@@ -6,7 +6,7 @@
  */
 import { execSync, spawn } from "node:child_process";
 import { createPublicKey, type KeyObject } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
@@ -61,6 +61,11 @@ async function buildAndServeQueuePage(): Promise<void> {
     stdio: ["ignore", "ignore", "inherit"],
     env: { ...process.env, VITE_FRONT_API_URL: stack.front },
   });
+  // Production nginx writes /config.json from env (#67); serve one too, so that path is exercised.
+  writeFileSync(
+    resolve(ROOT, "apps/queue-page/dist/config.json"),
+    JSON.stringify({ frontApiUrl: stack.front }),
+  );
   previewProc = spawn(
     "pnpm",
     ["exec", "vite", "preview", "--port", String(QUEUE_PORT), "--strictPort"],
@@ -138,6 +143,9 @@ async function main(): Promise<void> {
     page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
     page.on("console", (m) => {
       if (m.type() === "error") errors.push(`console.error: ${m.text()}`);
+    });
+    page.on("response", (r) => {
+      if (r.status() >= 400) console.log(`  (http ${r.status()} ${r.url()})`);
     });
     page.on("requestfailed", (r) => {
       // Polls the page aborts itself (AbortController on state change / unmount) are not failures.

@@ -124,6 +124,7 @@ export class RoomRunner {
   private lastCheckpointAt = 0;
   private checkpointInFlight = false;
   private lastTickPhase: RoomPhase | null = null;
+  private endMarked = false;
 
   constructor(
     readonly rid: string,
@@ -228,6 +229,24 @@ export class RoomRunner {
     } finally {
       this.leaseBusy = false;
     }
+  }
+
+  /**
+   * A room in `post` gets `end_at` capped at now (once per runner), so discovery stops leading it
+   * after its grace window instead of running ticks forever (review #90).
+   */
+  private markEnded(): void {
+    if (this.endMarked) return;
+    this.endMarked = true;
+    this.o.pool
+      .query(
+        "UPDATE room SET end_at = now() WHERE id = $1 AND (end_at IS NULL OR end_at > now())",
+        [this.rid],
+      )
+      .catch((err) => {
+        this.endMarked = false;
+        this.o.log.warn({ rid: this.rid, err }, "could not mark room ended; will retry");
+      });
   }
 
   private async waitReplicas(): Promise<void> {
@@ -396,6 +415,7 @@ export class RoomRunner {
       if (res.state.theta > prevTheta) await this.waitReplicas();
       this.maybeCheckpoint(res.state, res.seq);
       this.lastTickPhase = res.state.phase;
+      if (res.state.phase === "post") this.markEnded();
       metrics.updateRoom(this.rid, {
         theta: res.state.theta,
         waiting: Math.max(
