@@ -64,7 +64,7 @@ async function buildAndServeQueuePage(): Promise<void> {
   previewProc = spawn(
     "pnpm",
     ["exec", "vite", "preview", "--port", String(QUEUE_PORT), "--strictPort"],
-    { cwd: resolve(ROOT, "apps/queue-page"), stdio: "ignore" },
+    { cwd: resolve(ROOT, "apps/queue-page"), stdio: "ignore", detached: true },
   );
   for (let i = 0; ; i++) {
     const r = await fetch(QUEUE).catch(() => null);
@@ -244,7 +244,8 @@ main()
   })
   .finally(async () => {
     stack.stop();
-    previewProc?.kill("SIGTERM");
+    // `pnpm exec` forks vite: kill the whole process group.
+    if (previewProc?.pid) process.kill(-previewProc.pid, "SIGTERM");
     targetServer.close();
     await pool.end().catch(() => {});
     redis.disconnect();
