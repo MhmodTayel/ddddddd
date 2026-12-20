@@ -1,0 +1,41 @@
+# 80 — Implementation Roadmap (PLANNING ONLY)
+
+> ⛔ **No implementation starts until you approve the architecture explicitly.** Durations are rough estimates for a team of 3–4 engineers and will be re-estimated after the decisions in doc 70 are made.
+
+## Phase 0 — Decisions & spikes (1–2 weeks)
+- Resolve D1–D14 and move ADRs to Accepted or Rejected.
+- **Spike 1:** Redis Lua enqueue/redeem scripts plus a Fastify Front API skeleton → **benchmark gate** (ADR-0004). This is throw-away code.
+- **Spike 2:** CDN caching behaviour of `/state` (TTL 1 s, stale-if-error).
+- **Spike 3:** controller lease and failover test.
+- Deliverables: accepted ADRs, benchmark report, final capacity plan.
+
+## Phase 1 — MVP: scheduled rooms for one booking flow (6–8 weeks)
+- Connector core with the Fastify/NestJS adapter, test vectors, and Queue, Ignore and Cancel actions.
+- Front API: challenge (PoW), enqueue, state, redeem, cancel; Ed25519 keys; JWKS.
+- Flow Controller: phases, pre-queue randomization, rate-based θ, pause/resume/end, validity window, max redirects.
+- Queue page SPA (AR/EN, RTL), polling, and an ETA based on the observed rate.
+- Admin API (NestJS) with a minimal UI: rooms, publish, live operations, audit.
+- PostgreSQL per-minute stats; Prometheus metrics; operator dashboard.
+- Load test at the design point; a game day (Redis failover, controller kill).
+- **Exit criteria:** the NFRs in doc 20; a shadow-mode run on a real on-sale (connector in log-only mode).
+
+## Phase 2 — Hardening & safety net (4–6 weeks)
+- Safety-net rooms (try-pass, activation hysteresis), with fail policies per room.
+- Identity binding (Tazkarti JWT), "one place per account", and `idh` checked at the connector.
+- Turnstile/CAPTCHA; access rules; abuse analytics v1.
+- Edge or gateway connector adapter (per D3/D4); AJAX/SPA protocol; mobile API pattern.
+- Dedicated-cell provisioning runbook; DR warm standby.
+
+## Phase 3 — Intelligence & scale (4–6 weeks)
+- Dynamic outflow (AIMD from checkout health over RabbitMQ or Prometheus).
+- Concurrency cap with `order.completed` integration; no-show compensation.
+- ClickHouse analytics; historical reports; visitor support tools.
+- Notifications ("your turn" via push or SMS).
+- Invite-only and presale rooms (signed enqueue tokens).
+
+## Phase 4 — Optional
+- SaaS multi-tenancy (if D7 = yes); more edge adapters; theme designer.
+
+## Governance
+- Every phase ends with an architecture review against the ADRs.
+- New ADRs are written for any deviation.

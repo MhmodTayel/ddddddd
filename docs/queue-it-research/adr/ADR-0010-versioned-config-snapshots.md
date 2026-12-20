@@ -1,0 +1,17 @@
+# ADR-0010 — Versioned, signed config snapshots; pull + notify distribution
+**Status:** Proposed · **Date:** 2026-12-20
+
+## What Queue-it does
+- Integration config is versioned JSON pulled from `/status/integrationconfig/secure/{c}`: every 5 minutes in v3, or 60 s + 60 s stale-while-revalidate in v5.
+- It can also be pushed to edge KV, using an HMAC-authenticated push.
+- **CONFIRMED-CODE**.
+
+## Proposed decision
+- Publish **immutable, content-hashed, Ed25519-signed snapshots** for rooms (data plane) and integrations (connectors).
+- Delivery uses an ETag pull (30 s) plus Redis pub/sub notification.
+- Consumers keep the **last-known-good** snapshot and support **rollback** by version.
+- Live operations (pause, outflow) go through the same snapshot path but under a fast lane, applied within one tick (≤ 1 s).
+
+## Consequences
+- **+** Reproducible, auditable and safe rollbacks; control-plane outages are harmless.
+- **−** Changes are eventually consistent, taking at most about 1 s on the data plane and 30 s on connectors.
