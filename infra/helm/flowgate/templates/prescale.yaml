@@ -1,0 +1,73 @@
+{{- if and .Values.prescale.enabled .Values.frontApi.autoscaling.enabled }}
+{{- $ctx := dict "root" . "name" "prescale" "key" "prescale" }}
+{{- $hpa := include "fg.fullname" (dict "root" . "name" "front-api") }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "fg.fullname" $ctx }}
+  labels:
+    {{- include "fg.labels" $ctx | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "fg.fullname" $ctx }}
+  labels:
+    {{- include "fg.labels" $ctx | nindent 4 }}
+rules:
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    resourceNames: [{{ $hpa | quote }}]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "fg.fullname" $ctx }}
+  labels:
+    {{- include "fg.labels" $ctx | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ include "fg.fullname" $ctx }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ include "fg.fullname" $ctx }}}
+{{- range $s := .Values.prescale.schedules }}
+---
+# Scheduled pre-scaling: patches the HPA minReplicas (the HPA then scales up immediately; scale-in is delayed by
+# its stabilization window). NOTE: `helm upgrade` resets minReplicas to frontApi.autoscaling.minReplicas: freeze
+# deploys during on-sales (doc 60 §4a) or let GitOps ignore /spec/minReplicas.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "fg.fullname" $ctx }}-{{ $s.name }}
+  labels:
+    {{- include "fg.labels" $ctx | nindent 4 }}
+spec:
+  schedule: {{ $s.schedule | quote }}
+  timeZone: {{ $.Values.prescale.timeZone | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      activeDeadlineSeconds: 120
+      template:
+        spec:
+          restartPolicy: OnFailure
+          serviceAccountName: {{ include "fg.fullname" $ctx }}
+          automountServiceAccountToken: true
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile: {type: RuntimeDefault}
+          {{- include "fg.imagePullSecrets" $ | nindent 10 }}
+          containers:
+            - name: kubectl
+              image: "{{ $.Values.prescale.image.registry }}/{{ $.Values.prescale.image.repository }}:{{ $.Values.prescale.image.tag }}"
+              command: ["kubectl", "patch", "hpa", {{ $hpa | quote }}, "--type=merge", "-p", '{"spec":{"minReplicas":{{ $s.minReplicas }}}}']
+              securityContext:
+                {{- include "fg.containerSecurityContext" $ | nindent 16 }}
+{{- end }}
+{{- end }}

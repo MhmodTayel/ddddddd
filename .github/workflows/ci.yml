@@ -1,0 +1,279 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "22"
+  # Local-stack endpoints used by integration tests and the e2e smoke (CLAUDE.md). Service containers publish these.
+  REDIS_URL: redis://localhost:6379
+  DATABASE_URL: postgres://flowgate:flowgate@localhost:5432/flowgate
+  AMQP_URL: amqp://localhost:5672
+  S3_ENDPOINT: http://localhost:8333
+  S3_BUCKET: flowgate-assets
+  S3_ACCESS_KEY_ID: dev
+  S3_SECRET_ACCESS_KEY: dev
+
+jobs:
+  verify:
+    name: lint · typecheck · test · size gate · e2e smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      valkey:
+        image: valkey/valkey:8
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "valkey-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: flowgate
+          POSTGRES_PASSWORD: flowgate
+          POSTGRES_DB: flowgate
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U flowgate" --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4 # version comes from package.json "packageManager"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      # S3 for layout assets (ADR-0018). A service container cannot pass a command, so SeaweedFS runs as a step.
+      - name: Start S3 (SeaweedFS)
+        run: |
+          docker run -d --name s3 -p 8333:8333 chrislusf/seaweedfs:latest \
+            server -s3 -s3.port=8333 -dir=/data -ip.bind=0.0.0.0
+          for i in $(seq 1 30); do
+            curl -s -o /dev/null http://localhost:8333/ && exit 0
+            sleep 2
+          done
+          echo "SeaweedFS did not become ready" >&2
+          docker logs s3
+          exit 1
+
+      - name: Start RabbitMQ
+        run: docker run -d --name rabbitmq -p 5672:5672 rabbitmq:4
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Lint (Biome)
+        run: pnpm lint
+
+      - name: Typecheck (every package)
+        run: pnpm typecheck
+
+      - name: Test (every package)
+        run: pnpm test
+
+      - name: Build (queue page + production bundles)
+        run: pnpm -r --if-present build
+
+      - name: Queue page size gate
+        working-directory: apps/queue-page
+        run: node scripts/size.mjs --enforce
+
+      - name: Production bundles start (Front API /readyz, Controller /healthz)
+        run: pnpm --filter @flowgate/e2e bundle-smoke
+        env:
+          LOG_LEVEL: error
+
+      - name: E2E smoke
+        run: pnpm --filter @flowgate/e2e smoke
+        env:
+          LOG_LEVEL: warn
+
+  images:
+    name: image ${{ matrix.image }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: front-api
+            dockerfile: infra/docker/node-service.Dockerfile
+            optional_dir: ""
+            build_args: |
+              SERVICE_DIR=services/front-api
+              PORT=8080
+              PORT_ENV=FRONT_PORT
+              HEALTH_PATH=/readyz
+          - image: flow-controller
+            dockerfile: infra/docker/node-service.Dockerfile
+            optional_dir: ""
+            build_args: |
+              SERVICE_DIR=services/flow-controller
+              PORT=9100
+              PORT_ENV=CONTROLLER_PORT
+              HEALTH_PATH=/healthz
+          - image: db-migrate
+            dockerfile: infra/docker/node-service.Dockerfile
+            optional_dir: ""
+            build_args: |
+              SERVICE_DIR=packages/db
+              ENTRY=migrate.mjs
+          - image: queue-page
+            dockerfile: infra/docker/static-nginx.Dockerfile
+            optional_dir: ""
+            build_args: |
+              APP_DIR=apps/queue-page
+              NGINX_CONF=queue-page
+              VITE_FRONT_API_URL=${{ vars.API_ORIGIN || 'https://queue.tazkarti.com' }}
+              VITE_ASSETS_URL=${{ vars.ASSETS_ORIGIN || 'https://assets.queue.tazkarti.com' }}
+              VITE_ADMIN_ORIGIN=${{ vars.ADMIN_ORIGIN || 'https://flowgate-admin.tazkarti.internal' }}
+              CSP_API_ORIGIN=${{ vars.API_ORIGIN || 'https://queue.tazkarti.com' }}
+              CSP_ASSETS_ORIGIN=${{ vars.ASSETS_ORIGIN || 'https://assets.queue.tazkarti.com' }}
+              CSP_FRAME_ANCESTORS='self' ${{ vars.ADMIN_ORIGIN || 'https://flowgate-admin.tazkarti.internal' }}
+          # services/admin-api and apps/admin are built only once the workspaces exist.
+          - image: admin-api
+            dockerfile: infra/docker/node-service.Dockerfile
+            optional_dir: services/admin-api
+            build_args: |
+              SERVICE_DIR=services/admin-api
+              PORT=8090
+              PORT_ENV=ADMIN_PORT
+              HEALTH_PATH=/healthz
+              NATIVE_DEPS=sharp
+          - image: admin
+            dockerfile: infra/docker/static-nginx.Dockerfile
+            optional_dir: apps/admin
+            build_args: |
+              APP_DIR=apps/admin
+              NGINX_CONF=admin
+              VITE_ADMIN_API_URL=${{ vars.ADMIN_API_ORIGIN || 'https://flowgate-admin-api.tazkarti.internal' }}
+              VITE_ASSETS_URL=${{ vars.ASSETS_ORIGIN || 'https://assets.queue.tazkarti.com' }}
+              CSP_API_ORIGIN=${{ vars.ADMIN_API_ORIGIN || 'https://flowgate-admin-api.tazkarti.internal' }}
+              CSP_ASSETS_ORIGIN=${{ vars.ASSETS_ORIGIN || 'https://assets.queue.tazkarti.com' }}
+              CSP_QUEUE_ORIGIN=${{ vars.API_ORIGIN || 'https://queue.tazkarti.com' }}
+    env:
+      # Registry secrets are optional placeholders: without them nothing is pushed.
+      REGISTRY_URL: ${{ secrets.REGISTRY_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Workspace present?
+        id: present
+        run: |
+          if [ -z "${{ matrix.optional_dir }}" ] || [ -d "${{ matrix.optional_dir }}" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::skipping ${{ matrix.image }}: ${{ matrix.optional_dir }} not in the repository yet"
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.present.outputs.build == 'true'
+
+      - name: Push gate (main branch + registry secrets)
+        id: push
+        if: steps.present.outputs.build == 'true'
+        run: |
+          if [ "${{ github.ref }}" = "refs/heads/main" ] && [ "${{ github.event_name }}" = "push" ] && [ -n "$REGISTRY_URL" ]; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "push=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/login-action@v3
+        if: steps.push.outputs.push == 'true'
+        with:
+          registry: ${{ secrets.REGISTRY_URL }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+
+      - name: Build (push only on main with registry secrets)
+        if: steps.present.outputs.build == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          build-args: ${{ matrix.build_args }}
+          push: ${{ steps.push.outputs.push == 'true' }}
+          tags: |
+            ${{ secrets.REGISTRY_URL || 'flowgate' }}/${{ matrix.image }}:${{ github.sha }}
+            ${{ secrets.REGISTRY_URL || 'flowgate' }}/${{ matrix.image }}:main
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+  helm:
+    name: helm lint · template · kubeconform
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+
+      - name: Install kubeconform
+        run: |
+          curl -sSLf https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
+          sudo mv kubeconform /usr/local/bin/
+
+      - name: helm lint
+        run: |
+          helm lint infra/helm/flowgate
+          helm lint infra/helm/flowgate -f infra/helm/flowgate/values-dev.yaml
+          helm lint infra/helm/flowgate -f infra/helm/flowgate/values-prod.yaml
+
+      - name: helm template | kubeconform
+        run: |
+          for v in values-dev values-prod; do
+            helm template flowgate infra/helm/flowgate -f infra/helm/flowgate/$v.yaml \
+              --set 'prescale.schedules[0].name=example,prescale.schedules[0].schedule=30 17 28 12 *,prescale.schedules[0].minReplicas=10' \
+            | kubeconform -strict -summary -kubernetes-version 1.31.0 \
+                -schema-location default \
+                -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+          done
+
+      - name: Platform example manifests
+        run: |
+          kubeconform -strict -summary -kubernetes-version 1.31.0 \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            infra/k8s/platform/00-namespaces.yaml infra/k8s/platform/20-cnpg-cluster.yaml \
+            infra/k8s/platform/30-minio-tenant.yaml infra/k8s/platform/40-secretstore-vault.yaml
+
+  terraform:
+    name: terraform fmt · validate (Cloudflare)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: infra/cloudflare/terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false
+      - run: terraform validate
+
+  workflows:
+    name: actionlint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker://rhysd/actionlint:1.7.7
+        with:
+          args: -color

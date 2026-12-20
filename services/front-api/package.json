@@ -7,7 +7,8 @@
     "dev": "tsx watch src/server.ts",
     "start": "tsx src/server.ts",
     "test": "vitest run",
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "build": "node ../../scripts/bundle.mjs src/server.ts --lua"
   },
   "dependencies": {
     "@flowgate/protocol": "workspace:*",

@@ -8,3 +8,4 @@ coverage/
 .DS_Store
 .turbo/
 .claude/worktrees/
+services/*/lua/

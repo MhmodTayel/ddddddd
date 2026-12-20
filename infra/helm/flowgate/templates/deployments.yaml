@@ -1,0 +1,123 @@
+{{- range $c := (include "fg.components" . | fromYamlArray) }}
+{{- $v := index $.Values $c.key }}
+{{- if $v.enabled }}
+{{- $ctx := dict "root" $ "name" $c.name "key" $c.key }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fg.fullname" $ctx }}
+  labels:
+    {{- include "fg.labels" $ctx | nindent 4 }}
+spec:
+  {{- if not (and $v.autoscaling $v.autoscaling.enabled) }}
+  replicas: {{ $v.replicas }}
+  {{- end }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 25%
+  selector:
+    matchLabels:
+      {{- include "fg.selector" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "fg.selector" $ctx | nindent 8 }}
+        app.kubernetes.io/part-of: flowgate
+      annotations:
+        # roll the pods when the (non-secret) config changes
+        checksum/config: {{ include (print $.Template.BasePath "/configmaps.yaml") $ | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "fg.fullname" $ctx }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ $v.terminationGracePeriodSeconds | default 30 }}
+      securityContext:
+        {{- include "fg.podSecurityContext" (dict "uid" $c.uid) | nindent 8 }}
+      {{- include "fg.imagePullSecrets" $ | nindent 6 }}
+      {{- include "fg.scheduling" $ctx | nindent 6 }}
+      containers:
+        - name: {{ $c.name }}
+          image: {{ include "fg.image" $ctx | quote }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: http, containerPort: {{ $v.port }}}
+          envFrom:
+            {{- include "fg.envFrom" $ctx | nindent 12 }}
+          {{- if eq $c.key "flowController" }}
+          env:
+            # unique per pod: lease owner id (ADR-0009)
+            - name: CONTROLLER_ID
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+          {{- end }}
+          securityContext:
+            {{- include "fg.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml $v.resources | nindent 12 }}
+          lifecycle:
+            # let the endpoint removal propagate (ingress, Cloudflare Tunnel) before SIGTERM reaches the process
+            preStop:
+              exec: {command: ["sleep", "5"]}
+          # Readiness never depends on warm caches (doc 60 §4a): pods are ready within seconds.
+          startupProbe:
+            httpGet: {path: {{ $c.live }}, port: http}
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: {{ $c.ready }}, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: {{ $c.live }}, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          {{- if $c.tmp }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+          {{- end }}
+      {{- if $c.tmp }}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+      {{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "fg.fullname" $ctx }}
+  labels:
+    {{- include "fg.labels" $ctx | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fg.fullname" $ctx }}
+  labels:
+    {{- include "fg.labels" $ctx | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "fg.selector" $ctx | nindent 4 }}
+  ports:
+    - {name: http, port: {{ $v.port }}, targetPort: http}
+{{- if $v.pdb }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "fg.fullname" $ctx }}
+  labels:
+    {{- include "fg.labels" $ctx | nindent 4 }}
+spec:
+  minAvailable: {{ $v.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "fg.selector" $ctx | nindent 6 }}
+{{- end }}
+{{- end }}
+{{- end }}

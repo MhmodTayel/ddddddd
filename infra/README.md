@@ -1,0 +1,149 @@
+# FlowGate infrastructure
+
+Infrastructure as code for the on-prem Huawei DC (Kubernetes) with Cloudflare in front (ADR-0015, doc 60).
+No real cluster was available when this was written: everything below was validated statically and on the local
+Docker stack (see "Validation status").
+
+```
+infra/
+  docker/                 Dockerfiles + nginx configs + build.sh
+  docker-compose.yml      local stack (Valkey, PostgreSQL, RabbitMQ, SeaweedFS S3)
+  docker-compose.app.yml  overlay: runs the built application images against that stack
+  helm/flowgate/          the Helm chart (+ values-dev.yaml, values-prod.yaml)
+  k8s/platform/           example manifests for the platform team (Valkey+Sentinel, CloudNativePG, MinIO, Vault store)
+  cloudflare/             Terraform + README (cache rules, WAF rate limits, Tunnel, Turnstile)
+../.github/workflows/     ci.yml, security.yml
+../scripts/bundle.mjs     esbuild bundler used by every service's `build` script
+```
+
+## 1. Build
+
+Every Node workspace has a `build` script: `node ../../scripts/bundle.mjs <entry> [--lua]`, esbuild → `dist/main.mjs`
+(platform node, ESM, target node22, native modules such as `sharp` external, a `createRequire` / `__dirname` banner for
+CJS dependencies). `@flowgate/redis-scripts` reads its Lua files at `new URL("../lua/…", import.meta.url)`, so `--lua`
+copies them to `<package>/lua` next to the bundle's folder (git-ignored). `packages/db` bundles the migration runner to
+`dist/migrate.mjs` and finds `migrations/` at `../migrations`.
+
+```sh
+pnpm install && pnpm -r --if-present build          # bundles + queue page
+LOG_LEVEL=error pnpm --filter @flowgate/e2e bundle-smoke   # starts the bundles on the local stack: /readyz, /healthz
+infra/docker/build.sh                                # all images, tag dev (TAG=1.2.3 REGISTRY=registry.tazkarti.local/flowgate)
+```
+
+| Image                                                     | Dockerfile                       | Contents                                                                                                                                                                                                                                                                               |
+| --------------------------------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `front-api`, `flow-controller`, `db-migrate`, `admin-api` | `docker/node-service.Dockerfile` | `node:22-bookworm-slim`, **only** `dist/main.mjs` + `lua/` (+ `migrations/`): no node_modules, no pnpm. User `10001`, `tini` (checksum-pinned static binary, amd64 and arm64), `HEALTHCHECK`, nothing writable (`readOnlyRootFilesystem`). `admin-api` gets `sharp` via `NATIVE_DEPS`. |
+| `queue-page`, `admin`                                     | `docker/static-nginx.Dockerfile` | `nginxinc/nginx-unprivileged` (uid 101, port 8080), fixed config, writable `/tmp` only, security headers and a strict CSP baked in                                                                                                                                                     |
+
+Behind a proxy or private CA (common in a DC): `DOCKER_BUILD_EXTRA="--build-arg HTTPS_PROXY=… --secret id=ca,src=ca.crt"`.
+
+**CSP.** Placeholders in `docker/nginx/*.headers.inc` are filled at build time from `API_ORIGIN`, `ASSETS_ORIGIN`,
+`ADMIN_ORIGIN`. Queue page: `default-src 'self'; script-src 'self' https://challenges.cloudflare.com; …`. Turnstile
+(`script-src`, `frame-src`, `connect-src` → `https://challenges.cloudflare.com`) is **always** allowed because a static
+server cannot vary per room; the assets origin is added to `img-src` and `connect-src`; `frame-ancestors` allows the admin
+origin (the layout builder previews the page in an iframe). Admin: no Turnstile, `frame-ancestors 'none'`,
+`frame-src` = the queue page origin. `style-src 'unsafe-inline'` is required by the layout engine (`<style id="fg-theme">`,
+html layouts) and is the same trade-off documented in `apps/queue-page/README.md`.
+
+## 2. Run locally with Docker Compose
+
+```sh
+pnpm infra:up                                   # Valkey, PostgreSQL, RabbitMQ, SeaweedFS
+infra/docker/build.sh
+cp .env.example .env                            # fill the keys: pnpm --filter @flowgate/protocol keygen
+docker compose -f infra/docker-compose.yml -f infra/docker-compose.app.yml --env-file .env up -d
+# Front API :8080 (/readyz) · Controller :9100 (/healthz) · Queue page :8081
+```
+
+The overlay runs every container read-only, without capabilities, as the images ship.
+
+## 3. Deploy with Helm
+
+Prerequisites (platform team, `k8s/platform/`): namespaces, external-secrets + Vault store, Valkey + Sentinel, CloudNativePG,
+MinIO, an internal ingress class for the queue and a **separate** internal one for the admin, node pool labels.
+
+```sh
+helm lint infra/helm/flowgate -f infra/helm/flowgate/values-prod.yaml
+helm template flowgate infra/helm/flowgate -f infra/helm/flowgate/values-prod.yaml | kubeconform -strict …
+helm upgrade --install flowgate infra/helm/flowgate -n flowgate -f infra/helm/flowgate/values-prod.yaml
+```
+
+What the chart creates: Deployments (+ ServiceAccount, Service, PodDisruptionBudget) for `front-api` (HPA on CPU, RPS
+metric optional), `flow-controller` (3 replicas; leases decide, `CONTROLLER_ID` = pod name), `admin-api`, `queue-page`,
+`admin`; ConfigMaps from `values.*.env`; **ExternalSecrets** (one Vault object per component at
+`<vaultPathPrefix>/<component>`, every property becomes an env var; no secret is in the chart); two Ingresses (queue:
+`/v1` + `/.well-known` → front-api, `/` → queue page; admin: internal class only); NetworkPolicies (default deny, DNS,
+front-api → Valkey + PostgreSQL only, admin-api → PostgreSQL + Valkey + S3, queue page and admin: no egress, nothing
+from Cloudflare or the queue ingress reaches the admin); optional `cloudflared`; optional pre-scale CronJobs; and a
+**pre-install/pre-upgrade migration Job** (`db-migrate` image, advisory-locked and idempotent) with its own hook ExternalSecret
+(`<prefix>/migrate`, a DDL-capable `DATABASE_URL`).
+
+Scheduling: `global.topologyKey` (D16 is open: any node label that identifies a rack / hall / power feed) is the
+`topologySpreadConstraints` key for every workload, plus spreading across hosts; `global.dataPlane.nodeSelector` /
+`tolerations` pin front-api and flow-controller to the dedicated pre-provisioned pool. Front API pods have **no CPU limit**
+(CFS throttling on the hot path) and `scaleDown` is delayed by an hour.
+
+### Pre-scaling a big on-sale (doc 60 §2)
+
+`prescale.schedules` renders one CronJob per entry that patches the front-api HPA `minReplicas` (RBAC limited to that
+HPA). A typical pair for T0 = 18:00: `30 17 D M *` → N replicas, `5 19 D M *` → baseline. N comes from the room's expected
+peak (doc 20 §3.4). Pass it per event, e.g.
+`helm upgrade … --set-json 'prescale.schedules=[{"name":"final-up","schedule":"30 17 28 12 *","minReplicas":24},{"name":"final-down","schedule":"5 19 28 12 *","minReplicas":6}]'`.
+`helm upgrade` resets `minReplicas` to `frontApi.autoscaling.minReplicas`: **freeze deploys during an on-sale** (doc 60 §4a)
+or tell GitOps to ignore `/spec/minReplicas`.
+
+## 4. Required secrets (Vault KV, one object per component)
+
+Path `<externalSecrets.vaultPathPrefix>/<component>` (`flowgate/prod/front-api`, …). Generate keys with
+`pnpm --filter @flowgate/protocol keygen`; 32-byte secrets are base64url.
+
+| Component         | Properties                                                                                                                                                                                                                                                                                                                                               |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `front-api`       | `REDIS_URL`, `DATABASE_URL`, `FLOWGATE_KEYS_TICKET`, `FLOWGATE_KEYS_ADMISSION`, `FLOWGATE_KEYS_STATE`, `FLOWGATE_KEYS_CHALLENGE`, `FLOWGATE_KEYS_SNAPSHOT`, `FLOWGATE_ROOM_SECRET`, `FLOWGATE_HASH_PEPPER`, `FRONT_INTEGRATION_KEYS`, `FRONT_TURNSTILE_SECRET` (without it CAPTCHA rooms deny everyone in production)                                    |
+| `flow-controller` | `REDIS_URL`, `DATABASE_URL`, `FLOWGATE_KEYS_STATE`                                                                                                                                                                                                                                                                                                       |
+| `admin-api`       | `REDIS_URL`, `DATABASE_URL`, `FLOWGATE_KEK`, `FLOWGATE_KEK_ID`, `FLOWGATE_KEYS_SNAPSHOT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, and the other secrets named in `.env.example` under "Admin API". **Confirm against `services/admin-api/src/config.ts` when it lands.** `ADMIN_DEV_TOKENS` must never exist in production (`ADMIN_AUTH_MODE=oidc`). |
+| `migrate`         | `DATABASE_URL` (a role that may run DDL)                                                                                                                                                                                                                                                                                                                 |
+| `cloudflared`     | `TUNNEL_TOKEN` (from `terraform output -raw tunnel_token`)                                                                                                                                                                                                                                                                                               |
+| platform          | Valkey password, PostgreSQL app credentials, MinIO root/config, PostgreSQL backup S3 credentials, registry pull secret                                                                                                                                                                                                                                   |
+
+Non-secret settings are in `values*.yaml` → `<component>.env` (public base URL, CORS origins, OIDC issuer, S3 endpoint,
+`REDIS_WAIT_REPLICAS=1`, lease TTL, …).
+
+## 5. CI / security
+
+`.github/workflows/ci.yml`: Biome, typecheck + tests of every package with service containers (Valkey 8, PostgreSQL 17,
+SeaweedFS and RabbitMQ as steps because service containers cannot take a command), production build, the queue-page
+size gate (`node scripts/size.mjs --enforce`), the production-bundle start check, the e2e smoke, image builds (matrix; **push
+only on `main` and only when `secrets.REGISTRY_URL` is set**, with `REGISTRY_USERNAME` / `REGISTRY_PASSWORD`), `helm
+lint` + `helm template | kubeconform`, `terraform fmt/validate`, `actionlint`. Optional repository variables:
+`API_ORIGIN`, `ASSETS_ORIGIN`, `ADMIN_ORIGIN`, `ADMIN_API_ORIGIN`. `admin-api` / `admin` images are skipped until those
+workspaces exist.
+`.github/workflows/security.yml`: weekly and on lockfile/Dockerfile changes: `pnpm audit --prod` (report only, artifact) and
+Trivy (`aquasecurity/trivy-action@0.28.0`): SARIF report of fixable HIGH+CRITICAL, gate on fixable CRITICAL.
+
+## 6. Go-live checklist (needs the real DC)
+
+- [ ] **Spike 1:** Lua enqueue/redeem on one Valkey primary on the DC's Kubernetes nodes: p99 under load, pod-network latency; if it is not steady, use Valkey on VMs (ADR-0015 fallback).
+- [ ] **Spike 2:** Cloudflare: `/state` path-only cache at 1 s, `stale-if-error`, plan features (D17), Tunnel vs allowlist + AOP; apply `infra/cloudflare/terraform` to a staging zone first.
+- [ ] **Spike 4:** Sentinel failover under an enqueue burst: measured failover time, `WAIT 1`, checkpoint + `seq` margin recovery. **Blocked on the app gap below.**
+- [ ] **Spike 5:** node headroom, DC uplink and ingress throughput at the enqueue burst; size `maxReplicas`, the data-plane pool (peak + 50 %, D18), and Front API CPU requests.
+- [ ] **D16:** failure domains: how many, and the node label. Set `global.topologyKey` and the Valkey / CNPG / MinIO spread keys; with 2 domains place the third Sentinel / PostgreSQL witness elsewhere and set `topologySpreadPolicy: ScheduleAnyway`.
+- [ ] D15 (DR site) is still open: the chart is single-site; PostgreSQL WAL archives in MinIO are the DR-ready piece.
+- [ ] Vault: policies, the Kubernetes auth role `flowgate-external-secrets`, secret objects from section 4; plan the move from env-seed signing keys to Vault transit / HSM (D18).
+- [ ] Rehearse: kill a Front API pod / controller / Valkey primary / a failure domain (game day); run the pre-scale CronJobs on staging; a cold-start burst (doc 60 §4a).
+- [ ] Network policies: confirm CNI enforcement; narrow the egress CIDRs (Turnstile siteverify, JWKS, OIDC) or route them via the platform egress gateway.
+
+## Validation status (what was actually run)
+
+See the delivery report: bundles start against the local stack; all images build; compose overlay healthy; `helm lint`,
+`helm template` and `kubeconform` (with the CRD catalog) pass for default, dev and prod values; `terraform fmt`/`validate`
+pass against the real `cloudflare` 5.12.0 provider schema; `actionlint` passes. **Not run:** anything against a cluster,
+Cloudflare or Vault.
+
+## Known gaps in the application (for the architect, not worked around here)
+
+1. **No Sentinel support:** `REDIS_SENTINELS` / `REDIS_SENTINEL_NAME` from `.env.example` are not read; front-api, controller (and db) take a single `REDIS_URL`. HA needs ioredis `sentinels` (or a master-following Service/proxy in front).
+2. **No room → Redis-instance mapping** in the services (one pool, one URL); dedicated mega-room primaries (doc 60 §1.1) need per-room instance routing.
+3. Front API exposes no `/metrics`: the RPS-based HPA metric must come from the ingress controller / Prometheus.
+4. The Lua files are read from disk relative to the bundle (`../lua`); inlining them at build time would remove the copy step.
+5. Signing keys are env seeds, not Vault transit.

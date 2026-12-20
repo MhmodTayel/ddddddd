@@ -1,0 +1,15 @@
+{{- if and .Values.flowController.enabled .Values.flowController.serviceMonitor.enabled }}
+{{- $ctx := dict "root" . "name" "flow-controller" "key" "flowController" }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "fg.fullname" $ctx }}
+  labels:
+    {{- include "fg.labels" $ctx | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "fg.selector" $ctx | nindent 6 }}
+  endpoints:
+    - {port: http, path: /metrics, interval: 5s}
+{{- end }}

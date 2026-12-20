@@ -1,0 +1,111 @@
+name: Security
+
+on:
+  schedule:
+    - cron: "17 3 * * 1" # weekly, Monday 03:17 UTC
+  pull_request:
+    paths:
+      - pnpm-lock.yaml
+      - "infra/docker/**"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: pnpm audit (production dependencies, report only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: pnpm audit --prod (non-blocking)
+        continue-on-error: true
+        run: |
+          pnpm audit --prod --json > audit.json || true
+          pnpm audit --prod || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pnpm-audit
+          path: audit.json
+          if-no-files-found: ignore
+
+  trivy:
+    name: Trivy ${{ matrix.image }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write # upload SARIF to code scanning
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: front-api
+            dockerfile: infra/docker/node-service.Dockerfile
+            build_args: |
+              SERVICE_DIR=services/front-api
+              PORT=8080
+              PORT_ENV=FRONT_PORT
+              HEALTH_PATH=/readyz
+          - image: flow-controller
+            dockerfile: infra/docker/node-service.Dockerfile
+            build_args: |
+              SERVICE_DIR=services/flow-controller
+              PORT=9100
+              PORT_ENV=CONTROLLER_PORT
+          - image: queue-page
+            dockerfile: infra/docker/static-nginx.Dockerfile
+            build_args: |
+              APP_DIR=apps/queue-page
+              NGINX_CONF=queue-page
+              CSP_API_ORIGIN=https://queue.tazkarti.com
+              CSP_ASSETS_ORIGIN=https://assets.queue.tazkarti.com
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          build-args: ${{ matrix.build_args }}
+          load: true
+          push: false
+          tags: flowgate/${{ matrix.image }}:scan
+          cache-from: type=gha,scope=${{ matrix.image }}
+
+      # Report everything fixable (HIGH+CRITICAL) to code scanning; never fails the job.
+      - name: Trivy report (SARIF)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: flowgate/${{ matrix.image }}:scan
+          format: sarif
+          output: trivy-${{ matrix.image }}.sarif
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always() && hashFiles(format('trivy-{0}.sarif', matrix.image)) != ''
+        with:
+          sarif_file: trivy-${{ matrix.image }}.sarif
+          category: trivy-${{ matrix.image }}
+
+      # Gate: fixable CRITICAL vulnerabilities in the image fail the run.
+      - name: Trivy gate (fixable CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: flowgate/${{ matrix.image }}:scan
+          format: table
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"

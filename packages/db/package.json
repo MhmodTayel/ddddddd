@@ -10,7 +10,8 @@
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json",
     "migrate": "tsx scripts/migrate.ts",
-    "seed:dev": "tsx scripts/seed-dev.ts"
+    "seed:dev": "tsx scripts/seed-dev.ts",
+    "build": "node ../../scripts/bundle.mjs scripts/migrate.ts dist/migrate.mjs"
   },
   "dependencies": {
     "@flowgate/protocol": "workspace:*",

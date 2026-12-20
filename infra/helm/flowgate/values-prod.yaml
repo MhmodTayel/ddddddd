@@ -1,0 +1,63 @@
+# Production overlay (Huawei DC). Review every value with the platform team before go-live.
+global:
+  imageRegistry: registry.tazkarti.local/flowgate
+  imageTag: "0.1.0" # pin to an immutable tag or digest per release
+  imagePullSecrets: [{ name: registry-pull }]
+  topologyKey: topology.kubernetes.io/zone # D16 OPEN: replace with the real rack/hall/power-feed label
+  topologySpreadPolicy: DoNotSchedule # use ScheduleAnyway until 3 failure domains exist
+  dataPlane:
+    enabled: true
+    nodeSelector: { flowgate.tazkarti.com/pool: data-plane }
+    tolerations:
+      - { key: flowgate.tazkarti.com/pool, operator: Equal, value: data-plane, effect: NoSchedule }
+
+externalSecrets:
+  vaultPathPrefix: flowgate/prod
+
+frontApi:
+  autoscaling:
+    enabled: true
+    minReplicas: 6 # baseline for a non-event day: 2 per failure domain
+    maxReplicas: 40 # size to the pre-provisioned pool (peak + 50 % headroom, D18)
+    targetCPUUtilizationPercentage: 55
+    targetRequestsPerSecondPerPod: null # set once prometheus-adapter / KEDA exposes the metric
+  resources:
+    requests: { cpu: "2", memory: 1Gi }
+    limits: { memory: 2Gi }
+  pdb: { minAvailable: 4 }
+  env:
+    FRONT_PUBLIC_BASE_URL: https://queue.tazkarti.com
+    FRONT_TRUST_PROXY: "true"
+    FRONT_CORS_ORIGINS: https://flowgate-admin.tazkarti.internal
+    TAZKARTI_JWKS_URL: https://tazkarti.com/.well-known/jwks.json # TODO(platform): confirm the real URL
+
+flowController:
+  replicas: 3
+  env:
+    REDIS_WAIT_REPLICAS: "1"
+
+adminApi:
+  replicas: 2
+  env:
+    ADMIN_AUTH_MODE: oidc
+    ADMIN_OIDC_ISSUER: https://sso.tazkarti.com/realms/tazkarti # TODO(platform): confirm the real issuer
+    ADMIN_CORS_ORIGINS: https://flowgate-admin.tazkarti.internal
+    ASSETS_PUBLIC_BASE_URL: https://assets.queue.tazkarti.com
+    S3_ENDPOINT: http://flowgate-hl.minio.svc.cluster.local:9000
+
+queuePage: { replicas: 3 }
+
+networkPolicy:
+  # CAPTCHA rooms (Turnstile siteverify) and identity rooms (JWKS) need outbound HTTPS from front-api.
+  frontApiExternalEgress: { enabled: true, cidrs: ["0.0.0.0/0"], ports: [443] }
+  adminApiExternalEgress: { enabled: true, cidrs: ["0.0.0.0/0"], ports: [443] }
+
+cloudflared:
+  enabled: true
+  replicas: 2
+
+prescale:
+  enabled: true
+  timeZone: Africa/Cairo
+  # Per-event entries are added at event creation (see infra/README.md "Pre-scaling").
+  schedules: []
