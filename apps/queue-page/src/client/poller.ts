@@ -1,5 +1,14 @@
-import type { RoomStateDoc } from "@flowgate/protocol";
+import {
+  backoffDelayMs,
+  MAX_BACKOFF_SEC,
+  MIN_POLL_SEC,
+  nextPollDelayMs,
+  type RoomStateDoc,
+} from "@flowgate/protocol";
 import type { SubscribeHandlers, Unsubscribe } from "./types.ts";
+
+// The schedule lives in the protocol package (shared with the native reference client).
+export { backoffDelayMs, MAX_BACKOFF_SEC, MIN_POLL_SEC, nextPollDelayMs };
 
 export interface PollOptions {
   fetchState: (signal: AbortSignal) => Promise<RoomStateDoc>;
@@ -7,21 +16,6 @@ export interface PollOptions {
   /** Injectable for tests. */
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (id: unknown) => void;
-}
-
-export const MIN_POLL_SEC = 1;
-export const MAX_BACKOFF_SEC = 30;
-
-/** `pollAfterSec` ±20 % jitter (spreads 2M clients), never below 1 s. */
-export function nextPollDelayMs(pollAfterSec: number, random: () => number): number {
-  const base = Math.max(MIN_POLL_SEC, pollAfterSec) * 1000;
-  return Math.round(base * (0.8 + 0.4 * random()));
-}
-
-/** Exponential backoff after failures: 2 s, 4 s … capped at 30 s, with jitter. */
-export function backoffDelayMs(failures: number, random: () => number): number {
-  const sec = Math.min(MAX_BACKOFF_SEC, 2 ** Math.max(1, failures));
-  return Math.round(sec * 1000 * (0.8 + 0.4 * random()));
 }
 
 /** Shared by the real and the mock client. */

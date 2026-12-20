@@ -1,10 +1,12 @@
 import { randomBytes, randomInt } from "node:crypto";
+import type { Attestor } from "@flowgate/attestation";
 import {
   type AdmissionClaims,
   API_ERROR_STATUS,
   type ApiErrorCode,
   b64uEncode,
   type ChallengeClaims,
+  type ChallengeRequest,
   type ChallengeResponse,
   type EnqueuePhase,
   type EnqueueRequest,
@@ -42,6 +44,8 @@ import Fastify, {
   LogController,
 } from "fastify";
 import type { Pool } from "pg";
+import { challengeTerms, requiredDiff } from "./attestation.ts";
+import { ATTEST_BODY_LIMIT, challengeBodySchema, registerAttestRoutes } from "./attestRoutes.ts";
 import type { CaptchaVerifier } from "./captcha.ts";
 import type { FrontConfig } from "./config.ts";
 import { HttpError, toProblem } from "./errors.ts";
@@ -80,6 +84,8 @@ export interface AppDeps {
   clock?: () => number;
   captcha: CaptchaVerifier;
   identity: IdentityVerifier | null;
+  /** Native-app attestation (D19); null/absent = every challenge is a normal PoW challenge. */
+  attestor?: Attestor | null;
   logger?: boolean | { level: string };
   /** Set false to skip the pub/sub subscriber (tests). */
   subscribeConfig?: boolean;
@@ -479,18 +485,27 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   app.post<{ Params: { rid: string } }>(
     "/v1/rooms/:rid/challenge",
     {
-      schema: { params: ridParams, body: { type: "object", additionalProperties: false } },
+      bodyLimit: ATTEST_BODY_LIMIT,
+      schema: { params: ridParams, body: challengeBodySchema },
       preValidation: defaultBody,
     },
     async (req, reply): Promise<ChallengeResponse> => {
       const room = await requireRoom(req.params.rid);
+      const ipp = ipHash(clientIp(req));
+      const terms = await challengeTerms(
+        deps.attestor,
+        room.config,
+        req.body as ChallengeRequest,
+        ipp,
+      );
       const claims: ChallengeClaims = {
         rid: room.config.rid,
         nonce: b64uEncode(randomBytes(16)),
-        ipp: ipHash(clientIp(req)),
-        diff: room.config.pow.enabled ? room.config.pow.diff : 0,
+        ipp,
+        diff: terms.diff,
         algo: "scrypt-lz",
         exp: nowSec() + 120,
+        ...(terms.att ? { att: terms.att } : {}),
       };
       reply.header("cache-control", "no-store");
       return {
@@ -499,6 +514,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       };
     },
   );
+
+  registerAttestRoutes(app, {
+    attestor: deps.attestor ?? null,
+    ipp: (req) => ipHash(clientIp(req)),
+    now: clock,
+  });
 
   // ---------- enqueue ----------
   app.post<{ Params: { rid: string }; Body: EnqueueRequest }>(
@@ -554,7 +575,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
           else if (rc.identityPolicy === "required") throw new HttpError("ROOM_REQUIRES_LOGIN");
         }
 
-        const diff = Math.max(ch.diff, rc.pow.enabled ? rc.pow.diff : 0);
+        const diff = requiredDiff(ch, rc);
         if (!verifyPow(ch.nonce, body.solution, diff)) {
           throw new HttpError("CHALLENGE_FAILED", { message: "proof of work rejected" });
         }
