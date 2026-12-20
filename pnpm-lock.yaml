@@ -238,6 +238,9 @@ importers:
       '@flowgate/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@flowgate/redis-pool':
+        specifier: workspace:*
+        version: link:../redis-pool
       '@flowgate/redis-scripts':
         specifier: workspace:*
         version: link:../redis-scripts

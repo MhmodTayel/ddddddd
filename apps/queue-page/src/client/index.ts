@@ -1,13 +1,18 @@
 import { HttpQueueClient } from "./http.ts";
 import { MockQueueClient, mockConfigFromParams } from "./mock.ts";
+import { envConfig, type RuntimeConfig } from "./runtimeConfig.ts";
 import type { QueueClient } from "./types.ts";
 
+export { loadRuntimeConfig, type RuntimeConfig } from "./runtimeConfig.ts";
 export * from "./types.ts";
 
 const MOCK_EPOCH_KEY = "flowgate:mock:epoch";
 
 /** `?mock=1` (+ `speed`, `t`, `scenario`, …) selects the simulated room; otherwise the real API. */
-export function createClient(params: URLSearchParams): { client: QueueClient; mock: boolean } {
+export function createClient(
+  params: URLSearchParams,
+  config: RuntimeConfig = envConfig(),
+): { client: QueueClient; mock: boolean } {
   if (params.get("mock") === "1") {
     let epoch = Date.now();
     try {
@@ -23,7 +28,5 @@ export function createClient(params: URLSearchParams): { client: QueueClient; mo
       mock: true,
     };
   }
-  const base = (import.meta.env.VITE_FRONT_API_URL as string | undefined) ?? "";
-  const assets = (import.meta.env.VITE_ASSETS_URL as string | undefined) ?? base;
-  return { client: new HttpQueueClient(base, assets), mock: false };
+  return { client: new HttpQueueClient(config.frontApiUrl, config.assetsBaseUrl), mock: false };
 }

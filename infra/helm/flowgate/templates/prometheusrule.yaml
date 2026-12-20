@@ -1,0 +1,96 @@
+{{- /* SLO alerts of docs/queue-it-research/60 §5 / §5.1. Metric names are the wave-4 contract. */}}
+{{- if .Values.monitoring.prometheusRule.enabled }}
+{{- $th := .Values.monitoring.prometheusRule.thresholds }}
+{{- $ctx := dict "root" . "name" "alerts" }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "fg.fullname" $ctx }}
+  labels:
+    {{- include "fg.labels" $ctx | nindent 4 }}
+    {{- with .Values.monitoring.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: flowgate.controller
+      rules:
+        - alert: FlowGateControllerTickLag
+          expr: max by (rid) (flowgate_controller_tick_lag_seconds) > {{ $th.tickLagSeconds }}
+          for: 30s
+          labels: {severity: critical}
+          annotations:
+            summary: "Room {{ "{{ $labels.rid }}" }}: controller tick lag above {{ $th.tickLagSeconds }} s"
+            description: "The leading controller is not ticking on time; admission may be stalled."
+        - alert: FlowGateOutflowOffTarget
+          # effective vs target outflow, only while a controller leads the room and a target is set
+          expr: |
+            (
+              abs(
+                max by (rid) (flowgate_room_outflow_effective_per_min)
+                - max by (rid) (flowgate_room_outflow_target_per_min)
+              ) / (max by (rid) (flowgate_room_outflow_target_per_min) > 0)
+            ) > {{ $th.outflowDeviation }}
+            and on (rid) (max by (rid) (flowgate_controller_leading) == 1)
+          for: 2m
+          labels: {severity: warning}
+          annotations:
+            summary: "Room {{ "{{ $labels.rid }}" }}: effective outflow deviates from target by more than {{ mulf $th.outflowDeviation 100 }} %"
+        - alert: FlowGateRoomWithoutLeader
+          expr: sum by (rid) (flowgate_controller_leading) < 1
+          for: 1m
+          labels: {severity: critical}
+          annotations:
+            summary: "Room {{ "{{ $labels.rid }}" }}: no controller holds the lease"
+        - alert: FlowGateLeaseChurn
+          expr: sum by (rid) (increase(flowgate_controller_lease_changes_total[10m])) > 4
+          labels: {severity: warning}
+          annotations:
+            summary: "Room {{ "{{ $labels.rid }}" }}: leadership changed more than 4 times in 10 minutes (flapping lease)"
+        - alert: FlowGateCheckpointFailures
+          expr: increase(flowgate_checkpoint_failures_total[10m]) > 0
+          labels: {severity: warning}
+          annotations:
+            summary: "Controller checkpoints to PostgreSQL are failing (recovery point is ageing)"
+    - name: flowgate.front-api
+      rules:
+        - alert: FlowGateEnqueueLatencyP99
+          expr: |
+            histogram_quantile(0.99,
+              sum by (le) (rate(flowgate_http_request_duration_seconds_bucket{route="/v1/rooms/:rid/enqueue"}[5m]))
+            ) > {{ $th.enqueueP99Seconds }}
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: "Enqueue p99 above {{ mulf $th.enqueueP99Seconds 1000 }} ms"
+        - alert: FlowGateFailClosed
+          # any fail-closed response on a room that a controller is actively running
+          expr: |
+            sum by (rid, reason) (increase(flowgate_fail_closed_total[2m])) > 0
+            and on (rid) (max by (rid) (flowgate_controller_leading) == 1)
+          labels: {severity: critical}
+          annotations:
+            summary: "Room {{ "{{ $labels.rid }}" }}: the Front API is failing closed ({{ "{{ $labels.reason }}" }})"
+            description: "Visitors get 503 for this room. Check Valkey / Sentinel and the room directory."
+    - name: flowgate.redis
+      rules:
+        - alert: FlowGateRedisErrorRate
+          expr: |
+            sum by (instance) (rate(flowgate_redis_errors_total[5m]))
+              / sum by (instance) (rate(flowgate_redis_command_duration_seconds_count[5m]))
+            > {{ $th.redisErrorRate }}
+          for: 5m
+          labels: {severity: critical}
+          annotations:
+            summary: "Valkey instance {{ "{{ $labels.instance }}" }}: more than {{ mulf $th.redisErrorRate 100 }} % of script calls fail"
+        {{- if .Values.monitoring.prometheusRule.valkeyMemoryAlert }}
+        - alert: FlowGateValkeyMemoryHigh
+          # needs the Valkey/redis exporter; maxmemory must be set for the ratio to exist
+          expr: |
+            (redis_memory_used_bytes / (redis_memory_max_bytes > 0)) > {{ $th.valkeyMemoryRatio }}
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: "Valkey {{ "{{ $labels.instance }}" }}: memory above {{ mulf $th.valkeyMemoryRatio 100 }} % of maxmemory"
+        {{- end }}
+{{- end }}

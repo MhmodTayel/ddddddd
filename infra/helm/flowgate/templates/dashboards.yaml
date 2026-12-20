@@ -1,0 +1,20 @@
+{{- /* Grafana dashboards (operator + platform), imported by the Grafana sidecar via the grafana_dashboard label. */}}
+{{- if .Values.monitoring.dashboards.enabled }}
+{{- $d := .Values.monitoring.dashboards }}
+{{- range $path, $_ := .Files.Glob "dashboards/*.json" }}
+{{- $name := trimSuffix ".json" (base $path) }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-dashboard-%s" $.Release.Name $name | trunc 63 | trimSuffix "-" }}
+  labels:
+    {{- include "fg.labels" (dict "root" $ "name" (printf "dashboard-%s" $name)) | nindent 4 }}
+    {{ $d.label }}: {{ $d.labelValue | quote }}
+  annotations:
+    grafana_folder: {{ $d.folder | quote }}
+data:
+  {{ base $path }}: |-
+    {{- $.Files.Get $path | nindent 4 }}
+{{- end }}
+{{- end }}

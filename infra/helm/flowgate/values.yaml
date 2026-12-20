@@ -27,6 +27,45 @@ externalSecrets:
   # listed in infra/README.md ("Required secrets").
   vaultPathPrefix: flowgate/prod
 
+# ---------------------------------------------------------------- Valkey instances (doc 60 §1, FLOWGATE_REDIS_INSTANCES)
+# Every room is pinned to one named instance (room.redis_instance, default "default"). Each instance is a
+# Sentinel-monitored primary (`sentinels` + master group `name`) or a direct `url` (dev only). The map is rendered as
+# JSON into FLOWGATE_REDIS_INSTANCES for front-api, flow-controller and admin-api. Passwords are NEVER here: set
+# FLOWGATE_REDIS_PASSWORD (or FLOWGATE_REDIS_PASSWORD_<NAME>, NAME upper-cased, "-" -> "_") in each component's Vault object.
+# Dedicated mega-room primaries (doc 60 §1.1) are extra entries here + a `networkPolicy.valkey.additional` target.
+redis:
+  instances:
+    default:
+      sentinels:
+        - { host: valkey-sentinel.valkey.svc.cluster.local, port: 26379 }
+      name: flowgate-a # Sentinel master group name
+
+# ---------------------------------------------------------------- Monitoring (prometheus-operator CRDs + Grafana sidecar)
+monitoring:
+  # ServiceMonitor for front-api (metrics port) and flow-controller (/metrics on its port).
+  serviceMonitors:
+    enabled: false
+    interval: 5s
+    labels: {} # e.g. {release: kube-prometheus-stack} when the Prometheus selects by label
+  # PrometheusRule with the SLO alerts of doc 60 §5 / §5.1.
+  prometheusRule:
+    enabled: false
+    labels: {}
+    # Valkey memory alert needs the Valkey/redis exporter (redis_memory_used_bytes, redis_memory_max_bytes).
+    valkeyMemoryAlert: true
+    thresholds:
+      tickLagSeconds: 3
+      outflowDeviation: 0.15
+      enqueueP99Seconds: 0.3
+      redisErrorRate: 0.01
+      valkeyMemoryRatio: 0.7
+  # Grafana dashboards (operator + platform) as ConfigMaps picked up by the Grafana sidecar.
+  dashboards:
+    enabled: false
+    label: grafana_dashboard
+    labelValue: "1"
+    folder: FlowGate # annotation grafana_folder
+
 ingress:
   enabled: true
   className: nginx-internal # internal ingress controller (HA pair behind the DC load balancers)
@@ -66,7 +105,9 @@ frontApi:
     FRONT_TRUST_PROXY: "true" # Cloudflare in front: client IP from CF-Connecting-IP
     FRONT_CORS_ORIGINS: https://flowgate-admin.tazkarti.internal
     TAZKARTI_JWKS_URL: ""
+    FRONT_METRICS_PORT: "9101" # /metrics on its own port; never exposed through the ingress
     LOG_LEVEL: info
+  metricsPort: 9101 # must equal env.FRONT_METRICS_PORT
   secret: { enabled: true }
   nodeSelector: {}
   tolerations: []
@@ -133,7 +174,12 @@ queuePage:
     requests: { cpu: 50m, memory: 32Mi }
     limits: { memory: 128Mi }
   pdb: { minAvailable: 1 }
-  env: {}
+  # Runtime config (#67): one image for every environment. The container writes /tmp/flowgate/config.json
+  # ({frontApiUrl, assetsBaseUrl}, served at /config.json) and the CSP headers from these at start.
+  env:
+    FRONT_API_URL: https://queue.tazkarti.com
+    ASSETS_BASE_URL: https://assets.queue.tazkarti.com
+    ADMIN_ORIGIN: https://flowgate-admin.tazkarti.internal # may embed the page (layout builder preview)
   secret: { enabled: false }
   nodeSelector: {}
   tolerations: []
@@ -167,7 +213,16 @@ migrate:
 networkPolicy:
   enabled: true
   # Where the platform lives. Selectors, not IPs: adjust to the platform team's namespaces and labels.
-  valkey: { namespace: valkey, podLabels: { app.kubernetes.io/name: valkey }, port: 6379 }
+  # `sentinelPort` is allowed too (clients ask Sentinel for the primary). `additional` lists more instances
+  # (dedicated mega-room primaries): [{namespace, podLabels, port, sentinelPort}].
+  valkey:
+    {
+      namespace: valkey,
+      podLabels: { app.kubernetes.io/name: valkey },
+      port: 6379,
+      sentinelPort: 26379,
+      additional: [],
+    }
   postgres: { namespace: postgres, podLabels: { cnpg.io/cluster: flowgate-pg }, port: 5432 }
   s3: { namespace: minio, podLabels: { v1.min.io/tenant: flowgate }, port: 9000 }
   ingress: { namespace: ingress-nginx, podLabels: { app.kubernetes.io/name: ingress-nginx } } # queue ingress class
@@ -183,7 +238,7 @@ networkPolicy:
   # specific CIDRs / the platform egress gateway instead of 0.0.0.0/0.
   frontApiExternalEgress: { enabled: false, cidrs: ["0.0.0.0/0"], ports: [443] }
   adminApiExternalEgress: { enabled: false, cidrs: ["0.0.0.0/0"], ports: [443] } # OIDC issuer discovery / JWKS
-  # Prometheus scrape of the controller /metrics
+  # Prometheus scrape of the controller /metrics and the Front API metrics port
   monitoring: { namespace: monitoring, podLabels: { app.kubernetes.io/name: prometheus } }
 
 # ---------------------------------------------------------------- Cloudflare Tunnel connector (optional)

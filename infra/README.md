@@ -9,6 +9,8 @@ infra/
   docker/                 Dockerfiles + nginx configs + build.sh
   docker-compose.yml      local stack (Valkey, PostgreSQL, RabbitMQ, SeaweedFS S3)
   docker-compose.app.yml  overlay: runs the built application images against that stack
+  docker-compose.ha.yml   local HA Valkey: primary + replica + 3 Sentinels (failover tests, game-day drills)
+  load/                   k6 load scripts + local results (see load/README.md)
   helm/flowgate/          the Helm chart (+ values-dev.yaml, values-prod.yaml)
   k8s/platform/           example manifests for the platform team (Valkey+Sentinel, CloudNativePG, MinIO, Vault store)
   cloudflare/             Terraform + README (cache rules, WAF rate limits, Tunnel, Turnstile)
@@ -57,6 +59,22 @@ docker compose -f infra/docker-compose.yml -f infra/docker-compose.app.yml --env
 
 The overlay runs every container read-only, without capabilities, as the images ship.
 
+### 2.1 Local HA topology, failover test and game-day drills
+
+```sh
+pnpm infra:ha:up          # primary :6390 (min-replicas-to-write 1), replica :6391, Sentinels :26390-26392, group "flowgate-ha"
+FLOWGATE_TEST_SENTINEL=1 pnpm --filter @flowgate/redis-pool exec vitest run sentinel   # RedisPool failover test
+pnpm --filter @flowgate/e2e drill:redis           # kill the primary under traffic (DRILL_FAULT=failover for SENTINEL FAILOVER)
+pnpm --filter @flowgate/e2e drill:controller      # SIGKILL the leading controller of two (default stack only)
+pnpm infra:ha:down
+```
+
+Host networking, so the addresses Sentinel announces (`127.0.0.1:<port>`) work from host processes. With only one replica
+and `min-replicas-to-write 1`, a promoted primary refuses writes (`NOREPLICAS`, fail closed) until the old node is back:
+the tests restart it. Services use `FLOWGATE_REDIS_INSTANCES='{"default":{"sentinels":[{"host":"127.0.0.1","port":26390},…],"name":"flowgate-ha"}}'`.
+Drills print a PASS/FAIL table for: θ never decreases, no qid admitted twice, tickets eligible before the fault still
+redeem, 503 only during the gap, recovery time. Load tests: `infra/load/README.md`.
+
 ## 3. Deploy with Helm
 
 Prerequisites (platform team, `k8s/platform/`): namespaces, external-secrets + Vault store, Valkey + Sentinel, CloudNativePG,
@@ -83,6 +101,28 @@ Scheduling: `global.topologyKey` (D16 is open: any node label that identifies a 
 `tolerations` pin front-api and flow-controller to the dedicated pre-provisioned pool. Front API pods have **no CPU limit**
 (CFS throttling on the hot path) and `scaleDown` is delayed by an hour.
 
+### Queue page runtime config (#67)
+
+One `queue-page` image serves every environment. At container start `docker/nginx/40-flowgate-runtime.sh` (nginx image
+`/docker-entrypoint.d`) renders from env, into `/tmp/flowgate` (the only writable path): `config.json`
+(`{"frontApiUrl","assetsBaseUrl"}`, served at `/config.json` with `Cache-Control: no-store`) and the CSP headers (`connect-src`
+and `img-src` follow `FRONT_API_URL` / `ASSETS_BASE_URL`, `frame-ancestors` gets `ADMIN_ORIGIN`). The page reads `/config.json`
+at boot and falls back to the `VITE_*` build values (dev servers). The Helm `queuePage.env` carries those three variables;
+the `CSP_*` build args are only baked defaults. Verified: the image runs `--read-only --tmpfs /tmp` and returns different
+`config.json` / CSP for different env.
+
+### Monitoring
+
+`monitoring.serviceMonitors.enabled` renders ServiceMonitors for the Front API (metrics port `frontApi.metricsPort` =
+`FRONT_METRICS_PORT`, 9101, own container/Service port, NetworkPolicy allows only the monitoring namespace) and the controller
+(`/metrics` on its port). `monitoring.prometheusRule.enabled` renders the alerts of doc 60 §5 / §5.1 (tick lag > 3 s, outflow off
+target > 15 % for 2 min, enqueue p99 > 300 ms, fail-closed on an active room, Redis error rate > 1 %, Valkey memory > 70 % via the
+Valkey exporter, plus no-leader, lease churn and checkpoint failures). `monitoring.dashboards.enabled` renders two Grafana
+dashboards (`dashboards/operator.json` per room: θ, waiting, outflow target vs effective, enqueue/redeem results, fail-closed;
+`dashboards/platform.json`: HTTP latency, Redis latency/errors/memory, tick lag, lease changes) as ConfigMaps labelled
+`grafana_dashboard` for the Grafana sidecar. Validated: `helm lint`, `helm template | kubeconform -strict` against the CRD
+catalog (the rules also pass `promtool check rules`).
+
 ### Pre-scaling a big on-sale (doc 60 §2)
 
 `prescale.schedules` renders one CronJob per entry that patches the front-api HPA `minReplicas` (RBAC limited to that
@@ -106,6 +146,11 @@ Path `<externalSecrets.vaultPathPrefix>/<component>` (`flowgate/prod/front-api`,
 | `cloudflared`     | `TUNNEL_TOKEN` (from `terraform output -raw tunnel_token`)                                                                                                                                                                                                                                                                                               |
 | platform          | Valkey password, PostgreSQL app credentials, MinIO root/config, PostgreSQL backup S3 credentials, registry pull secret                                                                                                                                                                                                                                   |
 
+Valkey passwords: add `FLOWGATE_REDIS_PASSWORD` (or `FLOWGATE_REDIS_PASSWORD_<NAME>` per instance, name upper-cased, `-` → `_`)
+to the `front-api`, `flow-controller` and `admin-api` objects. The instance list itself (`redis.instances`, Sentinel hosts and
+master group names) is non-secret and rendered as `FLOWGATE_REDIS_INSTANCES`; `REDIS_URL` in those objects is only the
+fallback when it is unset.
+
 Non-secret settings are in `values*.yaml` → `<component>.env` (public base URL, CORS origins, OIDC issuer, S3 endpoint,
 `REDIS_WAIT_REPLICAS=1`, lease TTL, …).
 
@@ -125,7 +170,7 @@ Trivy (`aquasecurity/trivy-action@0.28.0`): SARIF report of fixable HIGH+CRITICA
 
 - [ ] **Spike 1:** Lua enqueue/redeem on one Valkey primary on the DC's Kubernetes nodes: p99 under load, pod-network latency; if it is not steady, use Valkey on VMs (ADR-0015 fallback).
 - [ ] **Spike 2:** Cloudflare: `/state` path-only cache at 1 s, `stale-if-error`, plan features (D17), Tunnel vs allowlist + AOP; apply `infra/cloudflare/terraform` to a staging zone first.
-- [ ] **Spike 4:** Sentinel failover under an enqueue burst: measured failover time, `WAIT 1`, checkpoint + `seq` margin recovery. **Blocked on the app gap below.**
+- [ ] **Spike 4:** Sentinel failover under an enqueue burst: measured failover time, `WAIT 1`, checkpoint + `seq` margin recovery. Local rehearsal: `pnpm infra:ha:up` + `drill:redis` (section 2.1); the real run needs the DC.
 - [ ] **Spike 5:** node headroom, DC uplink and ingress throughput at the enqueue burst; size `maxReplicas`, the data-plane pool (peak + 50 %, D18), and Front API CPU requests.
 - [ ] **D16:** failure domains: how many, and the node label. Set `global.topologyKey` and the Valkey / CNPG / MinIO spread keys; with 2 domains place the third Sentinel / PostgreSQL witness elsewhere and set `topologySpreadPolicy: ScheduleAnyway`.
 - [ ] D15 (DR site) is still open: the chart is single-site; PostgreSQL WAL archives in MinIO are the DR-ready piece.
@@ -142,8 +187,7 @@ Cloudflare or Vault.
 
 ## Known gaps in the application (for the architect, not worked around here)
 
-1. **No Sentinel support:** `REDIS_SENTINELS` / `REDIS_SENTINEL_NAME` from `.env.example` are not read; front-api, controller (and db) take a single `REDIS_URL`. HA needs ioredis `sentinels` (or a master-following Service/proxy in front).
-2. **No room → Redis-instance mapping** in the services (one pool, one URL); dedicated mega-room primaries (doc 60 §1.1) need per-room instance routing.
-3. Front API exposes no `/metrics`: the RPS-based HPA metric must come from the ingress controller / Prometheus.
-4. The Lua files are read from disk relative to the bundle (`../lua`); inlining them at build time would remove the copy step.
-5. Signing keys are env seeds, not Vault transit.
+1. ~~Sentinel support, room → instance routing, Front API `/metrics`~~ landed in wave 4 (`@flowgate/redis-pool`, `FLOWGATE_REDIS_INSTANCES`); the RPS-based HPA metric can now come from `flowgate_http_requests_total`.
+2. **`/readyz` is a PING:** a promoted primary that refuses writes (`NOREPLICAS`) still reports ready (found by `drill:redis` with `DRILL_FAULT=failover`).
+3. The Lua files are read from disk relative to the bundle (`../lua`); inlining them at build time would remove the copy step.
+4. Signing keys are env seeds, not Vault transit.

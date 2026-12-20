@@ -44,6 +44,9 @@ spec:
           imagePullPolicy: IfNotPresent
           ports:
             - {name: http, containerPort: {{ $v.port }}}
+            {{- if eq $c.key "frontApi" }}
+            - {name: metrics, containerPort: {{ $v.metricsPort }}}
+            {{- end }}
           envFrom:
             {{- include "fg.envFrom" $ctx | nindent 12 }}
           {{- if eq $c.key "flowController" }}
@@ -105,6 +108,9 @@ spec:
     {{- include "fg.selector" $ctx | nindent 4 }}
   ports:
     - {name: http, port: {{ $v.port }}, targetPort: http}
+    {{- if eq $c.key "frontApi" }}
+    - {name: metrics, port: {{ $v.metricsPort }}, targetPort: metrics}
+    {{- end }}
 {{- if $v.pdb }}
 ---
 apiVersion: policy/v1

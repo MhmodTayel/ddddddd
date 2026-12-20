@@ -1,0 +1,81 @@
+# Local HA Valkey topology for failover rehearsals: 1 primary + 1 replica + 3 Sentinels.
+# Mirrors the production shape of doc 60 (min-replicas-to-write 1, quorum 2) on host networking with
+# distinct ports so the addresses Sentinel announces (127.0.0.1:<port>) work from host processes.
+#
+#   primary 6390 · replica 6391 · sentinels 26390-26392 · master group "flowgate-ha"
+#
+#   pnpm infra:ha:up      pnpm infra:ha:down
+#   FLOWGATE_REDIS_INSTANCES='{"default":{"sentinels":[{"host":"127.0.0.1","port":26390},{"host":"127.0.0.1","port":26391},{"host":"127.0.0.1","port":26392}],"name":"flowgate-ha"}}'
+#
+# Not a production topology and independent of docker-compose.yml (the default stack keeps using :6379).
+name: flowgate-ha
+x-valkey: &valkey
+  image: valkey/valkey:8
+  network_mode: host
+  restart: "no"
+x-sentinel: &sentinel
+  <<: *valkey
+  entrypoint: ["/bin/sh", "-c"]
+services:
+  primary:
+    <<: *valkey
+    container_name: flowgate-ha-primary
+    command:
+      - valkey-server
+      - --port
+      - "6390"
+      - --appendonly
+      - "no"
+      - --save
+      - ""
+      - --min-replicas-to-write
+      - "1"
+      - --min-replicas-max-lag
+      - "10"
+      - --replica-announce-ip
+      - 127.0.0.1
+  replica:
+    <<: *valkey
+    container_name: flowgate-ha-replica
+    command:
+      - valkey-server
+      - --port
+      - "6391"
+      - --appendonly
+      - "no"
+      - --save
+      - ""
+      - --replicaof
+      - 127.0.0.1
+      - "6390"
+      - --min-replicas-to-write
+      - "1"
+      - --min-replicas-max-lag
+      - "10"
+      - --replica-announce-ip
+      - 127.0.0.1
+  sentinel-1: &s
+    <<: *sentinel
+    container_name: flowgate-ha-sentinel-1
+    depends_on: [primary, replica]
+    environment: { SENTINEL_PORT: "26390" }
+    command:
+      - |
+        cat > /tmp/sentinel.conf <<CONF
+        port $$SENTINEL_PORT
+        bind 127.0.0.1
+        sentinel resolve-hostnames no
+        sentinel monitor flowgate-ha 127.0.0.1 6390 2
+        sentinel down-after-milliseconds flowgate-ha 2000
+        sentinel failover-timeout flowgate-ha 10000
+        sentinel parallel-syncs flowgate-ha 1
+        CONF
+        exec valkey-sentinel /tmp/sentinel.conf
+  sentinel-2:
+    <<: *s
+    container_name: flowgate-ha-sentinel-2
+    environment: { SENTINEL_PORT: "26391" }
+  sentinel-3:
+    <<: *s
+    container_name: flowgate-ha-sentinel-3
+    environment: { SENTINEL_PORT: "26392" }

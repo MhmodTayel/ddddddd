@@ -36,6 +36,10 @@ export interface StackOptions {
   controllerPort: number;
   /** Origins allowed by the Front API's CORS (the queue page). */
   corsOrigins?: string[];
+  /** Extra environment for both services (e.g. `FLOWGATE_REDIS_INSTANCES` for the HA drills). */
+  extraEnv?: NodeJS.ProcessEnv;
+  /** Number of Flow Controller processes (default 1); ports are `controllerPort + i`. Leases decide who leads. */
+  controllers?: number;
 }
 
 export interface Stack {
@@ -45,6 +49,8 @@ export interface Stack {
   integrationKeys: ConnectorSecret[];
   start(): Promise<void>;
   stop(): void;
+  /** Controller i (0-based): its health URL, and a way to kill it. */
+  controllers: { id: string; healthUrl: string; kill(signal?: NodeJS.Signals): void }[];
 }
 
 export function createStack(o: StackOptions): Stack {
@@ -68,33 +74,63 @@ export function createStack(o: StackOptions): Stack {
     FLOWGATE_KEK: b64uEncode(createHash("sha256").update("flowgate-e2e-kek").digest()),
     FLOWGATE_KEK_ID: "kek-e2e",
     FRONT_PORT: String(o.frontPort),
+    FRONT_METRICS_PORT: String(o.frontPort + 1000),
     FRONT_CORS_ORIGINS: (o.corsOrigins ?? []).join(","),
     FRONT_INTEGRATION_KEYS: JSON.stringify({ "tz-web": integrationKeys }),
     CONTROLLER_ID: "e2e-controller",
     CONTROLLER_PORT: String(o.controllerPort),
     CONTROLLER_LEASE_TTL_MS: "3000",
+    ...o.extraEnv,
   };
   const procs: ChildProcess[] = [];
   // Never leave services running if the script is killed or crashes.
+  // Processes run in their own group: `tsx` forks the real node process, so a SIGKILL drill must hit the group.
+  const killGroup = (p: ChildProcess, signal: NodeJS.Signals) => {
+    try {
+      if (p.pid) process.kill(-p.pid, signal);
+    } catch {
+      // already gone
+    }
+  };
   process.on("exit", () => {
-    for (const p of procs) p.kill("SIGTERM");
+    for (const p of procs) killGroup(p, "SIGTERM");
   });
   for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => process.exit(130));
-  const spawnTsx = (dir: string, entry: string) => {
+  const spawnTsx = (dir: string, entry: string, extra: NodeJS.ProcessEnv = {}) => {
     const p = spawn(resolve(ROOT, "node_modules/.bin/tsx"), [entry], {
       cwd: resolve(ROOT, dir),
-      env,
+      env: { ...env, ...extra },
       stdio: ["ignore", "inherit", "inherit"],
+      detached: true,
     });
     procs.push(p);
+    return p;
+  };
+  const n = o.controllers ?? 1;
+  const controllers: Stack["controllers"] = [];
+  const startController = (i: number) => {
+    const id = n === 1 ? "e2e-controller" : `e2e-controller-${i + 1}`;
+    const port = o.controllerPort + i;
+    const p = spawnTsx("services/flow-controller", "src/main.ts", {
+      CONTROLLER_ID: id,
+      CONTROLLER_PORT: String(port),
+    });
+    controllers.push({
+      id,
+      healthUrl: `http://localhost:${port}/healthz`,
+      kill: (signal = "SIGKILL") => {
+        killGroup(p, signal);
+      },
+    });
   };
   return {
     front,
     env,
     pepper,
     integrationKeys,
+    controllers,
     async start() {
-      spawnTsx("services/flow-controller", "src/main.ts");
+      for (let i = 0; i < n; i++) startController(i);
       spawnTsx("services/front-api", "src/server.ts");
       for (let i = 0; ; i++) {
         const r = await fetch(`${front}/readyz`).catch(() => null);
@@ -104,7 +140,7 @@ export function createStack(o: StackOptions): Stack {
       }
     },
     stop() {
-      for (const p of procs) p.kill("SIGTERM");
+      for (const p of procs) killGroup(p, "SIGTERM");
     },
   };
 }
