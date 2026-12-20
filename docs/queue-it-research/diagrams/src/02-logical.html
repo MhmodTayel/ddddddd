@@ -13,14 +13,14 @@
 .ctx .box{width:205px}
 </style></head><body>
 <div id="canvas" style="padding-right:60px">
-<h1>TWR — Logical Architecture</h1>
-<div class="sub">Layers, bounded contexts and responsibilities · technology-neutral view · revision 3 (proposed)</div>
+<h1>Flowgate — Logical Architecture</h1>
+<div class="sub">Layers, bounded contexts and responsibilities · technology-neutral view · revision 3 (approved 2026-12-20)</div>
 
 <div class="band"><div class="bl" style="background:#e8590c">① Experience<small>what people see</small></div>
  <div class="bb" style="border-color:#f8c9a0;background:#fffaf3">
   <div class="box c-user" id="ui"><b>Waiting-room UI</b><small>pre-queue countdown · queue · post-queue · error<br>AR/EN, RTL, themes</small></div>
   <div class="box c-user" id="eta"><b>Status &amp; ETA</b><small>verifies signed room state · decrypts own key at T0<br>client-side eligibility <span class="mono">k ≤ θ</span> · users ahead · ETA</small></div>
-  <div class="box c-user" id="mob"><b>Mobile queue flow</b><small>native queue screens (no WebView)<br>ticket in Keychain / Keystore · X-TWR-Token header</small></div>
+  <div class="box c-user" id="mob"><b>Mobile queue flow</b><small>native queue screens (no WebView)<br>ticket in Keychain / Keystore · X-Flowgate-Token header</small></div>
   <div class="box c-user" id="con1"><b>Admin console</b><small>rooms · live operations · dashboards</small></div>
  </div></div>
 
@@ -28,7 +28,7 @@
 <div class="band"><div class="bl" style="background:#1c7ed6">② Enforcement<small>in front of Tazkarti apps · no I/O per request</small></div>
  <div class="bb" style="border-color:#a5d8ff;background:#f3f9ff">
   <div class="box c-edge" id="trg"><b>Trigger matching</b><small>URL · host · path · cookie · header · UA · body<br>ordered rules, first match wins</small></div>
-  <div class="box c-edge" id="act"><b>Actions</b><small>Queue · Cancel · Ignore · Exempt (linked rooms)<br>302 or 200 + X-TWR-Redirect (AJAX)</small></div>
+  <div class="box c-edge" id="act"><b>Actions</b><small>Queue · Cancel · Ignore · Exempt (linked rooms)<br>302 or 200 + X-Flowgate-Redirect (AJAX)</small></div>
   <div class="box c-edge" id="adv"><b>Admission verification</b><small>Ed25519 token · kid · rid · tgt · exp<br>identity hash vs logged-in user · single-use jti</small></div>
   <div class="box c-edge" id="ses"><b>Session management</b><small>HMAC cookie per room · fixed / sliding</small></div>
  </div></div>

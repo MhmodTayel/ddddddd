@@ -3,7 +3,7 @@
 > ⛔ **No implementation starts until you approve the architecture explicitly.** Durations are rough estimates for a team of 3–4 engineers and will be re-estimated after the decisions in doc 70 are made.
 
 ## Phase 0 — Decisions & spikes (1–2 weeks)
-- D1–D14 resolved (rev 3). Resolve D15–D19 and move ADRs to Accepted or Rejected. **Validate D1 against Tazkarti's real historical peaks first**, because several options are only needed above those peaks (review finding #20).
+- ✅ D1–D20 resolved and all ADRs accepted (2026-12-20). Remaining phase-0 inputs: the DC failure-domain layout (D16) and the app teams' framework (React Native or native, ADR-0017). **Validate D1 against Tazkarti's real historical peaks first**, because several options are only needed above those peaks (review finding #20).
 - **Spike 1:** Redis Lua enqueue/redeem scripts on one Valkey primary **on the Huawei DC Kubernetes nodes** (rev 3), plus a Fastify Front API skeleton. Two goals:
   - the **benchmark gate** (ADR-0004);
   - **measuring the per-room enqueue ceiling** (doc 40 §1.3).
@@ -24,8 +24,8 @@
   - **no-show compensation** (needed for N5);
   - pause/resume/end, a pause-aware validity window and max redirects;
   - 1 s PostgreSQL checkpoints and the outcome outbox.
-- Queue page SPA (AR/EN, RTL), polling, and an ETA based on the observed rate.
-- Admin API (NestJS) with a minimal UI: rooms, publish, live operations, audit.
+- Queue page SPA with **HeroUI v3** (React 19, Tailwind v4, Vite): AR/EN, RTL, light/dark, the states and animations in doc 45, polling, an ETA based on the observed rate, and the **≤ 150 KB gzip JS budget** enforced in CI.
+- Admin API (NestJS) and the **HeroUI admin console** (doc 45 §4): rooms, publish, live operations, audit.
 - PostgreSQL per-minute stats; Prometheus metrics; operator dashboard.
 - Load test at the design point; a game day (Redis failover, controller kill).
 - **Exit criteria:** the NFRs in doc 20; a shadow-mode run on a real on-sale (connector in log-only mode).

@@ -1,6 +1,6 @@
 # 00 — Executive Summary
 
-**Status:** research complete. Proposal **revision 3**: your answers to decisions D1–D14 are applied. **Awaiting your approval. No implementation has been done or will be done until you approve.**
+**Status:** research complete. **Architecture revision 3 approved on 2026-12-20**; decisions D1–D20 resolved. The product is named **Flowgate**; its UI uses **HeroUI** ([doc 45](45-ui-ux-design.md)). **No implementation has been done; it starts only on your explicit go-ahead.**
 
 ## What Queue-it is, architecturally
 
@@ -19,7 +19,7 @@ Queue-it is a **redirect-based, out-of-band waiting room**. It is not a proxy. I
   - **Regions:** eu-west-1, us-west-2, ap-northeast-1 and sa-east-1.
 - **Still unknown or our inference** (labelled with confidence in [doc 10](10-queue-it-architecture-reconstruction.md)): the DynamoDB schema, how numbers are generated, the exact safety-net formula, and DR for live queue state.
 
-## What we propose (TWR — Tazkarti Waiting Room)
+## What we propose: Flowgate, Tazkarti's own waiting room
 
 We keep Queue-it's proven principles and improve where the evidence shows weaknesses:
 
@@ -53,5 +53,6 @@ We keep Queue-it's proven principles and improve where the evidence shows weakne
 ## Where to start reviewing
 1. [doc 20](20-requirements-and-capacity.md): **confirm the scale assumptions**, because everything is sized from them.
 2. [doc 30](30-proposed-architecture.md) §4: the core admission algorithm.
-3. [doc 70](70-risks-unknowns-open-decisions.md) §1: your 14 decisions (recorded) and **5 new open questions (D15–D19)** raised by the on-prem choice.
+3. [doc 70](70-risks-unknowns-open-decisions.md) §1: all decisions D1–D20 (resolved).
+5. [doc 45](45-ui-ux-design.md): UI/UX design and HeroUI mockups.
 4. [ADRs](adr/README.md): approve, reject or amend each one.

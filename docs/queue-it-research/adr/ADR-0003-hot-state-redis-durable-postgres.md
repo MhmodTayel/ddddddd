@@ -1,5 +1,5 @@
 # ADR-0003 — Room-pinned Redis primaries for hot queue state; PostgreSQL as system of record (rev 3)
-**Status:** Proposed · **Date:** 2026-12-20
+**Status:** Accepted (architecture revision 3 approved 2026-12-20) · **Date:** 2026-12-20
 
 ## Context
 - Requirements: up to 50k atomic enqueues/s, sub-millisecond operations, sorted sets for the cohort, and per-room atomic scripts.
@@ -40,5 +40,5 @@ See doc 30 §7.1 for the comparison.
 
 ## Open questions
 - ✅ Resolved (rev 3): self-run Valkey/Redis + Sentinel on Kubernetes in the Huawei DC.
-- 🔶 Number of independent failure domains for the Sentinel quorum (D16).
+- Number of independent failure domains for the Sentinel quorum (D16).
 - Durability beyond asynchronous replication (AOF on replicas) to be measured in spike 4.

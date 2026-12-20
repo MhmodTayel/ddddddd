@@ -1,5 +1,5 @@
 # ADR-0008 — One connector core + adapters + conformance vectors; explicit fail policies
-**Status:** Proposed 🔶 · **Date:** 2026-12-20
+**Status:** Accepted (architecture revision 3 approved 2026-12-20) · **Date:** 2026-12-20
 
 ## Context
 The protected applications need minimal changes, and enforcement must happen server-side.
@@ -10,7 +10,7 @@ The protected applications need minimal changes, and enforcement must happen ser
 - The v5 "Direct Pass" path fails open; Verify Action fails closed. **CONFIRMED-CODE/DOC**.
 
 ## Proposed decision
-- Ship a pure-TypeScript `twr-connector-core` with adapters:
+- Ship a pure-TypeScript `flowgate-connector-core` with adapters:
   1. Fastify plugin and NestJS guard/middleware.
   2. Gateway (NGINX/OpenResty or a Node gateway).
   3. Edge worker.

@@ -1,5 +1,5 @@
 # ADR-0009 — Flow controller: single writer per room via fenced leases
-**Status:** Proposed · **Date:** 2026-12-20
+**Status:** Accepted (architecture revision 3 approved 2026-12-20) · **Date:** 2026-12-20
 
 ## Context
 θ must be monotonic and advanced exactly once per tick, even across many replicas and through failures.

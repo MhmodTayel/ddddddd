@@ -1,5 +1,5 @@
 # ADR-0013 — Messaging roles
-**Status:** Proposed · **Date:** 2026-12-20
+**Status:** Accepted (architecture revision 3 approved 2026-12-20) · **Date:** 2026-12-20
 
 ## Context
 The existing stack has RabbitMQ and BullMQ. The question is whether either belongs on the hot path.

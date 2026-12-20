@@ -1,5 +1,5 @@
 # ADR-0002 — Rate-based admission via a monotonic admission threshold
-**Status:** Proposed · **Date:** 2026-12-20
+**Status:** Accepted (architecture revision 3 approved 2026-12-20) · **Date:** 2026-12-20
 
 ## Context
 We need predictable origin load and accurate wait estimates. Admission also has to tolerate slightly stale reads across many nodes.

@@ -1,5 +1,5 @@
 # ADR-0010 — Versioned, signed config snapshots; pull + notify distribution
-**Status:** Proposed · **Date:** 2026-12-20
+**Status:** Accepted (architecture revision 3 approved 2026-12-20) · **Date:** 2026-12-20
 
 ## What Queue-it does
 - Integration config is versioned JSON pulled from `/status/integrationconfig/secure/{c}`: every 5 minutes in v3, or 60 s + 60 s stale-while-revalidate in v5.

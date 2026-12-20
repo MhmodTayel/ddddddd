@@ -1,5 +1,5 @@
 # ADR-0001 — Separate the data plane from the control plane
-**Status:** Proposed · **Date:** 2026-12-20
+**Status:** Accepted (architecture revision 3 approved 2026-12-20) · **Date:** 2026-12-20
 
 ## Context
 - Queue traffic is bursty and latency-critical: up to 50k enqueues/s, and 2M waiters.

@@ -1,5 +1,5 @@
 # ADR-0004 — Data-plane runtime
-**Status:** Proposed 🔶 · **Date:** 2026-12-20
+**Status:** Accepted (architecture revision 3 approved 2026-12-20) · **Date:** 2026-12-20
 
 ## Context
 - The Front API is the only CPU-heavy service: JSON, Ed25519 sign/verify, PoW verify, and one Redis round trip per request.

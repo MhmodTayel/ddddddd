@@ -1,5 +1,5 @@
 # ADR-0005 — Ed25519-signed tickets/admission tokens with key IDs; HMAC session cookie
-**Status:** Proposed · **Date:** 2026-12-20
+**Status:** Accepted (architecture revision 3 approved 2026-12-20) · **Date:** 2026-12-20
 
 ## Context
 Admission must be verifiable at the connector with no I/O. It must also be unforgeable, and its keys must be rotatable.

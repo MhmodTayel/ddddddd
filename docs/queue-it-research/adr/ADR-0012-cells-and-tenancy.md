@@ -1,5 +1,5 @@
 # ADR-0012 — Cell-based deployment; single-tenant now, SaaS-ready model
-**Status:** Proposed 🔶 · **Date:** 2026-12-20
+**Status:** Accepted (architecture revision 3 approved 2026-12-20) · **Date:** 2026-12-20
 
 ## What Queue-it does
 - Cell-based design: at least one dedicated subdomain and load-balancer entry per customer, and at least 3 segments per region. **CONFIRMED-DOC**.
@@ -11,4 +11,4 @@
 - The data model carries a `tenant_id` and a `cell_id` from day one. SaaS features (billing, tenant self-service) are not built.
 
 ## Decision needed from you
-- Is TWR **for Tazkarti only**, or will it be **offered to other businesses** later? This changes how much we invest in tenant isolation, per-tenant keys and domains, and quotas.
+- Is Flowgate **for Tazkarti only**, or will it be **offered to other businesses** later? This changes how much we invest in tenant isolation, per-tenant keys and domains, and quotas.

@@ -1,5 +1,5 @@
 # ADR-0007 — Pre-queue randomization via random sort keys assigned at entry
-**Status:** Proposed · **Date:** 2026-12-20
+**Status:** Accepted (architecture revision 3 approved 2026-12-20) · **Date:** 2026-12-20
 
 ## Context
 At sale start, arriving early must not be an advantage, because bots win timing races.

@@ -1,5 +1,5 @@
 # ADR-0011 — Analytics off the hot path
-**Status:** Proposed 🔶 · **Date:** 2026-12-20
+**Status:** Accepted (architecture revision 3 approved 2026-12-20) · **Date:** 2026-12-20
 
 ## What Queue-it does
 Kinesis → OpenSearch feeds real-time statistics; metrics are published per minute. **CONFIRMED-DOC/CODE**.

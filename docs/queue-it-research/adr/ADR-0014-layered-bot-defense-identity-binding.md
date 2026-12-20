@@ -1,5 +1,5 @@
 # ADR-0014 — Layered bot defence with identity-bound queue places
-**Status:** Proposed 🔶 · **Date:** 2026-12-20
+**Status:** Accepted (architecture revision 3 approved 2026-12-20) · **Date:** 2026-12-20
 
 ## What Queue-it does
 - Bot defences: Proof-of-Work, CAPTCHA (3 options), Traffic Access Rules (≤100), unique enqueue keys, invite-only rooms, IP binding, visitor-session linking, Verify Action, and Akamai Bot Manager integration. **CONFIRMED-DOC/CODE**.

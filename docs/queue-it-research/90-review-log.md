@@ -55,4 +55,16 @@ You answered D1–D14 plus three follow-ups. Changes made:
 
 New open questions: D15–D19. New risks: on-prem elasticity, self-run HA operations, Sentinel quorum, single site, mobile timeline (doc 70 §2).
 
-## Round 3 — Your approval (pending)
+## Round 3 — Approval, product name and UI (2026-12-20)
+
+- **You approved architecture revision 3.** All ADRs moved to Accepted.
+- **D15–D19 resolved** with the proposed defaults (doc 70 §1.2).
+- **Product name:** first "Gatra" (gate + traffic), then renamed by you to **Flowgate** the same day. Applied everywhere, including protocol identifiers: `flowgate:{R}:` Redis keys, `X-Flowgate-*` headers, `flowgate_token`, `flowgate_s_{rid}` cookie, `flowgate.*` events.
+- **UI:** HeroUI. I checked the official docs (heroui-inc/heroui repository, commit `d2fc264`) and npm (`@heroui/react@3.2.9`) and wrote **ADR-0017** and **doc 45**. Six mockups were rendered with the real components.
+- Findings from the docs that shaped the design:
+  - v3 needs React 19 + Tailwind v4;
+  - v3 removed `Navbar`;
+  - HeroUI Native has no progress components;
+  - the measured mockup bundle size led to a queue-page budget.
+
+## Round 4 — Implementation go-ahead (pending)

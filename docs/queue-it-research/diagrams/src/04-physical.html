@@ -17,8 +17,8 @@
 .pgp{background:#1971c2;color:#fff}.pgs{background:#fff;color:#1971c2;border:1px solid #1971c2}
 </style></head><body>
 <div id="canvas">
-<h1>TWR — Physical / Deployment Architecture</h1>
-<div class="sub">v1 target: Tazkarti on-prem Huawei data centre in Egypt · Kubernetes · Cloudflare edge · one cell · revision 3 (proposed, not approved) · 🔶 = open decision (D15–D18, doc 70)</div>
+<h1>Flowgate — Physical / Deployment Architecture</h1>
+<div class="sub">v1 target: Tazkarti on-prem Huawei data centre in Egypt · Kubernetes · Cloudflare edge · one cell · revision 3 (approved 2026-12-20) · 🔶 = open decision (D15–D18, doc 70)</div>
 
 <div class="top">
  <div class="box c-user" id="usr"><b>Visitors</b><small>browsers + native Tazkarti apps · up to 2M concurrent in one room</small></div><div class="ar">→</div>
@@ -43,7 +43,7 @@
   <div class="cell"><div class="box c-cp"><b>Ingester</b><small>Streams → stats</small></div><div class="box c-cp"><b>BullMQ workers</b><small>reports · archive</small></div></div>
 
   <div class="rh">Tazkarti workloads (existing)<small>connector embedded, no extra hop</small></div>
-  <div class="cell span3"><div class="box c-tz" id="tzk"><b>API gateway + TWR Connector · Booking / Checkout / Inventory · Tazkarti Auth</b><small>existing deployment, spread across failure domains · pulls signed integration config + JWKS, verifies tokens locally</small></div></div>
+  <div class="cell span3"><div class="box c-tz" id="tzk"><b>API gateway + Flowgate Connector · Booking / Checkout / Inventory · Tazkarti Auth</b><small>existing deployment, spread across failure domains · pulls signed integration config + JWKS, verifies tokens locally</small></div></div>
 
   <div class="rh">Valkey / Redis pool<small>self-run via operator · Sentinel ×3 (one per domain) · room-pinned</small></div>
   <div class="cell"><div class="box c-red db"><b>Redis A · shared rooms</b><span class="chip pri">primary</span> <span class="chip rep">sentinel</span></div><div class="box c-red db"><b>Redis B · mega room</b><span class="chip rep">replica</span></div></div>
@@ -56,7 +56,7 @@
   <div class="cell"><div class="box c-pg db"><b>Read replica</b><small>admin reports (optional)</small><span class="chip pgs">replica</span></div></div>
 
   <div class="rh">Messaging<small>existing Tazkarti cluster</small></div>
-  <div class="cell span3"><div class="box c-tz"><b>RabbitMQ cluster (3 nodes, quorum queues, one per failure domain)</b><small>event.soldout · order.completed → TWR control plane · TWR phase/stats events → Tazkarti</small></div></div>
+  <div class="cell span3"><div class="box c-tz"><b>RabbitMQ cluster (3 nodes, quorum queues, one per failure domain)</b><small>event.soldout · order.completed → Flowgate control plane · Flowgate phase/stats events → Tazkarti</small></div></div>
 
   <div class="rh">DC shared services<small>D18: confirm availability</small></div>
   <div class="cell span3">

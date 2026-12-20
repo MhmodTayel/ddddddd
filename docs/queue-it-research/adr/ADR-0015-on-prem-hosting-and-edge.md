@@ -1,12 +1,12 @@
 # ADR-0015 — On-premises Huawei DC on Kubernetes, Cloudflare at the edge, self-run Valkey/Sentinel
-**Status:** Proposed (your decisions D2, D3 and D-R recorded; D15–D18 still open) · **Date:** 2026-12-20
+**Status:** Accepted (architecture revision 3 approved 2026-12-20) · **Date:** 2026-12-20
 
 ## What Queue-it does
 - Runs on AWS in 4 regions with at least 3 AZs each, using managed services (DynamoDB, RDS PostgreSQL, ALB, SNS/SQS). **CONFIRMED-DOC** (doc 10).
 - That is a SaaS choice. It does not mean a waiting room needs a public cloud.
 
 ## Context
-- You decided (D2) that TWR runs on **Kubernetes in Tazkarti's on-premises Huawei data centre in Egypt**.
+- You decided (D2) that Flowgate runs on **Kubernetes in Tazkarti's on-premises Huawei data centre in Egypt**.
 - Tazkarti has **no CDN today** (D3). You chose **Cloudflare**.
 - There is no managed Redis on-prem. You chose **Valkey/Redis + Sentinel on Kubernetes**.
 
@@ -49,4 +49,4 @@
 - **−** Without a DR site (D15), a full DC outage stops every queue. Rooms fail closed behind a static Cloudflare page, and signed tickets keep visitors' places.
 
 ## Open questions
-- 🔶 D15 DR site · D16 failure domains · D17 Cloudflare plan and origin connection · D18 node headroom, uplink bandwidth, HSM, object storage.
+- D15 DR site · D16 failure domains · D17 Cloudflare plan and origin connection · D18 node headroom, uplink bandwidth, HSM, object storage.

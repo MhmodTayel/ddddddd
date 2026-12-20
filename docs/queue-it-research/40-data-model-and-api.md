@@ -8,29 +8,29 @@
 - Every room is **pinned to one Redis primary**: a self-run Valkey/Redis instance with a replica in another failure domain and Sentinel failover (rev 3, ADR-0015), not Redis Cluster.
 - All of a room's keys, including its per-visitor keys, live on that instance. Enqueue and redeem are therefore each **one atomic multi-key Lua call**.
 - Analytics streams live on a **separate** instance.
-- Keys are prefixed `twr:{R}:` (R = room ID) for readability. Should we ever move to Redis Cluster, the `{R}` hash tag keeps them co-located.
+- Keys are prefixed `flowgate:{R}:` (R = room ID) for readability. Should we ever move to Redis Cluster, the `{R}` hash tag keeps them co-located.
 
 ### 1.1 Room keys
 
 | Key | Type | Content |
 |---|---|---|
-| `twr:{R}:state` | Hash | `phase` (idle/pre/queue/paused/post/dormant), `theta` (int64), `admittedCohort`, `admittedSeq`, `cohortN`, `redeemed`, `cancelled`, `outflowEff`, `cfgVersion`, `epoch`, `t0At`, `lastResumeAt`, `pausedTotalMs`, `updatedAt` |
-| `twr:{R}:lease` | String (PX 3000) | `controllerId:epoch`. The epoch comes from a PostgreSQL sequence. Written with `WAIT 1`. |
-| `twr:{R}:seq` | String (int) | **Dense** FIFO counter (`INCR` inside the enqueue Lua; no leasing) |
-| `twr:{R}:cohort` | ZSET | member `qid`, score `k` (integer in [0, 2^53), exact in a double). Frozen atomically by `phase=queue`. |
-| `twr:{R}:thetalog` | ZSET | member = tick timestamp (ms), score = θ. Trimmed to 2 × validity. |
-| `twr:{R}:bucket` | Hash | `tokens`, `cap`, `refilledAt`. Redeem token bucket; refilled by the controller and consumed by the redeem Lua. |
-| `twr:{R}:inflow` | Hash | `{podId}:{sec}` → count, flushed by pods every second; summed by the controller (safety net) |
-| `twr:{R}:pow:{nonce}` | String (TTL = challenge expiry) | Single-use PoW challenges (`SET NX`) |
+| `flowgate:{R}:state` | Hash | `phase` (idle/pre/queue/paused/post/dormant), `theta` (int64), `admittedCohort`, `admittedSeq`, `cohortN`, `redeemed`, `cancelled`, `outflowEff`, `cfgVersion`, `epoch`, `t0At`, `lastResumeAt`, `pausedTotalMs`, `updatedAt` |
+| `flowgate:{R}:lease` | String (PX 3000) | `controllerId:epoch`. The epoch comes from a PostgreSQL sequence. Written with `WAIT 1`. |
+| `flowgate:{R}:seq` | String (int) | **Dense** FIFO counter (`INCR` inside the enqueue Lua; no leasing) |
+| `flowgate:{R}:cohort` | ZSET | member `qid`, score `k` (integer in [0, 2^53), exact in a double). Frozen atomically by `phase=queue`. |
+| `flowgate:{R}:thetalog` | ZSET | member = tick timestamp (ms), score = θ. Trimmed to 2 × validity. |
+| `flowgate:{R}:bucket` | Hash | `tokens`, `cap`, `refilledAt`. Redeem token bucket; refilled by the controller and consumed by the redeem Lua. |
+| `flowgate:{R}:inflow` | Hash | `{podId}:{sec}` → count, flushed by pods every second; summed by the controller (safety net) |
+| `flowgate:{R}:pow:{nonce}` | String (TTL = challenge expiry) | Single-use PoW challenges (`SET NX`) |
 
 ### 1.2 Visitor keys (same instance as the room)
 
 | Key | Type | TTL | Content |
 |---|---|---|---|
-| `twr:{R}:q:{qid}` | Hash | room end + 24 h | `k`, `ph` (pre/q), `enqAt`, `status` (waiting/redeemed/cancelled/blocked/completed), `redirects`, `idh`, `iph`, `tgt` |
-| `twr:{R}:jti:{jti}` | String | token `exp` + 60 s | Single-use admission consumption (`SET NX`), optional per room |
+| `flowgate:{R}:q:{qid}` | Hash | room end + 24 h | `k`, `ph` (pre/q), `enqAt`, `status` (waiting/redeemed/cancelled/blocked/completed), `redirects`, `idh`, `iph`, `tgt` |
+| `flowgate:{R}:jti:{jti}` | String | token `exp` + 60 s | Single-use admission consumption (`SET NX`), optional per room |
 
-**Identity dedupe needs no separate key.** For identified visitors, `qid = base64url(HMAC(roomSecret, R‖idh))[0..22]`, so `HSETNX twr:{R}:q:{qid}` *is* the dedupe. This makes retries idempotent and means an item can be rebuilt from a ticket.
+**Identity dedupe needs no separate key.** For identified visitors, `qid = base64url(HMAC(roomSecret, R‖idh))[0..22]`, so `HSETNX flowgate:{R}:q:{qid}` *is* the dedupe. This makes retries idempotent and means an item can be rebuilt from a ticket.
 
 ### 1.3 Capacity per room instance
 - **Memory:** about 300 B per visitor in the item hash, plus about 80 B in the cohort ZSET. 2M visitors ≈ 0.8 GB, under 2 GB with overhead.
@@ -91,7 +91,7 @@ queue_item_archive(room_id, qid, k, enq_at, redeemed_at, status, redirects, idh,
 
 All signed artefacts are **JWS compact, `alg: EdDSA` (Ed25519)**, with header `{alg, kid, typ}`. Verifiers **allowlist `alg` and `typ`** (no alg confusion). Claim names are kept short to save bytes.
 
-### 3.1 Queue ticket (`typ: twr-ticket+jws`), held by the queue page
+### 3.1 Queue ticket (`typ: flowgate-ticket+jws`), held by the queue page
 
 | Claim | Meaning |
 |---|---|
@@ -106,7 +106,7 @@ All signed artefacts are **JWS compact, `alg: EdDSA` (Ed25519)**, with header `{
 | `iph` | optional: HMAC(ipPepper, /24 or /64 prefix), for soft IP binding |
 | `ph` | phase at enqueue (`pre` or `q`) |
 
-### 3.2 Admission token (`typ: twr-adm+jws`), carried to the target as `?twr_token=`
+### 3.2 Admission token (`typ: flowgate-adm+jws`), carried to the target as `?flowgate_token=`
 
 | Claim | Meaning |
 |---|---|
@@ -120,7 +120,7 @@ All signed artefacts are **JWS compact, `alg: EdDSA` (Ed25519)**, with header `{
 | `iph?` | IP-prefix hash (optional) |
 | `jti` | Unique ID. In rooms with `singleUseAdmission`, the connector consumes it **once** through `POST /v1/admissions/{jti}/consume` (a `SET NX` on the room instance), so a copied URL is useless. A per-pod LRU alone would only be best-effort. |
 
-### 3.3 Connector session cookie `twr_s_{rid}`
+### 3.3 Connector session cookie `flowgate_s_{rid}`
 - Value: `v1.{kid}.{rid}.{qid}.{iatSec}.{sv}.{sm}.{rt}.{idh?}.{mac}`
 - `mac = HMAC-SHA256(integrationKey[kid], all preceding fields)`, compared in constant time.
 - Attributes: `Secure; HttpOnly; SameSite=Lax; Path=/; Domain=<configured>`. Lifetime is enforced server-side as `iat + sv` (fixed), or re-issued on activity (sliding).
@@ -145,7 +145,7 @@ All signed artefacts are **JWS compact, `alg: EdDSA` (Ed25519)**, with header `{
   "message": null               // operator broadcast (localized keys)
 }
 ```
-The whole document is delivered as a **JWS** (`typ: twr-state+jws`, Ed25519). The SPA **must verify** it with the pinned key before acting on θ.
+The whole document is delivered as a **JWS** (`typ: flowgate-state+jws`, Ed25519). The SPA **must verify** it with the pinned key before acting on θ.
 
 **CDN rules:**
 - Cache key = **path only** (query strings stripped).
@@ -166,24 +166,24 @@ The base URL is `https://queue.tazkarti.com` (🔶 domain). JSON everywhere. Err
 
 | Method & path | Request | Response | Notes |
 |---|---|---|---|
-| `POST /v1/rooms/{rid}/challenge` | `{}` | `{challenge: JWS{rid, nonce, ipp (IP-prefix hash), diff, exp}, algo:"scrypt-lz"}` | Memory-hard PoW. Difficulty adapts to room load and IP reputation. Single use via `twr:{R}:pow:{nonce}`. |
+| `POST /v1/rooms/{rid}/challenge` | `{}` | `{challenge: JWS{rid, nonce, ipp (IP-prefix hash), diff, exp}, algo:"scrypt-lz"}` | Memory-hard PoW. Difficulty adapts to room load and IP reputation. Single use via `flowgate:{R}:pow:{nonce}`. |
 | `POST /v1/rooms/{rid}/enqueue` | `{challenge, solution, captchaToken? (risk-based only), target: signedTargetRef, idempotencyKey, locale?}` + `Authorization: Bearer <tazkarti JWT>?` | `201 {ticket, qid, phase, stateUrl}`, or `200` with the existing ticket (idempotent). **`k` is never returned in plaintext before T0.** | 403 `ROOM_REQUIRES_LOGIN`, `CHALLENGE_FAILED`, `BLOCKED_BY_RULE`; 409 `ALREADY_IN_QUEUE` (returns the existing ticket); 410 `ROOM_ENDED`; 429 |
 | `GET /v1/rooms/{rid}/state` | — | Room state document (§3.4) | CDN-cached |
-| `GET /v1/rooms/{rid}/tickets/{qid}` | `X-TWR-Ticket` header | `{exactUsersAhead, status}` | Rate-limited to 1 request per 30 s per qid |
+| `GET /v1/rooms/{rid}/tickets/{qid}` | `X-Flowgate-Ticket` header | `{exactUsersAhead, status}` | Rate-limited to 1 request per 30 s per qid |
 | `POST /v1/rooms/{rid}/redeem` | `{ticket}` | `200 {redirectUrl, admissionToken, expiresIn}` | 425 `NOT_YET_ELIGIBLE` or `RATE_LIMITED` + `Retry-After` (bucket empty), 410 `ELIGIBILITY_EXPIRED` (re-queue), 429 `MAX_REDIRECTS`, 423 `ROOM_PAUSED`, 403 `CANCELLED` |
 | `POST /v1/admissions/{jti}/consume` | Connector; HMAC-signed request | `204` the first time, `409 ALREADY_USED` after that | Optional per room (`singleUseAdmission`) |
-| `POST /v1/rooms/{rid}/try-pass` | server-to-server; `X-TWR-Integration-Key` + HMAC request signature; `{clientIpHash, ua, url}` | `{decision: "pass", admissionToken}` or `{decision: "queue", queueUrl}` | Safety-net rooms |
+| `POST /v1/rooms/{rid}/try-pass` | server-to-server; `X-Flowgate-Integration-Key` + HMAC request signature; `{clientIpHash, ua, url}` | `{decision: "pass", admissionToken}` or `{decision: "queue", queueUrl}` | Safety-net rooms |
 | `POST /v1/rooms/{rid}/tickets/{qid}/cancel` | ticket, or internal service authentication | `204` | Leave the queue, or after-purchase cancel |
-| `GET /.well-known/twr-jwks.json` | — | JWKS | Cached 1 h by connectors |
+| `GET /.well-known/flowgate-jwks.json` | — | JWKS | Cached 1 h by connectors |
 | `GET /v1/integrations/{iid}/config` | `Authorization: Bearer <integration read key>`; `If-None-Match` | Signed integration config snapshot | Also mirrored to the CDN or object storage |
 
 **Connector ↔ client protocol (AJAX/SPA/mobile, parity with Queue-it):**
-- Request header `X-TWR-Ajax: <current page URL>`.
-- When the visitor must queue, the connector returns `200` with `X-TWR-Redirect: <queue URL>` and `Access-Control-Expose-Headers: X-TWR-Redirect`.
+- Request header `X-Flowgate-Ajax: <current page URL>`.
+- When the visitor must queue, the connector returns `200` with `X-Flowgate-Redirect: <queue URL>` and `Access-Control-Expose-Headers: X-Flowgate-Redirect`.
 - **Mobile apps (rev 3, D12, ADR-0016): native queue screens, no WebView.**
-  - A protected Tazkarti API called by the app gets `403` with `X-TWR-Queue: {rid}` and a JSON body `{code: "QUEUE_REQUIRED", rid, enqueueUrl}`; the app then opens its native queue screen.
+  - A protected Tazkarti API called by the app gets `403` with `X-Flowgate-Queue: {rid}` and a JSON body `{code: "QUEUE_REQUIRED", rid, enqueueUrl}`; the app then opens its native queue screen.
   - The app calls the same Front API (`challenge` or attestation, `enqueue`, `state`, `redeem`) directly, stores the ticket in the Keychain / Android Keystore, and polls the Cloudflare-cached `/state`.
-  - After `redeem` it retries the API call with `X-TWR-Token: <admission token>`. The connector verifies it and returns `X-TWR-Session: <HMAC session token>`, which the app sends on later calls instead of a cookie.
+  - After `redeem` it retries the API call with `X-Flowgate-Token: <admission token>`. The connector verifies it and returns `X-Flowgate-Session: <HMAC session token>`, which the app sends on later calls instead of a cookie.
   - No deep links or custom URL schemes are needed, because the token never leaves the app.
 - **Double-queue exemption (F15):** an integration rule can list linked rooms. A valid session cookie for room A counts as a pass for room B (`rt=exempt`), evaluated in the connector.
 
@@ -205,4 +205,4 @@ The base path is `/admin/v1`. Authentication is Tazkarti SSO (OIDC) for humans a
 | `POST /keys/rotate?purpose=` | Key rotation workflow |
 | `GET /audit` | Audit log |
 
-**Internal events (RabbitMQ, exchange `twr`):** `twr.room.published`, `twr.room.phase_changed`, `twr.room.stats.minute`. TWR consumes `tazkarti.event.soldout`, `tazkarti.order.completed` and `tazkarti.checkout.health`.
+**Internal events (RabbitMQ, exchange `flowgate`):** `flowgate.room.published`, `flowgate.room.phase_changed`, `flowgate.room.stats.minute`. Flowgate consumes `tazkarti.event.soldout`, `tazkarti.order.completed` and `tazkarti.checkout.health`.

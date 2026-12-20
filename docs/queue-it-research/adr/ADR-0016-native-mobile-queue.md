@@ -1,5 +1,5 @@
 # ADR-0016 — Native mobile queue screens over the same Front API
-**Status:** Proposed (your decision D12 recorded; D19 open) · **Date:** 2026-12-20
+**Status:** Accepted (architecture revision 3 approved 2026-12-20) · **Date:** 2026-12-20
 
 ## What Queue-it does
 - Mobile SDKs (iOS/Android) open the queue page in a **WebView**, using `tryPass` / enqueue APIs. They intercept the navigation back to the target to extract `queueittoken`. **CONFIRMED-CODE** (doc 10, research 01).
@@ -11,12 +11,12 @@
 ## Decision
 - **No separate mobile backend.** The app talks to the same Front API endpoints as the web queue page (doc 40 §4).
 - **Flow:**
-  1. A protected Tazkarti API returns `403` with `X-TWR-Queue: {rid}` and `{code: "QUEUE_REQUIRED", rid, enqueueUrl}`. The connector answers this way for API clients instead of a 302.
+  1. A protected Tazkarti API returns `403` with `X-Flowgate-Queue: {rid}` and `{code: "QUEUE_REQUIRED", rid, enqueueUrl}`. The connector answers this way for API clients instead of a 302.
   2. The app opens its native queue screen. It calls `challenge` (or sends an attestation, D19) and then `enqueue`, with the Tazkarti JWT for hot rooms (D6).
   3. It stores the signed ticket in the **Keychain / Android Keystore**, so the place survives an app restart.
   4. It polls the **Cloudflare-cached `/state`** at the server-directed interval and computes eligibility and ETA locally, as the web page does.
-  5. It calls `redeem` and then retries the original API with `X-TWR-Token`.
-  6. The connector returns `X-TWR-Session`, an HMAC session token. The app sends it instead of a cookie.
+  5. It calls `redeem` and then retries the original API with `X-Flowgate-Token`.
+  6. The connector returns `X-Flowgate-Session`, an HMAC session token. The app sends it instead of a cookie.
 - The token never leaves the app, so **no deep links or custom URL schemes** are needed. This removes a hijacking risk.
 - Native UI: AR/EN with RTL, pre-queue countdown, "your place is drawn at the start" (D10), and a phase-3 push hook (D13).
 

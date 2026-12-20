@@ -1,5 +1,7 @@
 # 70 — Risks, Unknowns & Open Decisions
 
+> **Architecture revision 3 approved on 2026-12-20.** All decisions D1–D20 are resolved. Implementation still needs a separate go-ahead.
+
 ## 1. Decisions (rev 3: answered by you on 2026-12-20)
 
 ### 1.1 Decided
@@ -22,15 +24,16 @@
 | D14 | CAPTCHA | **Cloudflare Turnstile** (risk-based only) | Unchanged |
 | D-R | Redis on-prem | **Valkey/Redis + Sentinel on Kubernetes** | ADR-0003 rev 3 and ADR-0015 |
 
-### 1.2 Still open (🔶): new questions raised by the on-prem decision
+### 1.2 Resolved after approval (rev 3, 2026-12-20): you accepted the proposed defaults
 
-| # | Question | Why it matters | My default until you decide |
+| # | Question | Decision | Follow-up |
 |---|---|---|---|
-| D15 | **DR site** (you answered "not decided yet") | Region-level RTO; where the PostgreSQL async replica lives | Design stays DR-ready (checkpoint + ticket rebuild, doc 60 §1.2) but v1 ships **single-site** with a documented RTO for a full DC outage |
-| D16 | **Failure domains inside the Huawei DC** (racks / halls / power feeds; you will check) | Sentinel and PostgreSQL quorum need 3 independent failure domains; replicas must not share one | Assume **3 racks on separate power feeds** as "zones"; with only 2, put a third Sentinel / quorum witness in another building or site |
-| D17 | **Cloudflare plan and origin connection** | A 1 s edge TTL for `/state` and advanced rate limiting depend on the plan tier (to verify with Cloudflare; my recollection is Business/Enterprise for TTLs under 1 h); the origin must accept traffic only from Cloudflare | Enterprise trial during spike 2; origin via **Cloudflare Tunnel** or IP allowlist + Authenticated Origin Pulls (mTLS) |
-| D18 | **On-prem capacity and platform services** | No elastic scale: node headroom for 2M-waiter events, DC uplink bandwidth for the enqueue burst (estimate ≤ 1 Gbps at the origin, to be measured), and whether the DC has an HSM/KMS and S3-compatible object storage | Dedicated node pool sized for the peak + 50%; Vault (with HSM if available) for keys; MinIO or Huawei OceanStor (S3) for snapshot mirrors and archives |
-| D19 | **Mobile abuse controls** | Memory-hard PoW is costly on low-end phones; native apps can prove they are genuine | App attestation (Google Play Integrity, Apple App Attest) plus login for hot rooms; lighter PoW for attested apps |
+| D15 | DR site | **v1 ships single-site, DR-ready.** Checkpoints, signed tickets and the restore procedure (doc 60 §1.2) are built in v1; a warm-standby site is added later | Revisit before the first on-sale above 1M expected waiters, or when a second site becomes available |
+| D16 | Failure domains in the DC | **Design for 3 independent failure domains** (racks on separate power feeds). If the DC has only 2, a third Sentinel / PostgreSQL witness runs in another building or site | You confirm the actual layout with the DC team before phase 1 load tests |
+| D17 | Cloudflare plan and origin | **Cloudflare Enterprise** (or the lowest plan that allows a 1 s edge TTL and the needed rate limiting, confirmed in spike 2); origin reached through **Cloudflare Tunnel**, with an IP allowlist + Authenticated Origin Pulls as the fallback | Spike 2 confirms the plan features |
+| D18 | On-prem capacity and platform services | **Dedicated data-plane node pool sized for peak + 50 %**; **Vault** (with HSM if the DC has one); **MinIO** (or OceanStor if already available) for S3-compatible storage | Spike 5 measures node headroom, uplink and ingress throughput |
+| D19 | Mobile abuse controls | **App attestation** (Google Play Integrity, Apple App Attest) + login for hot rooms; **lower PoW difficulty** for attested apps | Shared with the app teams with ADR-0016 |
+| D20 | UI stack and product name | **Product name: Flowgate** (first chosen as "Gatra", renamed to Flowgate the same day). **UI: HeroUI v3** for the web queue page and admin console; **HeroUI Native** for the native queue screens if the apps are built with React Native / Expo | ADR-0017, doc 45 |
 
 ## 2. Architectural risks
 
@@ -42,7 +45,7 @@
 | Node.js tail latency under burst | M | M | Benchmark gate; Go fallback (ADR-0004) |
 | The CDN caches `/state` incorrectly (too long or per-user variance) | L | H | Single cache key per room; `max-age=1`; signed state with version; tests |
 | Clock skew between controller and Front API nodes affects the validity window | L | M | Controller timestamps are used everywhere (thetalog); NTP; tolerance margins |
-| Bots with valid Tazkarti accounts (account farms) | H | H | Account-creation hardening (outside TWR); PoW and CAPTCHA; analytics; per-identity limits |
+| Bots with valid Tazkarti accounts (account farms) | H | H | Account-creation hardening (outside Flowgate); PoW and CAPTCHA; analytics; per-identity limits |
 | Over-admission | L | M | The redeem token bucket hard-caps admissions regardless of θ or compensation |
 | Connector coverage gaps (an unprotected route lets visitors skip the queue) | M | H | Route-coverage test in CI; deny-by-default trigger on booking paths |
 | Operational complexity (new controller, cells) | M | M | Runbooks, game days, phased rollout behind a feature flag |

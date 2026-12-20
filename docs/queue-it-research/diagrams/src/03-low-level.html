@@ -22,17 +22,17 @@ td.arw{width:22px;border-left:none;border-right:none;text-align:center;color:#3e
 .kv div:nth-child(odd){font-family:Consolas,monospace;font-size:11.5px;font-weight:700}
 </style></head><body>
 <div id="canvas">
-<h1>TWR — Low-Level Architecture</h1>
-<div class="sub">Components, endpoints, atomic Redis scripts, keys and tables · revision 3 (proposed, not approved) · names match docs 30 and 40</div>
+<h1>Flowgate — Low-Level Architecture</h1>
+<div class="sub">Components, endpoints, atomic Redis scripts, keys and tables · revision 3 (approved 2026-12-20) · names match docs 30 and 40</div>
 
-<div class="sec z-tz" style="border-color:#d0bfff"><div class="zt">A · TWR Connector — runs inside Tazkarti apps as Fastify / NestJS middleware (D4) · zero network calls on the hot path</div>
+<div class="sec z-tz" style="border-color:#d0bfff"><div class="zt">A · Flowgate Connector — runs inside Tazkarti apps as Fastify / NestJS middleware (D4) · zero network calls on the hot path</div>
  <div class="pipe">
   <div class="box c-tz"><b>1 · Match triggers</b><small>signed integration config, pulled every 60 s<br><span class="mono">GET /v1/integrations/{iid}/config</span> (ETag)<br>no match → pass through</small></div><div class="ar">→</div>
-  <div class="box c-tz"><b>2 · Session cookie?</b><small><span class="mono">twr_s_{rid}</span> HMAC, fixed / sliding<br>valid → <b style="display:inline">pass</b></small></div><div class="ar">→</div>
-  <div class="box c-tz"><b>3 · <span class="mono">?twr_token</span> present?</b><small>verify Ed25519 with cached JWKS (<span class="mono">kid</span>)<br>check <span class="mono">rid · tgt · exp ≤ 120 s</span><br><span class="mono">idh</span> = hash(logged-in user)</small></div><div class="ar">→</div>
+  <div class="box c-tz"><b>2 · Session cookie?</b><small><span class="mono">flowgate_s_{rid}</span> HMAC, fixed / sliding<br>valid → <b style="display:inline">pass</b></small></div><div class="ar">→</div>
+  <div class="box c-tz"><b>3 · <span class="mono">?flowgate_token</span> present?</b><small>verify Ed25519 with cached JWKS (<span class="mono">kid</span>)<br>check <span class="mono">rid · tgt · exp ≤ 120 s</span><br><span class="mono">idh</span> = hash(logged-in user)</small></div><div class="ar">→</div>
   <div class="box c-tz"><b>4 · Single-use (optional)</b><small><span class="mono">POST /v1/admissions/{jti}/consume</span><br>204 first time · 409 replay</small></div><div class="ar">→</div>
-  <div class="box c-tz"><b>5 · Admit</b><small>set <span class="mono">twr_s_{rid}</span>, strip token (302 to clean URL), pass to Booking</small></div><div class="ar">⇢</div>
-  <div class="box c-user"><b>else · Send to queue</b><small>302 → <span class="mono">queue.tazkarti.com/{rid}?t=signedTarget</span><br>AJAX: 200 + <span class="mono">X-TWR-Redirect</span><br>native app API: 403 + <span class="mono">X-TWR-Queue</span></small></div>
+  <div class="box c-tz"><b>5 · Admit</b><small>set <span class="mono">flowgate_s_{rid}</span>, strip token (302 to clean URL), pass to Booking</small></div><div class="ar">⇢</div>
+  <div class="box c-user"><b>else · Send to queue</b><small>302 → <span class="mono">queue.tazkarti.com/{rid}?t=signedTarget</span><br>AJAX: 200 + <span class="mono">X-Flowgate-Redirect</span><br>native app API: 403 + <span class="mono">X-Flowgate-Queue</span></small></div>
  </div>
  <div class="out"><span class="tag">Dormant safety-net rooms only: <span class="mono">POST /try-pass</span> with 3 s timeout → <b>fail open</b></span><span class="tag">Active rooms: Front API unreachable → <b>fail closed</b> (stay queued)</span></div>
 </div>
@@ -40,11 +40,11 @@ td.arw{width:22px;border-left:none;border-right:none;text-align:center;color:#3e
 <div class="sec z-dp"><div class="zt">B · Front API — stateless Fastify pods · per request: verify signature (no I/O) → one atomic Lua call on the room's Redis → sign response</div>
 <table class="ep">
 <tr><th>Endpoint</th><th></th><th>Front API logic (no shared state)</th><th></th><th>Atomic Lua on room Redis (single EVALSHA)</th><th></th><th>Keys touched</th><th></th><th>Result · side effects</th></tr>
-<tr><td><b>POST /v1/rooms/{rid}/challenge</b></td><td class="arw">→</td><td>difficulty from room load + IP reputation</td><td class="arw">→</td><td><span class="mono">SET NX</span> nonce with TTL</td><td class="arw">→</td><td><span class="k">twr:{R}:pow:{nonce}</span></td><td class="arw">→</td><td>JWS challenge, memory-hard (scrypt)</td></tr>
+<tr><td><b>POST /v1/rooms/{rid}/challenge</b></td><td class="arw">→</td><td>difficulty from room load + IP reputation</td><td class="arw">→</td><td><span class="mono">SET NX</span> nonce with TTL</td><td class="arw">→</td><td><span class="k">flowgate:{R}:pow:{nonce}</span></td><td class="arw">→</td><td>JWS challenge, memory-hard (scrypt)</td></tr>
 <tr><td><b>POST /v1/rooms/{rid}/enqueue</b></td><td class="arw">→</td><td>verify PoW · risk-based CAPTCHA · Tazkarti JWT → <span class="mono">idh</span><br><span class="mono">qid = HMAC(roomSecret, R‖idh)</span> · CSPRNG <span class="mono">k</span></td><td class="arw">→</td><td><b>enqueue.lua</b>: <span class="mono">DEL pow</span> (single use) · check phase · <span class="mono">HSETNX</span> item (dedupe)<br>pre: <span class="mono">ZADD cohort k</span> · queue: <span class="mono">k = 2^53 + INCR seq</span></td><td class="arw">→</td><td><span class="k">state</span> <span class="k">q:{qid}</span> <span class="k">cohort</span> <span class="k">seq</span> <span class="k">pow:{nonce}</span></td><td class="arw">→</td><td>201 ticket JWS (pre-queue: <span class="mono">enc(k)</span> under room reveal key) · 409 returns existing ticket · event → Streams</td></tr>
 <tr><td><b>GET /v1/rooms/{rid}/state</b></td><td class="arw">→</td><td>served from in-pod cache (pub/sub refresh)<br><b>Cloudflare TTL 1 s, cache key = path only</b></td><td class="arw">→</td><td>none (controller pre-signed it)</td><td class="arw">→</td><td><span class="k">state</span> (read by controller)</td><td class="arw">→</td><td>JWS {phase, θ, rates, counts, <span class="mono">pollAfterSec</span>, revealKey after T0}</td></tr>
 <tr><td><b>POST /v1/rooms/{rid}/redeem</b></td><td class="arw">→</td><td>verify ticket JWS + room · 0–3 s client jitter</td><td class="arw">→</td><td><b>redeem.lua</b>: phase not paused/ended · item ≡ ticket · <span class="mono">k ≤ θ</span> · validity from thetalog vs <span class="mono">TIME</span> · status · redirects &lt; max · <b>take 1 bucket token</b> · <span class="mono">HINCRBY redirects</span></td><td class="arw">→</td><td><span class="k">state</span> <span class="k">q:{qid}</span> <span class="k">cohort</span> <span class="k">thetalog</span> <span class="k">bucket</span></td><td class="arw">→</td><td>200 admission token (Ed25519, <span class="mono">jti</span>, exp ≤ 120 s) · 425 + Retry-After · 410 expired · 423 paused · outcome → PG outbox</td></tr>
-<tr><td><b>POST /v1/admissions/{jti}/consume</b></td><td class="arw">→</td><td>HMAC-signed connector request</td><td class="arw">→</td><td><span class="mono">SET NX EX</span></td><td class="arw">→</td><td><span class="k">twr:{R}:jti:{jti}</span></td><td class="arw">→</td><td>204 / 409 ALREADY_USED</td></tr>
+<tr><td><b>POST /v1/admissions/{jti}/consume</b></td><td class="arw">→</td><td>HMAC-signed connector request</td><td class="arw">→</td><td><span class="mono">SET NX EX</span></td><td class="arw">→</td><td><span class="k">flowgate:{R}:jti:{jti}</span></td><td class="arw">→</td><td>204 / 409 ALREADY_USED</td></tr>
 <tr><td><b>POST /v1/rooms/{rid}/try-pass</b></td><td class="arw">→</td><td>integration key + HMAC signature</td><td class="arw">→</td><td>read phase · <span class="mono">HINCRBY inflow {pod}:{sec}</span> (batched 1 s)</td><td class="arw">→</td><td><span class="k">state</span> <span class="k">inflow</span></td><td class="arw">→</td><td><span class="mono">{decision: pass, admissionToken}</span> or <span class="mono">{queue, queueUrl}</span></td></tr>
 <tr><td><b>POST …/tickets/{qid}/cancel</b> · <b>GET …/tickets/{qid}</b></td><td class="arw">→</td><td>ticket or service auth · exact rank 1 req / 30 s</td><td class="arw">→</td><td><span class="mono">HSET status=cancelled</span> · <span class="mono">ZREVRANK</span>-style count</td><td class="arw">→</td><td><span class="k">q:{qid}</span> <span class="k">cohort</span></td><td class="arw">→</td><td>204 · <span class="mono">{exactUsersAhead}</span></td></tr>
 </table>
@@ -52,7 +52,7 @@ td.arw{width:22px;border-left:none;border-right:none;text-align:center;color:#3e
 
 <div class="sec z-dp"><div class="zt">C · Flow Controller — leased single writer per room · tick every 1 s (250 ms – 5 s) · replicas ×3 spread rooms</div>
  <div class="pipe">
-  <div class="box c-dp"><b>0 · Lease</b><small><span class="mono">SET twr:{R}:lease NX PX 3000</span> + <span class="mono">WAIT 1</span><br>epoch = PG sequence (fencing)</small></div><div class="ar">→</div>
+  <div class="box c-dp"><b>0 · Lease</b><small><span class="mono">SET flowgate:{R}:lease NX PX 3000</span> + <span class="mono">WAIT 1</span><br>epoch = PG sequence (fencing)</small></div><div class="ar">→</div>
   <div class="box c-dp"><b>1 · Read inputs</b><small>config snapshot · counters · <span class="mono">TIME</span><br>checkout health · inflow</small></div><div class="ar">→</div>
   <div class="box c-dp"><b>2 · Phase transitions</b><small>idle → pre → <b style="display:inline">queue (T0)</b> → post<br>pause / resume recorded</small></div><div class="ar">→</div>
   <div class="box c-dp"><b>3 · Eligibility advance</b><small>outflow/60 × Δt + no-show comp.<br>× AIMD factor (dynamic)</small></div><div class="ar">→</div>
@@ -65,16 +65,16 @@ td.arw{width:22px;border-left:none;border-right:none;text-align:center;color:#3e
 <div class="grid2">
  <div class="sec z-red" style="margin-bottom:0"><div class="zt">D · Room Redis — self-run Valkey primary + replica per room instance, Sentinel failover</div>
   <div class="kv">
-   <div>twr:{R}:state</div><div>Hash: phase, θ, admittedCohort/Seq, cohortN, redeemed, cfgVersion, epoch, t0At, lastResumeAt, pausedTotalMs</div>
-   <div>twr:{R}:lease</div><div>String PX 3000 — controllerId:epoch</div>
-   <div>twr:{R}:seq</div><div>dense FIFO counter (INCR in enqueue.lua)</div>
-   <div>twr:{R}:cohort</div><div>ZSET qid → k ∈ [0, 2^53), frozen at T0</div>
-   <div>twr:{R}:thetalog</div><div>ZSET tick-ms → θ, trimmed to 2× validity</div>
-   <div>twr:{R}:bucket</div><div>Hash tokens · cap · refilledAt (hard cap)</div>
-   <div>twr:{R}:inflow</div><div>Hash {pod}:{sec} → count (safety-net)</div>
-   <div>twr:{R}:q:{qid}</div><div>Hash k, ph, enqAt, status, redirects, idh, iph, tgt</div>
-   <div>twr:{R}:pow:{nonce}</div><div>single-use challenge</div>
-   <div>twr:{R}:jti:{jti}</div><div>single-use admission</div>
+   <div>flowgate:{R}:state</div><div>Hash: phase, θ, admittedCohort/Seq, cohortN, redeemed, cfgVersion, epoch, t0At, lastResumeAt, pausedTotalMs</div>
+   <div>flowgate:{R}:lease</div><div>String PX 3000 — controllerId:epoch</div>
+   <div>flowgate:{R}:seq</div><div>dense FIFO counter (INCR in enqueue.lua)</div>
+   <div>flowgate:{R}:cohort</div><div>ZSET qid → k ∈ [0, 2^53), frozen at T0</div>
+   <div>flowgate:{R}:thetalog</div><div>ZSET tick-ms → θ, trimmed to 2× validity</div>
+   <div>flowgate:{R}:bucket</div><div>Hash tokens · cap · refilledAt (hard cap)</div>
+   <div>flowgate:{R}:inflow</div><div>Hash {pod}:{sec} → count (safety-net)</div>
+   <div>flowgate:{R}:q:{qid}</div><div>Hash k, ph, enqAt, status, redirects, idh, iph, tgt</div>
+   <div>flowgate:{R}:pow:{nonce}</div><div>single-use challenge</div>
+   <div>flowgate:{R}:jti:{jti}</div><div>single-use admission</div>
   </div>
  </div>
  <div class="sec" style="border-color:#a5d8ff;background:#f3f9ff;margin-bottom:0"><div class="zt" style="color:#1864ab">E · PostgreSQL — system of record (control plane)</div>
@@ -100,5 +100,5 @@ td.arw{width:22px;border-left:none;border-right:none;text-align:center;color:#3e
   </div>
  </div>
 </div>
-<div class="legend"><div><span class="k">red</span> Redis keys (all prefixed <span class="mono">twr:{R}:</span>, one instance per room → multi-key Lua without CROSSSLOT) · <span class="t">blue</span> PostgreSQL tables · ⇢ alternative branch</div></div>
+<div class="legend"><div><span class="k">red</span> Redis keys (all prefixed <span class="mono">flowgate:{R}:</span>, one instance per room → multi-key Lua without CROSSSLOT) · <span class="t">blue</span> PostgreSQL tables · ⇢ alternative branch</div></div>
 </div></body></html>

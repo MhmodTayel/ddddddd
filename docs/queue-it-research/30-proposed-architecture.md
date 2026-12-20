@@ -1,9 +1,9 @@
-# 30 — Proposed Architecture: Tazkarti Virtual Waiting Room ("TWR")
+# 30 — Proposed Architecture: Tazkarti Virtual Waiting Room ("Flowgate")
 
 > **Revision 3.** Revision 2 included the fixes from the independent architecture review (see [90-review-log](90-review-log.md)). Revision 3 applies your decisions D1–D14 (doc 70 §1): on-premises Huawei DC on Kubernetes, Cloudflare at the edge, self-run Valkey + Sentinel, app-middleware connector, and native mobile queue screens (ADR-0015, ADR-0016).
 >
 > **Status: PROPOSED, NOT APPROVED.** This is the first proposal for discussion. Decisions that need your input are marked **🔶 DECISION**. Each significant choice has an ADR in [adr/](adr/README.md).
-> Working name: **TWR** (Tazkarti Waiting Room). Rename freely.
+> Working name: **Flowgate** (Flowgate). Rename freely.
 
 ---
 
@@ -71,20 +71,20 @@ flowchart TB
 
   subgraph Tazkarti["Tazkarti ecosystem (existing)"]
     GW["API gateway / NGINX / Fastify apps"]
-    MC["Connector middleware<br/>(@tazkarti/twr-connector)"]
+    MC["Connector middleware<br/>(@tazkarti/flowgate-connector)"]
     BK["Booking / Checkout / Inventory services (NestJS)"]
     AUTH["Tazkarti Auth (JWT/JWKS)"]
     RMQ[(RabbitMQ)]
   end
 
-  subgraph DP["TWR DATA PLANE (per region / cell)"]
+  subgraph DP["Flowgate DATA PLANE (per region / cell)"]
     FA["Front API (stateless)<br/>enqueue · ticket · redeem · try-pass<br/>challenge · cancel"]
     FC["Flow Controller<br/>(leased single writer per room)"]
     RS[("Valkey primaries + Sentinel (room-pinned,<br/>replica in another failure domain) — hot queue state")]
     SNAP["Config snapshot cache<br/>(in-memory, versioned)"]
   end
 
-  subgraph CP["TWR CONTROL PLANE"]
+  subgraph CP["Flowgate CONTROL PLANE"]
     ADM["Admin API (NestJS) + Admin UI"]
     PG[("PostgreSQL<br/>rooms, config versions,<br/>audit, archives")]
     PUB["Config Publisher"]
@@ -96,7 +96,7 @@ flowchart TB
   WB --> GW --> MC
   MA --> GW
   MC -- "valid session → pass" --> BK
-  MC -- "302 / 200+x-twr-redirect" --> WB
+  MC -- "302 / 200+x-flowgate-redirect" --> WB
   WB --> CDNS
   WB -- "poll (CDN hit)" --> CDNR
   CDNR -- "miss ~1/s per PoP" --> FA
@@ -131,7 +131,7 @@ flowchart TB
 
 ## 3. Components and responsibilities
 
-### 3.1 Connector Core (`@tazkarti/twr-connector-core`) — data plane, runs in Tazkarti apps
+### 3.1 Connector Core (`@tazkarti/flowgate-connector-core`) — data plane, runs in Tazkarti apps
 - **What:** a pure TypeScript library with no I/O and no framework dependencies. Input is a request abstraction plus a config snapshot plus keys. Output is a decision: `PASS`, `PASS_SET_COOKIE`, `REDIRECT_TO_QUEUE`, `AJAX_REDIRECT_HEADER`, `CANCEL`, `IGNORE`.
 - **Responsibilities:**
   - trigger matching (host/path/URL/cookie/header/user agent/body; equals, contains, prefix, regex with safeguards; ANY/ALL);
@@ -147,7 +147,7 @@ flowchart TB
 - **Why:** Queue-it's ports drifted apart and picked up bugs (doc 10 §8). One core plus a **conformance test-vector suite** prevents that.
 - **Config:** pulled from `GET /v1/integrations/{integrationId}/config` (ETag, 30 s poll, last-known-good kept on disk or in memory, signed snapshot). Optional SSE notification from the publisher over HTTP. Connectors never get Redis access. A baked bootstrap config ships in each build.
 
-### 3.2 Front API (`twr-front`) — data plane
+### 3.2 Front API (`flowgate-front`) — data plane
 A stateless HTTP service. Endpoints (full contracts in doc 40):
 
 | Endpoint | Purpose |
@@ -160,13 +160,13 @@ A stateless HTTP service. Endpoints (full contracts in doc 40):
 | `POST /v1/admissions/{jti}/consume` | Connector, first use only. Single-use enforcement of an admission token (anti-sharing) at roughly the outflow rate. Optional per room. |
 | `POST /v1/rooms/{roomId}/try-pass` | Server-to-server, for safety-net rooms in the dormant state |
 | `POST /v1/rooms/{roomId}/tickets/{qid}/cancel` | Leave the queue, or the Cancel action after purchase |
-| `GET  /.well-known/twr-jwks.json` | Public keys (also served by the control plane) |
+| `GET  /.well-known/flowgate-jwks.json` | Public keys (also served by the control plane) |
 
 - Each request makes at most **one Redis round trip**. This is possible because **all keys of a room live on the same Redis primary** (ADR-0003 rev 2): the room is pinned to a non-cluster Redis instance, so multi-key Lua scripts are legal and atomic.
 - Room configuration is read from the in-memory snapshot.
 - Analytics events go to a separate, best-effort Redis Stream instance (asynchronous, never awaited).
 
-### 3.3 Flow Controller (`twr-controller`) — data plane
+### 3.3 Flow Controller (`flowgate-controller`) — data plane
 **One logical writer per room**, held by a **fenced lease** (ADR-0009):
 - The lease is `SET NX PX` on the room's Redis, acknowledged by `WAIT 1`.
 - The epoch comes from a PostgreSQL sequence.
@@ -213,10 +213,10 @@ Queue-it's equivalent (R4) is a load-balanced pool of flow managers where "one o
 - Stores the signed ticket in a cookie on the queue domain **and** in localStorage, for redundancy as Queue-it does. It also keeps a **"token already issued" fallback**: if the admission token is lost (e.g. a login redirect drops the query string), the page can call `/redeem` again within the redirect limit.
 - **Verifies the signature on `/state`** (pinned public key) before acting on θ.
 - Polls at the **server-directed interval `pollAfterSec`**, as Queue-it does (R4). The client uses `min(pollAfterSec, ETA/2, validity/3)`, adds jitter, and keeps the last good state on errors. The control plane rejects room configs where `queueNumberValidity < maxPollInterval + CDN TTL + margin`.
-- When eligible, it waits a random 0–3 s, then calls `/redeem` (honouring `425 Retry-After`), then navigates to `target?twr_token=…`.
+- When eligible, it waits a random 0–3 s, then calls `/redeem` (honouring `425 Retry-After`), then navigates to `target?flowgate_token=…`.
 - Shows position or "users ahead" (exact or estimated, doc 40 §3.4), ETA, progress, and notify-me (phase 3).
 
-### 3.6 Admin API & UI (`twr-admin`, NestJS) — control plane
+### 3.6 Admin API & UI (`flowgate-admin`, NestJS) — control plane
 - CRUD for rooms, integrations, triggers, themes, access rules and invite lists.
 - Live operations: pause, resume, end, change outflow, dynamic mode, broadcast messages.
   - **"Admit all" is a connector-config switch** (room disabled, so the connector passes visitors with `rt=disabled`). It is not θ=∞, which would cause a redeem stampede.
@@ -289,7 +289,7 @@ Queue-it's equivalent (R4) is a load-balanced pool of flow managers where "one o
    - increments `redirects` and `redeemed`;
    - records a `jti`.
 3. The Front API returns an **admission token**: Ed25519, about 250 B, claims `kid, rid, qid, jti, tgt (signed target from the ticket, re-checked against the room's target allowlist), sub?/idh?, iat, exp (≤ 120 s), sv, sm, rt`. It also writes the qid to the PostgreSQL outbox (redeemed).
-4. The browser goes to `target?twr_token=…` with `Referrer-Policy: no-referrer`. The connector then:
+4. The browser goes to `target?flowgate_token=…` with `Referrer-Policy: no-referrer`. The connector then:
    - verifies the token;
    - **optionally consumes the `jti`** (`/admissions/{jti}/consume`, a `SET NX`; on by default for anonymous on-sale rooms);
    - checks `idh` against the logged-in user if the room requires it;
@@ -358,12 +358,12 @@ sequenceDiagram
   alt bucket empty
     F-->>B: 425 Retry-After
   else ok
-    F-->>B: {redirectUrl: tgt?twr_token=<Ed25519 admission token, exp ≤120s>}
+    F-->>B: {redirectUrl: tgt?flowgate_token=<Ed25519 admission token, exp ≤120s>}
   end
-  B->>C: GET /events/123/book?twr_token=…
+  B->>C: GET /events/123/book?flowgate_token=…
   C->>C: verify sig (cached JWKS), rid, exp, tgt, [idh vs logged-in user]
   C->>F: (optional) POST /admissions/{jti}/consume (once)
-  C-->>B: 302 clean URL + Set-Cookie twr_s_R1 (HMAC, validity)
+  C-->>B: 302 clean URL + Set-Cookie flowgate_s_R1 (HMAC, validity)
   B->>C: GET /events/123/book (cookie) → PASS to booking service
 ```
 
@@ -392,10 +392,10 @@ sequenceDiagram
 sequenceDiagram
   participant BK as Booking service
   participant MQ as RabbitMQ
-  participant ADM as TWR integration worker
+  participant ADM as Flowgate integration worker
   participant F as Front API
   participant R as Room Redis
-  BK->>MQ: order.completed {userId, eventId, twrQid?}
+  BK->>MQ: order.completed {userId, eventId, flowgateQid?}
   MQ->>ADM: consume (idempotent by orderId)
   ADM->>F: internal cancel(qid) or (rid, identity)
   F->>R: status=completed (+ outbox → PG)
@@ -458,14 +458,14 @@ flowchart LR
 
 ### 6.3 Domain events (RabbitMQ)
 
-| Event (from Tazkarti) | TWR reaction |
+| Event (from Tazkarti) | Flowgate reaction |
 |---|---|
 | `event.soldout` / `event.inventory.low` | End the room or show a sold-out page; optionally lower the outflow |
 | `order.completed` | Cancel the queue item and free the session (concurrency cap) |
 | `checkout.health` (or Prometheus) | Input to dynamic outflow (AIMD) |
 | `event.published` / `event.onsale.scheduled` | Optionally auto-create a room from a template |
 
-TWR emits (for Tazkarti analytics and notifications): `twr.room.phase_changed`, `twr.visitor.admitted` (sampled or aggregated), `twr.room.stats.minute`.
+Flowgate emits (for Tazkarti analytics and notifications): `flowgate.room.phase_changed`, `flowgate.visitor.admitted` (sampled or aggregated), `flowgate.room.stats.minute`.
 
 ### 6.4 Dynamic outflow (phase 3)
 - The operator sets `[minOutflow, maxOutflow]` and a health SLO (e.g. checkout p95 < 800 ms, error rate < 1%).
@@ -564,7 +564,7 @@ Layered:
 
 ## 8. What we deliberately do differently from Queue-it (and why)
 
-| Area | Queue-it (evidence) | TWR | Reason |
+| Area | Queue-it (evidence) | Flowgate | Reason |
 |---|---|---|---|
 | Token crypto | Shared HMAC secret, no `kid`, non-constant-time compare (CONFIRMED-CODE) | Ed25519 + `kid`, constant-time, short `exp` | Least privilege; rotation |
 | Status polling | Per-visitor status API with a server-directed interval of 30 s to 5 min (CONFIRMED-DOC, R4) | A broadcast threshold through the CDN, client-side eligibility checks, and the same server-directed interval | Origin load no longer depends on the number of waiters |
