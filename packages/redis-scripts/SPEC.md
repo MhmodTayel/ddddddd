@@ -96,7 +96,7 @@ KEYS: 1 state, 2 item ARGV: 1 reason (`cancelled` | `completed` | `blocked`)
 
 KEYS: 1 state, 2 item, 3 cohort, 4 seq
 
-- cohort item: `ahead = ZCOUNT cohort -inf (k-1)` (exclusive), minus admittedCohort, floored at 0.
+- cohort item: `ahead = ZCOUNT cohort -inf (k` (exclusive), minus admittedCohort, floored at 0.
 - FIFO item: `ahead = (cohortN - admittedCohort) + (seq_k - 1 - admittedSeq)`, floored at 0.
 - Return `{"OK","ahead",n}`.
 

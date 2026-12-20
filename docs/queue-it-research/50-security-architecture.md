@@ -47,7 +47,7 @@ flowchart LR
 | **Deep-link hijack** | A malicious app registers the custom scheme | Rev 3 (ADR-0016): native queue screens keep the admission token inside the app, so no deep link is used. If one is ever added: verified Android App Links / iOS Universal Links only |
 | **Fake or modified mobile app** | A scripted client imitates the native app to skip PoW | App attestation (Play Integrity / App Attest, D19), login for hot rooms, same per-identity limits as web |
 | **Elevation (admin)** | Unauthorized outflow change | SSO + MFA, RBAC, approval for destructive actions (optional two-person rule for "admit all"), full audit log |
-| **Clickjacking / XSS on the queue page** | Theme injection | Strict CSP; themes are sanitized templates (no arbitrary JS, unlike Queue-it's custom JS); `frame-ancestors 'none'` |
+| **Clickjacking / XSS on the queue page** | Layout/template injection (ADR-0018) | Strict CSP (`script-src 'self'`); layouts are data, not code. HTML templates are sanitized server-side (tag/attribute allowlist, no scripts, iframes, forms or inline handlers), with CSS scoped under `.fg-custom` and `url()` limited to the assets origin. Markdown is rendered to React elements, never raw HTML. Uploaded images are re-encoded and SVGs sanitized. No customer JavaScript (unlike Queue-it). Four-eyes approval for HTML templates. The preview `postMessage` accepts only the admin origin. `frame-ancestors` allows only the admin origin, in preview mode only. |
 | **Timing attacks** | MAC comparison | Constant-time comparisons everywhere (Queue-it's connectors do not use them, CONFIRMED-CODE) |
 
 ## 3. Cryptography

@@ -62,6 +62,7 @@
 | Room editor | `Form`, `TextField`, `NumberField` (outflow, validity), `DatePicker` / `TimeField` (schedule, with `I18nProvider` for Africa/Cairo), `Select`, `Switch` (policies), `Slider`, `Tabs`, `Disclosure` (advanced), `Button` (save draft / publish) |
 | **Live room** | `Tabs` (Live / Settings / Visitors / Audit), KPI `Card`s with small SVG sparklines (no chart component in HeroUI), `Slider` (max outflow), `Switch` (dynamic outflow, no-show compensation), `Meter` (redeem bucket, checkout health, Redis memory), `Table` (per-minute statistics), `Button variant="outline"` (pause), `Button variant="danger-soft"` (end) with an `AlertDialog` confirmation, `Toast` ("Outflow changed to 6,000/min: applies next tick") |
 | Integrations & rules | `Table`, `Drawer` (rule editor), `TagGroup`, `Kbd` |
+| **Layouts** (§9) | Theme / blocks / HTML editors, `DropZone` asset upload, live preview iframe, version `Table`, publish `AlertDialog` |
 | Keys & audit | `Table`, `Chip` (active / next / retired), `AlertDialog` (rotate key) |
 
 Every live action (pause, end, outflow change) needs a confirmation for destructive actions, shows a toast once it is applied, and appears in the audit tab.
@@ -115,3 +116,21 @@ The Arabic copy should be reviewed by a native copywriter before launch.
 - Fonts are subset (Arabic + Latin), use `font-display: swap`, and are preloaded.
 - Lighthouse (mobile, slow 4G): performance ≥ 90, accessibility = 100.
 - Visual regression screenshots per state × {AR, EN} × {light, dark}.
+- The layout engine (block renderer, Markdown, slot mounting) counts toward the budget. Rarely used blocks are lazy-loaded.
+
+## 9. Configurable layouts (admin dashboard, ADR-0018)
+
+Every room's queue page is configurable from the admin console, in three modes that all produce one `LayoutDoc` (contract `packages/protocol/src/layout.ts`):
+
+| Mode | Who it is for | What the editor offers (HeroUI) | What the queue page does |
+|---|---|---|---|
+| **Theme** (default) | Any operator | `ColorPicker` / `ColorField` for accent and surfaces (light/dark), `Select` for font and radius, a `DropZone` + `FileTrigger` for logo / favicon / background upload, `Slider` for overlay and blur, `Tabs` AR/EN with a `TextArea` per copy key, with placeholder `Chip`s (`{usersAhead}` …) | The doc 45 layout with CSS variables, branding and copy overrides applied |
+| **Blocks** (drag and drop) | Marketing | A block palette (`ListBox`) dragged into Header / Main / Aside / Footer regions (`GridList` with React Aria drag and drop, so it also works by keyboard), a block inspector in a `Drawer`, a per-state visibility `CheckboxGroup`. The **queue-status block is locked**: it can be moved, never removed. | Renders each block with HeroUI: notice → `Alert`, FAQ → `Accordion`, link → `Button`, countdown, logo strip, image, restricted Markdown text |
+| **HTML template** | Agencies / designers | Upload `.html` per locale and one `.css` file. The validator shows which elements were removed, the slots it found and contrast warnings. Approval by a second person is needed before the first publish. | Mounts the sanitized HTML under `.fg-custom` and places live widgets into `<flowgate-slot name="…">` |
+
+**Common to every mode:**
+- A **live preview** in an iframe: the real queue page with `?preview=1&mock=1`. A `Tabs` strip switches between the states (pre-queue, waiting, your turn, paused, ended …). There are AR/EN and light/dark toggles and a mobile/desktop width toggle.
+- **Draft → publish → rollback** with version history (`Table`) and audit.
+- A **contrast checker** (WCAG AA): it warns, and blocks a publish below 3:1.
+- **Guard rails:** the queue status, the "your place is saved" reassurance and the language switch are always present. If a layout fails to load or validate, visitors get the built-in default. The queue never waits for a layout.
+- **Native apps:** theme and blocks modes are applied natively. HTML templates are web only, and the apps fall back to theme mode; the editor says so.

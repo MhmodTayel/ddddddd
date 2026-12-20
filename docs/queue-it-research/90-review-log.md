@@ -67,7 +67,26 @@ New open questions: D15–D19. New risks: on-prem elasticity, self-run HA operat
   - HeroUI Native has no progress components;
   - the measured mockup bundle size led to a queue-page budget.
 
-## Round 4 — Implementation go-ahead (pending)
+## Round 4 — Implementation go-ahead (2026-12-20)
+
+- You authorized implementation, with Opus as architect and reviewer and Sonnet agents as implementers.
+- Wave 1 (in progress): `@flowgate/protocol` (merged, 50 tests), `@flowgate/redis-scripts` (merged, 31 integration tests on Valkey), and `apps/queue-page` (in progress).
+
+## Round 5 — Configurable waiting-room UI (2026-12-20)
+
+- **Your requirement:** the waiting room UI is configurable from the Flowgate admin dashboard, as Queue-it's is, through an uploaded HTML template or drag-and-drop components, with logo and background upload and editable texts.
+- **Decision: ADR-0018.**
+  - There are three modes (theme, blocks, HTML), and all of them produce one versioned `LayoutDoc`.
+  - It is published as immutable JSON on the assets CDN and referenced from the signed state document (`layoutRef`).
+  - The queue page falls back to the default layout if anything is wrong.
+- **Deliberate difference from Queue-it:**
+  - Queue-it themes may contain JavaScript (CONFIRMED-DOC). Flowgate templates may not: the queue page holds visitor tickets on our domain.
+  - Dynamic parts are slots instead.
+- Queue-it's drag-and-drop editor: **not found in our sources**, so it is not claimed.
+- **Changes:**
+  - `layout.ts` contract; `RoomStateDoc.layoutRef`;
+  - doc 40: `layout`, `layout_version` and `asset` tables, admin endpoints, the state example;
+  - doc 45 §9; doc 50 threat row; doc 80 phases 1–2.
 
 ## Implementation review (architect, before coding) — 2026-12-20
 
@@ -76,3 +95,13 @@ New open questions: D15–D19. New risks: on-prem elasticity, self-run HA operat
 | 21 | Critical | FIFO keys `k = 2^53 + seq` cannot be represented: Lua numbers, Redis ZSET scores and JavaScript numbers are IEEE-754 doubles, exact only up to 2^53, so `2^53 + 1` rounds to `2^53` and FIFO keys would collide and mis-order. | Key space shifted one bit down: cohort `k ∈ [0, 2^52)`, FIFO `k = 2^52 + seq`. Every key and θ stays < 2^53, exact in every runtime; θ becomes a plain JSON number. Cohort collision probability for 2M entries ≈ 4×10⁻⁴; ties break by `qid` (ZSET lexicographic order), so ordering stays deterministic. | doc 30 §4, doc 40 §1/§3, ADR-0007, low-level diagram |
 | 22 | Major | A memory-hard PoW is also memory-hard to **verify**; doc 60 called verification "one hash; trivial". At the 50k/s enqueue burst, even 1 ms per verification means ~50 CPU-seconds per second. | PoW parameters capped (`scrypt`, N = 1024, r = 8, p = 1 ≈ 1 ms verify; `POW_PARAMS` in the contract). Difficulty is adaptive and PoW is off for low-risk rooms. The benchmark gate (spike 1) measures the real cost before launch. | contract.ts, ADR-0014 |
 | 23 | Minor | No error code for enqueueing into a room that is not open yet (`idle` / `dormant`). | Added `ROOM_NOT_OPEN` (425). | contract.ts |
+
+## Wave 1 review (architect) — 2026-12-20
+
+| # | Severity | Finding | Resolution |
+|---|---|---|---|
+| 24 | Minor | SPEC `rank` used `ZCOUNT -inf (k-1)`, which is off by one | The implementation uses `(k` (strictly below k). SPEC to be corrected. |
+| 25 | Minor | SPEC `cancel` incremented `cancelled` on retries | The implementation increments only when the status changes. Accepted. |
+| 26 | Minor | A stale controller could acquire a free lease | The implementation checks `epoch < state.epoch → FENCED` first. Accepted. |
+| 27 | Note | thetalog is trimmed by count. An old item whose log entry was trimmed maps to a later entry, so its booking window is slightly longer (lenient, never stricter). | `maxLogEntries` must cover `validityMs / tickMs` (e.g. 10 min at 250 ms = 2,400 entries). The Flow Controller (wave 2) sets it from room config. |
+| 28 | Note | `RoomStateDoc` has no `exp`. | By design: the client uses `v` and `issuedAt` for staleness, and the CDN TTL is 1 s. Documented in doc 40 §3.4. |

@@ -26,6 +26,7 @@
   - 1 s PostgreSQL checkpoints and the outcome outbox.
 - Queue page SPA with **HeroUI v3** (React 19, Tailwind v4, Vite): AR/EN, RTL, light/dark, the states and animations in doc 45, polling, an ETA based on the observed rate, and the **≤ 150 KB gzip JS budget** enforced in CI.
 - Admin API (NestJS) and the **HeroUI admin console** (doc 45 §4): rooms, publish, live operations, audit.
+- **Layouts, phase 1 (ADR-0018):** the queue page renders a `LayoutDoc` (theme, blocks and HTML modes, with fallback to the default). The admin console offers theme mode (brand colours, logo/background upload, AR/EN copy overrides) with a live preview, plus asset upload and publish/rollback.
 - PostgreSQL per-minute stats; Prometheus metrics; operator dashboard.
 - Load test at the design point; a game day (Redis failover, controller kill).
 - **Exit criteria:** the NFRs in doc 20; a shadow-mode run on a real on-sale (connector in log-only mode).
@@ -36,6 +37,8 @@
 - Turnstile/CAPTCHA; access rules; abuse analytics v1.
 - AJAX/SPA protocol; **native mobile queue protocol** (ADR-0016) with a reference client and test vectors for the app teams; app attestation (D19).
 - Dedicated-node provisioning runbook for mega on-sales; DR warm standby **only once D15 provides a site**.
+
+- **Layouts, phase 2 (ADR-0018):** drag-and-drop block builder (React Aria DnD, keyboard accessible) and HTML template upload with server-side sanitization, CSS scoping, slot validation and four-eyes approval. Includes a porting guide for Queue-it themes.
 
 ## Phase 3 — Intelligence & scale (4–6 weeks)
 - Dynamic outflow (AIMD from checkout health over RabbitMQ or Prometheus).

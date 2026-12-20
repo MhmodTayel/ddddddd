@@ -66,7 +66,7 @@ room(id, tenant_id, slug, display_name, status, mode[scheduled|safety_net|always
      identity_policy[none|optional|required], dedupe_scope,
      captcha_policy, pow_policy jsonb, fail_policy[open|closed],
      idle_logic, after_logic, after_redirect_url, target_url, target_url_allowlist text[],
-     theme_id, default_locale, show_users_ahead bool, users_ahead_cap int,
+     layout_id, allowed_layout_ids text[], default_locale, show_users_ahead bool, users_ahead_cap int,
      single_use_admission bool, linked_room_ids text[], redis_instance text, expected_peak int,
      version int, created_by, updated_at)
 room_config_version(room_id, version, snapshot jsonb, hash, signature, kid, published_at, published_by)
@@ -74,6 +74,11 @@ integration(id, tenant_id, name, hmac_kid, created_at)
 integration_config_version(integration_id, version, rules jsonb, hash, signature, published_at, published_by)
    -- rules: ordered [{name, triggers:[{parts:[{validator, operator, value[], negate, ignoreCase}], logic}],
    --          action:{type: queue|cancel|ignore, roomId, cookieDomain, redirectLogic, forcedTarget, layout, locale}}]
+layout(id, tenant_id, name, mode[theme|blocks|html], draft jsonb, draft_updated_by, draft_updated_at,
+     published_version int, created_by, created_at)                    -- ADR-0018
+layout_version(layout_id, version, doc jsonb, hash, object_key, published_at, published_by, approved_by)
+   -- doc = LayoutDoc (packages/protocol/src/layout.ts); object_key = layouts/{layoutId}/{version}.json
+asset(id, tenant_id, sha256, mime, bytes, width, height, object_key, original_name, uploaded_by, uploaded_at)
 access_rule(id, room_id|null, priority, conditions jsonb, action[block|challenge|bypass], expires_at)
 invite_list(id, room_id, type[email|code|userId], ...) ; invite_entry(list_id, key_hash, used_at)
 signing_key(kid, purpose[admission|ticket|snapshot], alg, public_key, status[active|next|retired], created_at)
@@ -142,7 +147,9 @@ All signed artefacts are **JWS compact, `alg: EdDSA` (Ed25519)**, with header `{
   "rateObservedPerMin": 5870,   // for ETA
   "usersAheadCap": null,
   "pollAfterSec": 15,           // server-directed poll interval (Queue-it parity, R4); client uses min(this, ETA/2, validity/3)
-  "message": null               // operator broadcast (localized keys)
+  "message": null,              // operator broadcast {en, ar} or null
+  "layoutRef": "tazkarti-final@7", // published LayoutDoc "{layoutId}@{version}" (ADR-0018); null = built-in default
+  "issuedAt": 1798200000000     // epoch ms from Redis TIME; with v, the client's staleness check (no exp)
 }
 ```
 The whole document is delivered as a **JWS** (`typ: flowgate-state+jws`, Ed25519). The SPA **must verify** it with the pinned key before acting on θ.
@@ -202,6 +209,11 @@ The base path is `/admin/v1`. Authentication is Tazkarti SSO (OIDC) for humans a
 | `GET /rooms/{id}/visitors/{qid}` / `POST /rooms/{id}/visitors/{qid}/cancel` | Visitor support (look up by qid or identity) |
 | `GET/POST /integrations`, `POST /integrations/{id}/config/publish`, `GET /integrations/{id}/config/versions`, `POST …/rollback/{version}` | Integration rules with versioning and rollback |
 | `GET/POST /access-rules`, `/invite-lists` | Abuse controls |
+| `GET/POST /layouts`, `GET/PATCH /layouts/{id}` | Layouts (ADR-0018). A PATCH edits the draft `LayoutDoc`. |
+| `POST /layouts/{id}/validate` | Schema, limits, sanitization, required slot, URL allowlist, contrast. Returns the sanitized document and warnings. |
+| `POST /layouts/{id}/publish`, `POST /layouts/{id}/approve`, `GET /layouts/{id}/versions`, `POST /layouts/{id}/rollback/{version}` | Publish an immutable version (HTML mode needs approval first); versions and rollback |
+| `POST /assets` (multipart) | Upload a logo, background or image: MIME sniffing, EXIF strip, re-encode, content-addressed storage |
+| `PUT /rooms/{id}/layout` | `{layoutId, allowedLayoutIds}`. The room's state document carries `layoutRef` from the next tick. |
 | `POST /keys/rotate?purpose=` | Key rotation workflow |
 | `GET /audit` | Audit log |
 
