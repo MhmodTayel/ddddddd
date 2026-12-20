@@ -10,7 +10,8 @@
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json",
     "size": "node scripts/size.mjs",
-    "screenshots": "node scripts/screenshots.mjs"
+    "screenshots": "node scripts/screenshots.mjs",
+    "e2e:real": "node scripts/e2e-real.mjs"
   },
   "dependencies": {
     "@flowgate/layout-presets": "workspace:*",

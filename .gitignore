@@ -11,3 +11,4 @@ coverage/
 services/*/lua/
 services/*/migrations/
 services/*/presets/
+dist-e2e/

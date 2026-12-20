@@ -21,6 +21,7 @@ export function tabForPath(path: string): RoomTab {
       return "general";
     case "schedule":
       return "schedule";
+    case "bucket":
     case "outflowPerMin":
     case "tickMs":
     case "bucketBurstSec":

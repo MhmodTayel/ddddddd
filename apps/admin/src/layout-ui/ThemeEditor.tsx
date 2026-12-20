@@ -114,16 +114,19 @@ export function ThemeEditor({
         <div className="mt-3 flex flex-wrap gap-2">
           <span className="sr-only">{L.contrast}</span>
           <ContrastChip
-            label="Text"
+            label={L.contrastText}
             ratio={contrastRatio(colors.foreground ?? def.foreground, bg)}
           />
-          <ContrastChip label="Secondary" ratio={contrastRatio(colors.muted ?? def.muted, bg)} />
           <ContrastChip
-            label="Secondary on surface"
+            label={L.contrastSecondary}
+            ratio={contrastRatio(colors.muted ?? def.muted, bg)}
+          />
+          <ContrastChip
+            label={L.contrastSecondarySurface}
             ratio={contrastRatio(colors.muted ?? def.muted, colors.surface ?? def.surface)}
           />
           <ContrastChip
-            label="Button"
+            label={L.contrastButton}
             ratio={contrastRatio(colors.accentForeground ?? def.accentForeground, colors.accent)}
           />
         </div>
@@ -131,7 +134,7 @@ export function ThemeEditor({
 
       <section aria-labelledby="h-shape" className="grid gap-4 sm:grid-cols-3">
         <h3 id="h-shape" className="sr-only">
-          Shape and type
+          {L.shapeAndType}
         </h3>
         <SelectField
           label={L.radius}

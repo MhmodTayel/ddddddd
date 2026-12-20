@@ -1,16 +1,20 @@
 import type { LayoutDoc, QueueUiState } from "@flowgate/protocol";
+import { t } from "../i18n/index.ts";
 
-export const PREVIEW_STATES: { state: QueueUiState; label: string }[] = [
-  { state: "prequeue", label: "Pre-queue" },
-  { state: "drawing", label: "Drawing" },
-  { state: "waiting", label: "Waiting" },
-  { state: "paused", label: "Paused" },
-  { state: "your_turn", label: "Your turn" },
-  { state: "expired", label: "Expired" },
-  { state: "ended", label: "Ended" },
-  { state: "error_offline", label: "Offline" },
-  { state: "challenge", label: "Challenge" },
+export const PREVIEW_STATES: { state: QueueUiState }[] = [
+  { state: "prequeue" },
+  { state: "drawing" },
+  { state: "waiting" },
+  { state: "paused" },
+  { state: "your_turn" },
+  { state: "expired" },
+  { state: "ended" },
+  { state: "error_offline" },
+  { state: "challenge" },
 ];
+
+/** Localized name of a preview state. */
+export const stateLabel = (s: QueueUiState): string => t.copyEditor.states[s] ?? s;
 
 export interface PreviewOptions {
   /** Force the colour scheme of the preview, or "auto" to keep the document's own setting. */

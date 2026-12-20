@@ -1,4 +1,6 @@
-import type { RoomDraft, ValidationIssue } from "@flowgate/protocol";
+import type { RoomDraft, RoomPhase, RoomStatus, ValidationIssue } from "@flowgate/protocol";
+import { intlLocale, t } from "../i18n/index.ts";
+import { formatDateTime } from "../lib/datetime.ts";
 
 export const ROOM_ID_RE = /^[a-z0-9][a-z0-9-]{1,62}$/;
 
@@ -35,6 +37,7 @@ export function defaultRoomDraft(id = ""): RoomDraft {
     message: null,
     linkedRoomIds: [],
     expectedPeak: null,
+    redisInstance: "default",
   };
 }
 
@@ -56,7 +59,7 @@ function intRange(
   label: string,
 ): void {
   if (!isInt(v) || v < min || v > max) {
-    out.push(err(path, "range", `${label} must be a whole number between ${min} and ${max}.`));
+    out.push(err(path, "range", t.validation.range(label, min, max)));
   }
 }
 
@@ -64,95 +67,90 @@ const isHttps = (s: string) => /^https:\/\/[^\s/]+\S*$/.test(s);
 
 /** Mirrors the contract (`RoomDraft`, `RoomConfigSnapshot`): returns all issues, empty = valid. */
 export function validateRoomDraft(d: RoomDraft, opts: { isNew?: boolean } = {}): ValidationIssue[] {
+  const V = t.validation;
+  const L = V.labels;
   const out: ValidationIssue[] = [];
-  if (opts.isNew && !ROOM_ID_RE.test(d.id)) {
-    out.push(
-      err(
-        "id",
-        "pattern",
-        "Use 2–63 lowercase letters, digits or dashes; start with a letter or digit.",
-      ),
-    );
-  }
-  if (!d.displayName.en.trim())
-    out.push(err("displayName.en", "required", "English name is required."));
-  if (!d.displayName.ar.trim())
-    out.push(err("displayName.ar", "required", "Arabic name is required."));
+  if (opts.isNew && !ROOM_ID_RE.test(d.id)) out.push(err("id", "pattern", V.id));
+  if (!d.displayName.en.trim()) out.push(err("displayName.en", "required", V.nameEn));
+  if (!d.displayName.ar.trim()) out.push(err("displayName.ar", "required", V.nameAr));
   const v = d.venue;
-  if (v && (!v.en.trim() || !v.ar.trim())) {
-    out.push(err("venue", "required", "Venue needs both English and Arabic text (or clear both)."));
-  }
+  if (v && (!v.en.trim() || !v.ar.trim())) out.push(err("venue", "required", V.venue));
   const s = d.schedule;
   if (d.mode === "scheduled" && !s.startAt) {
-    out.push(err("schedule.startAt", "required", "Scheduled rooms need a start time."));
+    out.push(err("schedule.startAt", "required", V.startRequired));
   }
-  const t = (x: string | null) => (x ? Date.parse(x) : null);
-  const pre = t(s.prequeueStartAt);
-  const start = t(s.startAt);
-  const end = t(s.endAt);
+  const ms = (x: string | null) => (x ? Date.parse(x) : null);
+  const pre = ms(s.prequeueStartAt);
+  const start = ms(s.startAt);
+  const end = ms(s.endAt);
   if (pre !== null && start !== null && pre > start) {
-    out.push(
-      err("schedule.prequeueStartAt", "order", "Pre-queue must open before the start time."),
-    );
+    out.push(err("schedule.prequeueStartAt", "order", V.preOrder));
   }
   if (start !== null && end !== null && end <= start) {
-    out.push(err("schedule.endAt", "order", "End time must be after the start time."));
+    out.push(err("schedule.endAt", "order", V.endOrder));
   }
-  intRange(out, "outflowPerMin", d.outflowPerMin, 1, 1_000_000, "Outflow");
-  intRange(out, "tickMs", d.tickMs, 250, 5000, "Tick");
-  intRange(out, "bucketBurstSec", d.bucketBurstSec, 1, 120, "Bucket burst");
-  intRange(
-    out,
-    "queueNumberValiditySec",
-    d.queueNumberValiditySec,
-    60,
-    86_400,
-    "Queue number validity",
-  );
-  intRange(out, "maxRedirects", d.maxRedirects, 1, 20, "Max redirects");
-  intRange(out, "itemTtlSec", d.itemTtlSec, 30, 86_400, "Item TTL");
-  intRange(out, "session.validityMin", d.session.validityMin, 1, 1440, "Session validity");
-  intRange(out, "admissionTtlSec", d.admissionTtlSec, 5, 120, "Admission TTL");
-  intRange(out, "pollAfterSec", d.pollAfterSec, 1, 60, "Poll interval");
-  if (d.pow.enabled) intRange(out, "pow.diff", d.pow.diff, 1, 28, "Proof-of-work difficulty");
+  intRange(out, "outflowPerMin", d.outflowPerMin, 1, 1_000_000, L.outflow);
+  intRange(out, "tickMs", d.tickMs, 250, 5000, L.tick);
+  intRange(out, "bucketBurstSec", d.bucketBurstSec, 1, 120, L.burst);
+  intRange(out, "queueNumberValiditySec", d.queueNumberValiditySec, 60, 86_400, L.qnv);
+  intRange(out, "maxRedirects", d.maxRedirects, 1, 20, L.redirects);
+  intRange(out, "itemTtlSec", d.itemTtlSec, 30, 86_400, L.itemTtl);
+  intRange(out, "session.validityMin", d.session.validityMin, 1, 1440, L.sessionValidity);
+  intRange(out, "admissionTtlSec", d.admissionTtlSec, 5, 120, L.admissionTtl);
+  intRange(out, "pollAfterSec", d.pollAfterSec, 1, 60, L.poll);
+  if (d.pow.enabled) intRange(out, "pow.diff", d.pow.diff, 1, 28, L.pow);
+  if (!bucketHoldsAToken(d)) out.push(err("bucket.capacity", "capacity", V.bucketCapacity));
   if (d.captcha.mode !== "off" && !(d.captcha.siteKey ?? "").trim()) {
-    out.push(
-      err("captcha.siteKey", "required", "A CAPTCHA site key is required when CAPTCHA is on."),
-    );
+    out.push(err("captcha.siteKey", "required", V.siteKey));
   }
   d.targetAllowlist.forEach((u, i) => {
-    if (!isHttps(u))
-      out.push(err(`targetAllowlist[${i}]`, "https", "Must be an https:// URL prefix."));
+    if (!isHttps(u)) out.push(err(`targetAllowlist[${i}]`, "https", V.https));
   });
   if (d.targetAllowlist.length === 0) {
-    out.push(err("targetAllowlist", "required", "Add at least one allowed target URL prefix."));
+    out.push(err("targetAllowlist", "required", V.allowlistRequired));
   }
   if (d.afterRedirectUrl && !isHttps(d.afterRedirectUrl)) {
-    out.push(err("afterRedirectUrl", "https", "Must be an https:// URL."));
+    out.push(err("afterRedirectUrl", "https", V.httpsUrl));
   }
   if (d.usersAheadCap !== null && (!isInt(d.usersAheadCap) || d.usersAheadCap < 1)) {
-    out.push(err("usersAheadCap", "range", "Cap must be a positive whole number (or empty)."));
+    out.push(err("usersAheadCap", "range", V.capRange));
   }
   if (d.noShow.enabled) {
     for (const k of ["alpha", "beta"] as const) {
       const x = d.noShow[k];
       if (typeof x !== "number" || x < 0 || x > 1) {
-        out.push(err(`noShow.${k}`, "range", `${k} must be between 0 and 1.`));
+        out.push(err(`noShow.${k}`, "range", V.noShowRange(k)));
       }
     }
   }
   if (d.message && !d.message.en.trim() && !d.message.ar.trim()) {
-    out.push(err("message", "required", "Message is empty: clear it or write some text."));
+    out.push(err("message", "required", V.messageEmpty));
   }
   if (d.expectedPeak !== null && (!isInt(d.expectedPeak) || d.expectedPeak < 1)) {
-    out.push(
-      err("expectedPeak", "range", "Expected peak must be a positive whole number (or empty)."),
-    );
+    out.push(err("expectedPeak", "range", V.peakRange));
   }
   if (d.layoutId && d.allowedLayoutIds.length > 0 && !d.allowedLayoutIds.includes(d.layoutId)) {
-    out.push(err("layoutId", "allowed", "The default layout must be one of the allowed layouts."));
+    out.push(err("layoutId", "allowed", V.layoutAllowed));
   }
+  if (!d.redisInstance.trim()) out.push(err("redisInstance", "required", V.redisRequired));
   return out;
+}
+
+/**
+ * Redeem-bucket capacity rule (review #65, API wave-4 rule): the bucket holds
+ * `outflowPerMin / 60 × bucketBurstSec` tokens and must hold at least one, i.e.
+ * `bucketBurstSec × outflowPerMin ≥ 60`. Same check as `buildRoomSnapshot` and the API (422 `bucket.capacity`).
+ */
+export const bucketHoldsAToken = (d: Pick<RoomDraft, "bucketBurstSec" | "outflowPerMin">) =>
+  d.bucketBurstSec * d.outflowPerMin >= 60;
+
+/**
+ * The Valkey instance cannot change while the room is published and its phase is not idle/post
+ * (API: 409 CONFLICT). A room with no live state (`null` phase) can still be moved.
+ */
+export function redisInstanceLocked(status: RoomStatus, phase: RoomPhase | null): boolean {
+  if (status !== "published") return false;
+  return phase !== null && phase !== "idle" && phase !== "post";
 }
 
 /** Issues keyed by path (first message wins) for inline field errors. */
@@ -161,8 +159,6 @@ export function issuesByPath(issues: ValidationIssue[]): Record<string, string> 
   for (const i of issues) if (!(i.path in m)) m[i.path] = i.message;
   return m;
 }
-
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** Only the top-level fields that differ: the body of `PATCH /rooms/:id`. */
 export function buildPatch(base: RoomDraft, edited: RoomDraft): Partial<RoomDraft> {
@@ -175,34 +171,125 @@ export function buildPatch(base: RoomDraft, edited: RoomDraft): Partial<RoomDraf
 }
 
 export interface DiffLine {
+  /** Dotted path, e.g. "pow.diff" (stable id). */
   field: string;
+  /** Human label in the UI language. */
+  label: string;
   from: string;
   to: string;
 }
 
-const show = (v: unknown): string => {
-  if (v === null || v === undefined || v === "") return "—";
-  if (typeof v === "object") return JSON.stringify(v);
-  return String(v);
-};
+type Kind =
+  | "text"
+  | "num"
+  | "bool"
+  | "time"
+  | "list"
+  | "mode"
+  | "sessionMode"
+  | "identity"
+  | "captcha"
+  | "failPolicy"
+  | "locale";
 
-/** Human-readable version diff for the publish dialog (flattened one level into nested objects). */
-export function diffSummary(published: RoomDraft | null, draft: RoomDraft): DiffLine[] {
-  if (!published) return [{ field: "(first publish)", from: "—", to: "all settings" }];
+interface Leaf {
+  path: string;
+  kind: Kind;
+  get: (d: RoomDraft) => unknown;
+}
+
+const LEAVES: Leaf[] = [
+  { path: "displayName.en", kind: "text", get: (d) => d.displayName.en },
+  { path: "displayName.ar", kind: "text", get: (d) => d.displayName.ar },
+  { path: "venue.en", kind: "text", get: (d) => d.venue?.en },
+  { path: "venue.ar", kind: "text", get: (d) => d.venue?.ar },
+  { path: "mode", kind: "mode", get: (d) => d.mode },
+  { path: "enabled", kind: "bool", get: (d) => d.enabled },
+  { path: "schedule.timezone", kind: "text", get: (d) => d.schedule.timezone },
+  { path: "schedule.prequeueStartAt", kind: "time", get: (d) => d.schedule.prequeueStartAt },
+  { path: "schedule.startAt", kind: "time", get: (d) => d.schedule.startAt },
+  { path: "schedule.endAt", kind: "time", get: (d) => d.schedule.endAt },
+  { path: "outflowPerMin", kind: "num", get: (d) => d.outflowPerMin },
+  { path: "tickMs", kind: "num", get: (d) => d.tickMs },
+  { path: "bucketBurstSec", kind: "num", get: (d) => d.bucketBurstSec },
+  { path: "queueNumberValiditySec", kind: "num", get: (d) => d.queueNumberValiditySec },
+  { path: "maxRedirects", kind: "num", get: (d) => d.maxRedirects },
+  { path: "itemTtlSec", kind: "num", get: (d) => d.itemTtlSec },
+  { path: "session.validityMin", kind: "num", get: (d) => d.session.validityMin },
+  { path: "session.mode", kind: "sessionMode", get: (d) => d.session.mode },
+  { path: "admissionTtlSec", kind: "num", get: (d) => d.admissionTtlSec },
+  { path: "singleUseAdmission", kind: "bool", get: (d) => d.singleUseAdmission },
+  { path: "identityPolicy", kind: "identity", get: (d) => d.identityPolicy },
+  { path: "pow.enabled", kind: "bool", get: (d) => d.pow.enabled },
+  { path: "pow.diff", kind: "num", get: (d) => d.pow.diff },
+  { path: "captcha.mode", kind: "captcha", get: (d) => d.captcha.mode },
+  { path: "captcha.siteKey", kind: "text", get: (d) => d.captcha.siteKey },
+  { path: "failPolicy", kind: "failPolicy", get: (d) => d.failPolicy },
+  { path: "targetAllowlist", kind: "list", get: (d) => d.targetAllowlist },
+  { path: "afterRedirectUrl", kind: "text", get: (d) => d.afterRedirectUrl },
+  { path: "layoutId", kind: "text", get: (d) => d.layoutId },
+  { path: "allowedLayoutIds", kind: "list", get: (d) => d.allowedLayoutIds },
+  { path: "defaultLocale", kind: "locale", get: (d) => d.defaultLocale },
+  { path: "showUsersAhead", kind: "bool", get: (d) => d.showUsersAhead },
+  { path: "usersAheadCap", kind: "num", get: (d) => d.usersAheadCap },
+  { path: "pollAfterSec", kind: "num", get: (d) => d.pollAfterSec },
+  { path: "noShow.enabled", kind: "bool", get: (d) => d.noShow.enabled },
+  { path: "noShow.alpha", kind: "num", get: (d) => d.noShow.alpha },
+  { path: "noShow.beta", kind: "num", get: (d) => d.noShow.beta },
+  { path: "message.en", kind: "text", get: (d) => d.message?.en },
+  { path: "message.ar", kind: "text", get: (d) => d.message?.ar },
+  { path: "linkedRoomIds", kind: "list", get: (d) => d.linkedRoomIds },
+  { path: "expectedPeak", kind: "num", get: (d) => d.expectedPeak },
+  { path: "redisInstance", kind: "text", get: (d) => d.redisInstance },
+];
+
+function formatValue(kind: Kind, v: unknown, tz: string): string {
+  const D = t.diff;
+  if (v === null || v === undefined || v === "") return D.empty;
+  switch (kind) {
+    case "bool":
+      return v ? D.yes : D.no;
+    case "time":
+      return formatDateTime(String(v), tz, intlLocale());
+    case "list":
+      return (v as string[]).length ? (v as string[]).join(", ") : D.empty;
+    case "mode":
+      return t.fields.modes[v as RoomDraft["mode"]] ?? String(v);
+    case "sessionMode":
+      return t.fields.sessionModes[v as "f" | "s"] ?? String(v);
+    case "identity":
+      return t.fields.identities[v as RoomDraft["identityPolicy"]] ?? String(v);
+    case "captcha":
+      return t.fields.captchaModes[v as RoomDraft["captcha"]["mode"]] ?? String(v);
+    case "failPolicy":
+      return t.fields.failPolicies[v as RoomDraft["failPolicy"]] ?? String(v);
+    case "locale":
+      return t.fields.locales[v as "ar" | "en"] ?? String(v);
+    default:
+      return String(v);
+  }
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * Field-level, human-readable diff of two drafts (labels and values in the UI language), for the
+ * publish dialog. `published` is `RoomDetail.publishedDraft` (null = never published → empty
+ * list; the dialog shows "first publish" instead).
+ */
+export function diffRoom(published: RoomDraft | null, draft: RoomDraft): DiffLine[] {
+  if (!published) return [];
   const out: DiffLine[] = [];
-  const flat = (d: RoomDraft): Record<string, unknown> => {
-    const r: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(d)) {
-      if (v && typeof v === "object" && !Array.isArray(v)) {
-        for (const [k2, v2] of Object.entries(v)) r[`${k}.${k2}`] = v2;
-      } else r[k] = v;
-    }
-    return r;
-  };
-  const a = flat(published);
-  const b = flat(draft);
-  for (const k of Object.keys(b)) {
-    if (!same(a[k], b[k])) out.push({ field: k, from: show(a[k]), to: show(b[k]) });
+  for (const leaf of LEAVES) {
+    const a = leaf.get(published);
+    const b = leaf.get(draft);
+    if (same(a ?? null, b ?? null)) continue;
+    out.push({
+      field: leaf.path,
+      label: t.diff.labels[leaf.path] ?? leaf.path,
+      from: formatValue(leaf.kind, a, published.schedule.timezone),
+      to: formatValue(leaf.kind, b, draft.schedule.timezone),
+    });
   }
   return out;
 }

@@ -1,6 +1,8 @@
 import type { LayoutBlock, LocalizedText } from "@flowgate/protocol";
+import { getLang, t } from "../i18n/index.ts";
 
-const text = (t: LocalizedText | undefined) => t?.en ?? t?.ar ?? "";
+const text = (v: LocalizedText | undefined) =>
+  (getLang() === "ar" ? (v?.ar ?? v?.en) : (v?.en ?? v?.ar)) ?? "";
 
 /** One-line summary of a block for the structure list. */
 export function blockSummary(b: LayoutBlock): string {
@@ -8,10 +10,10 @@ export function blockSummary(b: LayoutBlock): string {
     case "queue-status":
       return Object.entries(b.show)
         .filter(([, v]) => v)
-        .map(([k]) => k)
+        .map(([k]) => t.blocks.show[k] ?? k)
         .join(", ");
     case "logo":
-      return `Size ${b.size}`;
+      return t.blocks.summary.size(t.blocks.sizes[b.size]);
     case "heading":
       return `H${b.level} · ${text(b.text)}`;
     case "text":
@@ -21,16 +23,16 @@ export function blockSummary(b: LayoutBlock): string {
     case "notice":
       return `${b.status} · ${text(b.title)}`;
     case "countdown":
-      return "Counts down to the start time";
+      return t.blocks.summary.countdown;
     case "faq":
-      return `${b.items.length} question${b.items.length === 1 ? "" : "s"}`;
+      return t.blocks.summary.questions(b.items.length);
     case "link-button":
       return `${text(b.label)} → ${b.href}`;
     case "logo-strip":
-      return `${b.assets.length} logo${b.assets.length === 1 ? "" : "s"}`;
+      return t.blocks.summary.logos(b.assets.length);
     case "divider":
-      return "Horizontal line";
+      return t.blocks.summary.divider;
     case "spacer":
-      return `Size ${b.size}`;
+      return t.blocks.summary.size(t.blocks.sizes[b.size]);
   }
 }

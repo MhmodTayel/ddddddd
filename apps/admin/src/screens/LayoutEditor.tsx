@@ -146,7 +146,7 @@ function Editor({
     ...(doc.mode === "theme"
       ? []
       : [
-          { id: "structure" as const, label: doc.mode === "blocks" ? L.blocksTitle : "HTML & CSS" },
+          { id: "structure" as const, label: doc.mode === "blocks" ? L.blocksTitle : L.htmlAndCss },
         ]),
     { id: "copy", label: L.tabs.copy },
     { id: "publish", label: L.tabs.validation },
@@ -168,7 +168,7 @@ function Editor({
             </Chip>
             {detail.publishedVersion ? (
               <Chip size="sm" variant="soft" color="success">
-                v{detail.publishedVersion}
+                {t.common.version(detail.publishedVersion)}
               </Chip>
             ) : (
               <Chip size="sm" variant="soft">
@@ -182,7 +182,7 @@ function Editor({
             ) : null}
           </div>
         }
-        subtitle={`Draft updated by ${detail.draftUpdatedBy}`}
+        subtitle={L.draftUpdatedBy(detail.draftUpdatedBy)}
         actions={
           <>
             <Button
@@ -249,7 +249,7 @@ function Editor({
             variant="secondary"
           >
             <Tabs.ListContainer>
-              <Tabs.List aria-label="Layout sections">
+              <Tabs.List aria-label={L.sectionsAria}>
                 {tabs.map((x) => (
                   <Tabs.Tab key={x.id} id={x.id}>
                     {x.label}
@@ -257,7 +257,7 @@ function Editor({
                       <span
                         className="ms-1.5 size-1.5 rounded-full bg-danger"
                         role="img"
-                        aria-label="has errors"
+                        aria-label={t.common.hasErrors}
                       />
                     ) : null}
                     <Tabs.Indicator />
@@ -338,7 +338,7 @@ function Editor({
         isPending={busy === "publish"}
       >
         <p className="text-sm text-muted">{L.publishBody}</p>
-        {dirty ? <p className="mt-2 text-sm">Your unsaved edits are saved first.</p> : null}
+        {dirty ? <p className="mt-2 text-sm">{L.savedFirst}</p> : null}
       </ConfirmDialog>
     </>
   );

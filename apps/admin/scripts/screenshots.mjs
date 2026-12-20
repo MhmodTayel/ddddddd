@@ -40,7 +40,7 @@ for (const url of ["http://localhost:5173/", "http://localhost:5174/"]) {
 const browser = await chromium.launch();
 const base = "http://localhost:5174/?mock=1";
 
-async function open(hash, { dark = false, width = 1440, height = 900 } = {}) {
+async function open(hash, { dark = false, width = 1440, height = 900, lang = "en" } = {}) {
   const ctx = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -53,7 +53,7 @@ async function open(hash, { dark = false, width = 1440, height = 900 } = {}) {
     "console",
     (m) => m.type() === "error" && console.log("CONSOLE", hash, m.text().slice(0, 200)),
   );
-  await page.goto(`${base}&theme=${dark ? "dark" : "light"}${hash}`);
+  await page.goto(`${base}&lang=${lang}&theme=${dark ? "dark" : "light"}${hash}`);
   return page;
 }
 const shot = async (page, name, opts = {}) => {
@@ -175,6 +175,149 @@ p = await open("#/audit");
 await p.getByText("room.outflow").first().waitFor();
 await shot(p, "17-audit");
 await p.context().close();
+
+// ---------- wave 4: Arabic (RTL) and the new screens ----------
+const S = {
+  en: {
+    tabAdvanced: "Advanced",
+    tabFlow: "Flow",
+    tick: "Controller tick (ms)",
+    outflow: "Outflow (visitors / minute)",
+    save: "Save draft",
+    publish: "Publish",
+    newInt: "New integration",
+    intFields: ["Integration ID", "Name", "HMAC key id (kid)", "Queue page base URL"],
+    createInt: "Create integration",
+    qid: "Queue ID",
+    lookup: "Look up",
+    cancelTicket: "Cancel ticket",
+    reason: "Reason (required)",
+    waiting: "Waiting now",
+    instance: "Valkey instance",
+    rotate: "Rotate read key",
+    ready: "Ready-made themes",
+  },
+  ar: {
+    tabAdvanced: "متقدم",
+    tabFlow: "التدفق",
+    tick: "دورة المتحكّم (مللي ثانية)",
+    outflow: "معدل الدخول (زائر / دقيقة)",
+    save: "حفظ المسودة",
+    publish: "نشر",
+    newInt: "تكامل جديد",
+    intFields: ["معرّف التكامل", "الاسم", "معرّف مفتاح HMAC (kid)", "الرابط الأساسي لصفحة الطابور"],
+    createInt: "إنشاء التكامل",
+    qid: "معرّف الطابور",
+    lookup: "بحث",
+    cancelTicket: "إلغاء التذكرة",
+    reason: "السبب (إلزامي)",
+    waiting: "في الانتظار الآن",
+    instance: "مثيل Valkey",
+    rotate: "تدوير مفتاح القراءة",
+    ready: "سمات جاهزة",
+  },
+};
+
+// Arabic: rooms list, live room (light + dark drawer), theme editor
+p = await open("#/rooms", { lang: "ar" });
+await p.getByText("مصر ضد المغرب").first().waitFor();
+await shot(p, "18-ar-rooms-list");
+await p.context().close();
+
+p = await open("#/rooms/egypt-morocco/live", { lang: "ar" });
+await p.getByText(S.ar.waiting).waitFor();
+await p.waitForTimeout(1500);
+await shot(p, "19-ar-live-room", { fullPage: true });
+await p.getByRole("button", { name: "بثّ رسالة" }).click();
+await p.waitForTimeout(500);
+await shot(p, "20-ar-broadcast-drawer");
+await p.context().close();
+
+p = await open("#/layouts/layout-derby-night", { width: 1680, height: 1000, lang: "ar" });
+await p.getByText("معاينة مباشرة").waitFor();
+await previewReady(p);
+await shot(p, "21-ar-theme-editor");
+await p.context().close();
+
+for (const lang of ["en", "ar"]) {
+  const L = S[lang];
+  // Integrations: list, editor (rules builder), created-key dialog
+  p = await open("#/integrations", { lang });
+  await p.getByText("tazkarti-web").first().waitFor();
+  await shot(p, `22-integrations-list-${lang}`);
+  await p.getByRole("button", { name: L.newInt }).click();
+  const [idF, nameF, kidF, urlF] = L.intFields;
+  await p.getByRole("textbox", { name: idF }).fill("partner-x");
+  await p.getByRole("textbox", { name: nameF }).fill("Partner X");
+  await p.getByRole("textbox", { name: kidF }).fill("partner-x-2026-01");
+  await p.getByRole("textbox", { name: urlF }).fill("https://queue.partner.example");
+  await shot(p, `23-integration-create-${lang}`);
+  await p.getByRole("button", { name: L.createInt }).click();
+  await p.locator("input[readonly]").waitFor();
+  await p.waitForTimeout(400);
+  await shot(p, `24-integration-created-key-${lang}`);
+  await p.context().close();
+
+  p = await open("#/integrations/tazkarti-web", { lang });
+  await p.locator("ol li").first().waitFor();
+  await p.waitForTimeout(500);
+  await shot(p, `25-integration-editor-${lang}`, { fullPage: true });
+  await p.context().close();
+
+  // Visitor support: lookup card, cancel dialog
+  p = await open("#/rooms/egypt-morocco/live", { lang });
+  await p.getByText(L.waiting).waitFor();
+  await p.getByRole("textbox", { name: L.qid }).fill("q-7f3a91c2d0");
+  await p.getByRole("button", { name: L.lookup, exact: true }).click();
+  await p.locator("dl").first().waitFor();
+  await p.waitForTimeout(400);
+  await p.locator("dl").first().scrollIntoViewIfNeeded();
+  await shot(p, `26-visitor-lookup-${lang}`);
+  await p.getByRole("button", { name: L.cancelTicket }).click();
+  await p.getByRole("textbox", { name: L.reason }).fill("Duplicate ticket, support case 1234");
+  await p.waitForTimeout(400);
+  await shot(p, `27-visitor-cancel-dialog-${lang}`);
+  await p.context().close();
+
+  // Room editor: Valkey instance select (free) and locked (live room)
+  p = await open("#/rooms/jazz-night", { lang });
+  await p.getByRole("tab", { name: L.tabAdvanced }).click();
+  await p.getByText(L.instance).first().waitFor();
+  await p.getByRole("button", { name: new RegExp(L.instance) }).click();
+  await p.waitForTimeout(500);
+  await shot(p, `28-room-instance-select-${lang}`);
+  await p.context().close();
+  p = await open("#/rooms/egypt-morocco", { lang });
+  await p.getByRole("tab", { name: L.tabAdvanced }).click();
+  await p.getByText(L.instance).first().waitFor();
+  await p.waitForTimeout(400);
+  await shot(p, `29-room-instance-locked-${lang}`);
+  await p.context().close();
+
+  // Publish dialog with a field-level diff against the published draft
+  p = await open("#/rooms/egypt-morocco", { lang });
+  await p.getByRole("tab", { name: L.tabFlow }).click();
+  await p.waitForTimeout(200);
+  const o = p.getByRole("textbox", { name: L.outflow });
+  await o.fill("7500");
+  await o.press("Enter");
+  const tk = p.getByRole("textbox", { name: L.tick });
+  await tk.fill("500");
+  await tk.press("Enter");
+  await p.getByRole("button", { name: L.save }).click();
+  await p.waitForTimeout(600);
+  await p.getByRole("button", { name: L.publish, exact: true }).click();
+  await p.waitForTimeout(500);
+  await shot(p, `30-publish-diff-${lang}`);
+  await p.context().close();
+
+  // statePublished = false banner
+  p = await open("#/rooms/cup-final/live", { lang });
+  await p.getByRole("alert").first().waitFor();
+  await p.waitForTimeout(800);
+  await shot(p, `31-state-unpublished-banner-${lang}`);
+  await p.context().close();
+}
 
 await browser.close();
 stop();

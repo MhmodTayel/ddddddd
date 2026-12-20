@@ -4,7 +4,13 @@ import type {
   AssetUploadResponse,
   AuditEntry,
   BroadcastRequest,
+  CreateIntegrationRequest,
+  CreateIntegrationResponse,
   CreateLayoutRequest,
+  IntegrationDetail,
+  IntegrationPatch,
+  IntegrationSummary,
+  IntegrationVersionSummary,
   LayoutDetail,
   LayoutDoc,
   LayoutPresetSummary,
@@ -13,8 +19,10 @@ import type {
   LayoutVersionSummary,
   OutflowRequest,
   Page,
+  PublishIntegrationResponse,
   PublishLayoutResponse,
   PublishRoomResponse,
+  RedisInstanceSummary,
   RoomCommandRequest,
   RoomDetail,
   RoomDraft,
@@ -22,6 +30,9 @@ import type {
   RoomStatsPoint,
   RoomSummary,
   RoomVersionSummary,
+  RotateReadKeyResponse,
+  VisitorCancelRequest,
+  VisitorLookup,
 } from "@flowgate/protocol";
 import { ADMIN_BASE_PATH } from "@flowgate/protocol";
 import { AdminApiError, parseProblem } from "./problem.ts";
@@ -30,8 +41,10 @@ import type { AdminClient, AuditQuery, ListRoomsQuery } from "./types.ts";
 export interface HttpClientOptions {
   /** Origin of the admin API, e.g. `http://localhost:3300` ("" = same origin). */
   baseUrl: string;
-  /** Called on every request: login token, or the dev token. */
-  getToken: () => string | null;
+  /** Called on every request: the SSO bearer (may refresh first), or the dev token. */
+  getToken: () => string | null | Promise<string | null>;
+  /** A 401 came back: the session is gone (App redirects to login). */
+  onUnauthenticated?: () => void;
   fetch?: typeof fetch;
 }
 
@@ -56,7 +69,7 @@ export class HttpAdminClient implements AdminClient {
     opts: { body?: unknown; headers?: Record<string, string>; form?: FormData } = {},
   ): Promise<T> {
     const headers: Record<string, string> = { accept: "application/json", ...opts.headers };
-    const token = this.opts.getToken();
+    const token = await this.opts.getToken();
     if (token) headers.authorization = `Bearer ${token}`;
     let body: BodyInit | undefined;
     if (opts.form) body = opts.form;
@@ -84,7 +97,10 @@ export class HttpAdminClient implements AdminClient {
         json = null;
       }
     }
-    if (!res.ok) throw parseProblem(res.status, ct, json);
+    if (!res.ok) {
+      if (res.status === 401) this.opts.onUnauthenticated?.();
+      throw parseProblem(res.status, ct, json);
+    }
     return json as T;
   }
 
@@ -149,4 +165,29 @@ export class HttpAdminClient implements AdminClient {
     this.get<Page<AuditEntry>>(
       `/audit${qs({ entity: q.entity, entityId: q.entityId, cursor: q.cursor })}`,
     );
+
+  listRedisInstances = () => this.get<RedisInstanceSummary[]>("/redis-instances");
+
+  lookupVisitor = (rid: string, qid: string) =>
+    this.get<VisitorLookup>(`/rooms/${this.enc(rid)}/visitors/${this.enc(qid)}`);
+  cancelVisitor = (rid: string, qid: string, req: VisitorCancelRequest) =>
+    this.req<VisitorLookup>("POST", `/rooms/${this.enc(rid)}/visitors/${this.enc(qid)}/cancel`, {
+      body: req,
+    });
+
+  listIntegrations = () => this.get<IntegrationSummary[]>("/integrations");
+  createIntegration = (req: CreateIntegrationRequest) =>
+    this.req<CreateIntegrationResponse>("POST", "/integrations", { body: req });
+  getIntegration = (id: string) => this.get<IntegrationDetail>(`/integrations/${this.enc(id)}`);
+  patchIntegration = (id: string, patch: IntegrationPatch, revision: number) =>
+    this.req<IntegrationDetail>("PATCH", `/integrations/${this.enc(id)}`, {
+      body: patch,
+      headers: { "if-match": `"${revision}"` },
+    });
+  publishIntegration = (id: string) =>
+    this.req<PublishIntegrationResponse>("POST", `/integrations/${this.enc(id)}/publish`);
+  rotateReadKey = (id: string) =>
+    this.req<RotateReadKeyResponse>("POST", `/integrations/${this.enc(id)}/read-key`);
+  listIntegrationVersions = (id: string) =>
+    this.get<IntegrationVersionSummary[]>(`/integrations/${this.enc(id)}/versions`);
 }

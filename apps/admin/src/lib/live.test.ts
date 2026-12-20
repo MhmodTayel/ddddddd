@@ -5,6 +5,8 @@ import { startPoller } from "./poller.ts";
 
 const live = (o: Partial<RoomLive> = {}): RoomLive => ({
   rid: "r",
+  redisInstance: "default",
+  statePublished: true,
   phase: "queue",
   theta: 0,
   cohortN: 1000,

@@ -1,18 +1,25 @@
-import type { RoomDetail, RoomDraft, RoomPhase, ValidationIssue } from "@flowgate/protocol";
+import type {
+  RedisInstanceSummary,
+  RoomDetail,
+  RoomDraft,
+  RoomPhase,
+  ValidationIssue,
+} from "@flowgate/protocol";
 import { Alert, Breadcrumbs, Button, Chip, Tabs } from "@heroui/react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { AdminApiError } from "../client/problem.ts";
 import {
   buildPatch,
   defaultRoomDraft,
-  diffSummary,
+  diffRoom,
   issuesByPath,
+  redisInstanceLocked,
   validateRoomDraft,
 } from "../forms/roomForm.ts";
 import { ROOM_TABS, type RoomTab, tabForPath } from "../forms/roomTabs.ts";
 import { useAdmin, useNotify } from "../hooks/admin.tsx";
 import { useAsync } from "../hooks/useAsync.ts";
-import { t } from "../i18n/index.ts";
+import { localized, t } from "../i18n/index.ts";
 import { navigate } from "../lib/router.ts";
 import { ErrorState, LoadingBlock, PageHeader, PhaseChip, StatusChip } from "../ui/common.tsx";
 import { ConfirmDialog } from "../ui/controls.tsx";
@@ -41,6 +48,11 @@ export function RoomEditor({ id }: { id: string | null }) {
     [id],
   );
   const layouts = useAsync(() => client.listLayouts(), []);
+  // The instance list is a nicety: a failure leaves the select with the draft's own value.
+  const redis = useAsync<RedisInstanceSummary[] | null>(
+    () => client.listRedisInstances().catch(() => null),
+    [],
+  );
   const [epoch, setEpoch] = useState(0);
   /** After a 409: fetch the latest, then remount the form on it (drops the local edits). */
   const reloadFresh = async () => {
@@ -62,6 +74,7 @@ export function RoomEditor({ id }: { id: string | null }) {
       detail={room.data}
       layouts={(layouts.data?.items ?? []).map((l) => ({ id: l.id, name: l.name }))}
       phase={live.data?.phase ?? null}
+      redis={redis.data}
       onDetail={room.setData}
       onReload={() => void reloadFresh()}
       canWrite={can("rooms.write")}
@@ -75,6 +88,7 @@ function EditorBody({
   detail,
   layouts,
   phase,
+  redis,
   onDetail,
   onReload,
   canWrite,
@@ -84,6 +98,7 @@ function EditorBody({
   detail: RoomDetail | null;
   layouts: { id: string; name: string }[];
   phase: RoomPhase | null;
+  redis: RedisInstanceSummary[] | null;
   onDetail: (d: RoomDetail) => void;
   onReload: () => void;
   canWrite: boolean;
@@ -92,7 +107,7 @@ function EditorBody({
   const { client } = useAdmin();
   const notify = useNotify();
   const isNew = id === null;
-  // `loaded`: the draft when this editor opened (publish diff base); `saved`: last saved draft.
+  // `loaded`: the draft when this editor opened; `saved`: the last saved draft (patch base).
   const [loaded] = useState<RoomDraft>(() => detail?.draft ?? defaultRoomDraft());
   const saved = detail?.draft ?? loaded;
   const [f, setF] = useState<RoomDraft>(loaded);
@@ -125,7 +140,7 @@ function EditorBody({
   const jumpToFirstError = () => {
     const first = issues[0];
     if (first) setTab(tabForPath(first.path));
-    notify.error(t.editor.fixErrors, `${issues.length} issue${issues.length === 1 ? "" : "s"}`);
+    notify.error(t.editor.fixErrors, t.editor.issueCount(issues.length));
   };
 
   /** Returns the saved detail, or null when something blocked the save (already reported). */
@@ -142,13 +157,33 @@ function EditorBody({
       setConflict(null);
       return res;
     } catch (e) {
-      if (e instanceof AdminApiError && e.isConflict && !isNew) setConflict(t.editor.conflict);
-      else if (e instanceof AdminApiError && e.issues.length) {
+      if (e instanceof AdminApiError && !isNew && (e.isConflict || e.isPreconditionRequired)) {
+        await explainConflict(e);
+      } else if (e instanceof AdminApiError && e.issues.length) {
         setServer(e.issues);
         setTab(tabForPath(e.issues[0]?.path ?? ""));
         notify.error(e.message);
       } else notify.error(e);
       return null;
+    }
+  };
+
+  /**
+   * 428 = our PATCH had no revision (a console bug); 409 = either a stale revision (someone else
+   * saved) or a rule violation such as moving a live room's Valkey instance. Fetch the room to
+   * tell them apart: a changed revision means stale.
+   */
+  const explainConflict = async (e: AdminApiError) => {
+    if (e.isPreconditionRequired) {
+      setConflict(t.editor.preconditionRequired);
+      return;
+    }
+    try {
+      const fresh = await client.getRoom((detail as RoomDetail).draft.id);
+      if (fresh.revision !== (detail as RoomDetail).revision) setConflict(t.editor.conflictStale);
+      else notify.error(e, t.editor.redisPending409);
+    } catch {
+      setConflict(t.editor.conflictStale);
     }
   };
 
@@ -186,19 +221,21 @@ function EditorBody({
     }
   };
 
-  const diff = useMemo(
-    () => (isNew ? diffSummary(null, f) : diffSummary(loaded, f)),
-    [isNew, loaded, f],
-  );
+  // The publish diff is against what is live (`publishedDraft`), not against the draft as loaded.
+  const published = detail?.publishedDraft ?? null;
+  const diff = useMemo(() => diffRoom(published, f), [published, f]);
   const dirtyAtLoad = detail?.dirty ?? true;
+  const redisLocked = redisInstanceLocked(detail?.status ?? "draft", phase);
   const Tab = TAB_COMPONENTS[tab];
-  const title = isNew ? t.editor.newTitle : detail?.draft.displayName.en || id;
+  const title = isNew ? t.editor.newTitle : localized(detail?.draft.displayName) || id;
 
   return (
     <>
       <Breadcrumbs className="mb-3">
         <Breadcrumbs.Item href="#/rooms">{t.rooms.title}</Breadcrumbs.Item>
-        <Breadcrumbs.Item>{isNew ? t.editor.newTitle : (id as string)}</Breadcrumbs.Item>
+        <Breadcrumbs.Item>
+          {isNew ? t.editor.newTitle : localized(detail?.draft.displayName) || (id as string)}
+        </Breadcrumbs.Item>
       </Breadcrumbs>
       <PageHeader
         title={title}
@@ -219,7 +256,7 @@ function EditorBody({
         }
         subtitle={
           detail
-            ? `Revision ${detail.revision} · ${detail.publishedVersion ? `published v${detail.publishedVersion}` : "never published"} · last edit by ${detail.updatedBy}`
+            ? t.editor.subtitle(detail.revision, detail.publishedVersion, detail.updatedBy)
             : undefined
         }
         actions={
@@ -241,9 +278,11 @@ function EditorBody({
               variant="primary"
               isDisabled={!canPublish || isNew || (!edited && !dirtyAtLoad)}
               isPending={busy === "publish"}
-              onPress={() =>
-                local.length ? (setAttempted(true), jumpToFirstError()) : setConfirm(true)
-              }
+              onPress={() => {
+                if (local.length === 0) return setConfirm(true);
+                setAttempted(true);
+                jumpToFirstError();
+              }}
             >
               {t.editor.publish}
             </Button>
@@ -265,13 +304,15 @@ function EditorBody({
         <Alert status="warning" className="mb-4">
           <Alert.Indicator />
           <Alert.Content>
-            <Alert.Title>{t.common.noPermission} Fields are read-only.</Alert.Title>
+            <Alert.Title>
+              {t.editor.readOnly} {t.common.readOnlyFields}
+            </Alert.Title>
           </Alert.Content>
         </Alert>
       ) : null}
       <Tabs selectedKey={tab} onSelectionChange={(k) => setTab(String(k) as RoomTab)}>
         <Tabs.ListContainer>
-          <Tabs.List aria-label="Room settings">
+          <Tabs.List aria-label={t.editor.settingsAria}>
             {ROOM_TABS.map((k) => (
               <Tabs.Tab key={k} id={k}>
                 {t.editor.tabs[k]}
@@ -279,7 +320,7 @@ function EditorBody({
                   <span
                     className="ms-1.5 size-1.5 rounded-full bg-danger"
                     role="img"
-                    aria-label="has errors"
+                    aria-label={t.common.hasErrors}
                   />
                 ) : null}
                 <Tabs.Indicator />
@@ -291,7 +332,16 @@ function EditorBody({
           <Tabs.Panel key={k} id={k} className="pt-6">
             {k === tab ? (
               <div className="rounded-2xl border border-border bg-surface p-6">
-                <Tab f={f} set={set} err={err} ro={ro} isNew={isNew} layouts={layouts} />
+                <Tab
+                  f={f}
+                  set={set}
+                  err={err}
+                  ro={ro}
+                  isNew={isNew}
+                  layouts={layouts}
+                  redis={redis}
+                  redisLocked={redisLocked}
+                />
               </div>
             ) : null}
           </Tabs.Panel>
@@ -302,45 +352,47 @@ function EditorBody({
         onOpenChange={setConfirm}
         title={t.editor.publishTitle}
         confirmLabel={
-          detail?.publishedVersion ? `Publish v${detail.publishedVersion + 1}` : t.editor.publish
+          detail?.publishedVersion
+            ? t.editor.publishVersion(detail.publishedVersion + 1)
+            : t.editor.publish
         }
         onConfirm={onPublish}
         isPending={busy === "publish"}
       >
         <p className="text-sm text-muted">{t.editor.publishBody}</p>
-        <div className="mt-3 max-h-64 overflow-auto rounded-xl border border-border text-sm">
-          {diff.length === 0 ? (
-            <p className="p-3 text-muted">
-              {dirtyAtLoad
-                ? "No edits in this session. The saved draft differs from the published version."
-                : t.editor.nothingToPublish}
-            </p>
-          ) : (
-            <table className="w-full">
-              <thead className="text-start text-xs text-muted">
-                <tr>
-                  <th className="p-2 text-start font-medium">Setting</th>
-                  <th className="p-2 text-start font-medium">{t.editor.from}</th>
-                  <th className="p-2 text-start font-medium">{t.editor.to}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {diff.map((d) => (
-                  <tr key={d.field} className="border-t border-border">
-                    <td className="p-2 font-mono text-xs">{d.field}</td>
-                    <td className="p-2 text-muted line-through decoration-muted/40">{d.from}</td>
-                    <td className="p-2 font-medium">{d.to}</td>
+        {published === null ? (
+          <p className="mt-3 rounded-xl border border-border p-3 text-sm">{t.editor.diffFirst}</p>
+        ) : (
+          <div className="mt-3 max-h-64 overflow-auto rounded-xl border border-border text-sm">
+            {diff.length === 0 ? (
+              <p className="p-3 text-muted">{t.editor.diffNone}</p>
+            ) : (
+              <table className="w-full" aria-label={t.editor.publishTitle}>
+                <thead className="text-xs text-muted">
+                  <tr>
+                    <th className="p-2 text-start font-medium">{t.editor.diffSetting}</th>
+                    <th className="p-2 text-start font-medium">{t.editor.from}</th>
+                    <th className="p-2 text-start font-medium">{t.editor.to}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-        {!isNew && dirtyAtLoad && diff.length > 0 ? (
-          <p className="mt-2 text-xs text-muted">
-            The draft already had unpublished changes before this session; they go live too.
-          </p>
-        ) : null}
+                </thead>
+                <tbody>
+                  {diff.map((d) => (
+                    <tr key={d.field} className="border-t border-border align-top">
+                      <td className="p-2 font-medium">{d.label}</td>
+                      <td className="p-2 text-muted line-through decoration-muted/40">
+                        <bdi>{d.from}</bdi>
+                      </td>
+                      <td className="p-2 font-medium">
+                        <bdi>{d.to}</bdi>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+        {edited ? <p className="mt-2 text-xs text-muted">{t.editor.diffUnsaved}</p> : null}
       </ConfirmDialog>
     </>
   );

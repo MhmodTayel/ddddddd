@@ -6,7 +6,14 @@ import type {
   AssetUploadResponse,
   AuditEntry,
   BroadcastRequest,
+  CreateIntegrationRequest,
+  CreateIntegrationResponse,
   CreateLayoutRequest,
+  IntegrationDetail,
+  IntegrationPatch,
+  IntegrationRule,
+  IntegrationSummary,
+  IntegrationVersionSummary,
   LayoutDetail,
   LayoutDoc,
   LayoutMode,
@@ -16,8 +23,10 @@ import type {
   LayoutVersionSummary,
   OutflowRequest,
   Page,
+  PublishIntegrationResponse,
   PublishLayoutResponse,
   PublishRoomResponse,
+  RedisInstanceSummary,
   RoomCommand,
   RoomCommandRequest,
   RoomDetail,
@@ -27,13 +36,18 @@ import type {
   RoomStatsPoint,
   RoomSummary,
   RoomVersionSummary,
+  RotateReadKeyResponse,
   SlotName,
   ValidationIssue,
+  VisitorCancelRequest,
+  VisitorLookup,
+  VisitorStatus,
 } from "@flowgate/protocol";
 import { can } from "@flowgate/protocol";
+import { validateCreate, validateRules } from "../forms/integration.ts";
 import { buildPatch, validateRoomDraft } from "../forms/roomForm.ts";
 import { hasErrors, localIssues } from "../layout/draft.ts";
-import { ROLE_SETS, seedAudit, seedRooms } from "./mockData.ts";
+import { REDIS_INSTANCES, ROLE_SETS, seedAudit, seedRooms } from "./mockData.ts";
 import { AdminApiError } from "./problem.ts";
 import type { AdminClient, AuditQuery, ListRoomsQuery } from "./types.ts";
 
@@ -47,6 +61,36 @@ interface RoomRec {
   updatedAt: string;
   updatedBy: string;
   publishedAt: string | null;
+  /** The signed state document exists in Redis (false → the data plane answers 503). */
+  statePublished: boolean;
+}
+interface IntegrationRec {
+  id: string;
+  name: string;
+  hmacKid: string;
+  queueBaseUrl: string | null;
+  cookieDomain: string | null;
+  rules: IntegrationRule[];
+  published: IntegrationSnapshot | null;
+  revision: number;
+  version: number | null;
+  publishedAt: string | null;
+  versions: IntegrationVersionSummary[];
+  readKeyHash: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+type IntegrationSnapshot = Pick<
+  IntegrationRec,
+  "name" | "hmacKid" | "queueBaseUrl" | "cookieDomain" | "rules"
+>;
+interface VisitorRec {
+  status: VisitorStatus;
+  lane: "cohort" | "fifo";
+  usersAhead: number | null;
+  identityBound: boolean;
+  joinedAt: string;
+  eligibleUntil: string | null;
 }
 interface LayoutRec {
   id: string;
@@ -112,6 +156,8 @@ export class MockAdminClient implements AdminClient {
   private layouts = new Map<string, LayoutRec>();
   private audit: AuditEntry[];
   private liveStart: Map<string, number> = new Map();
+  private visitors = new Map<string, VisitorRec>();
+  private integrations = new Map<string, IntegrationRec>();
   private seq = 100;
 
   constructor(opts: MockOptions = {}) {
@@ -150,10 +196,13 @@ export class MockAdminClient implements AdminClient {
         updatedAt: at,
         updatedBy: s.updatedBy,
         publishedAt: published ? at : null,
+        statePublished: s.statePublished ?? true,
       });
     }
     this.liveStart.set("egypt-morocco", t);
     this.seedLayouts(t);
+    this.seedVisitors(t);
+    this.seedIntegrations(t);
   }
 
   // ---------- plumbing ----------
@@ -208,6 +257,7 @@ export class MockAdminClient implements AdminClient {
       publishedVersion: r.version,
       publishedAt: r.publishedAt,
       dirty: r.published === null || JSON.stringify(r.published) !== JSON.stringify(r.draft),
+      publishedDraft: r.published ? structuredClone(r.published) : null,
       updatedAt: r.updatedAt,
       updatedBy: r.updatedBy,
     };
@@ -248,7 +298,7 @@ export class MockAdminClient implements AdminClient {
     if (this.rooms.has(draft.id)) {
       throw new AdminApiError(409, "CONFLICT", `A room with id "${draft.id}" already exists.`);
     }
-    const issues = validateRoomDraft(draft, { isNew: true });
+    const issues = [...validateRoomDraft(draft, { isNew: true }), ...this.instanceIssues(draft)];
     if (hasErrors(issues)) {
       throw new AdminApiError(422, "VALIDATION_FAILED", "The room is not valid.", issues);
     }
@@ -262,6 +312,7 @@ export class MockAdminClient implements AdminClient {
       updatedAt: new Date(this.now()).toISOString(),
       updatedBy: this.user.id,
       publishedAt: null,
+      statePublished: false,
     };
     this.rooms.set(draft.id, rec);
     this.log("room.create", "room", draft.id, null, { mode: draft.mode });
@@ -278,6 +329,9 @@ export class MockAdminClient implements AdminClient {
     await this.wait();
     this.need("rooms.write");
     const r = this.room(id);
+    if (!Number.isInteger(revision)) {
+      throw new AdminApiError(428, "PRECONDITION_REQUIRED", "If-Match is required.");
+    }
     if (revision !== r.revision) {
       throw new AdminApiError(
         409,
@@ -286,7 +340,14 @@ export class MockAdminClient implements AdminClient {
       );
     }
     const next = { ...r.draft, ...patch, id: r.draft.id };
-    const issues = validateRoomDraft(next);
+    if (next.redisInstance !== r.draft.redisInstance && this.isLive(r)) {
+      throw new AdminApiError(
+        409,
+        "CONFLICT",
+        "The Valkey instance cannot change while the room is published and live.",
+      );
+    }
+    const issues = [...validateRoomDraft(next), ...this.instanceIssues(next)];
     if (hasErrors(issues)) {
       throw new AdminApiError(422, "VALIDATION_FAILED", "The room is not valid.", issues);
     }
@@ -298,11 +359,30 @@ export class MockAdminClient implements AdminClient {
     return this.detail(r);
   }
 
+  /** Same rule as the API: published and phase not idle/post (a room with no live state is free). */
+  private isLive(r: RoomRec): boolean {
+    return r.published !== null && r.phase !== null && r.phase !== "idle" && r.phase !== "post";
+  }
+
+  private instanceIssues(d: RoomDraft): ValidationIssue[] {
+    return REDIS_INSTANCES.some((i) => i.name === d.redisInstance)
+      ? []
+      : [
+          {
+            path: "redisInstance",
+            code: "unknown",
+            message: `"${d.redisInstance}" is not a configured Valkey instance.`,
+            severity: "error",
+          },
+        ];
+  }
+
   private pushVersion(r: RoomRec): PublishRoomResponse {
     this.need("rooms.publish");
     const version = (r.version ?? 0) + 1;
     r.version = version;
     r.published = structuredClone(r.draft);
+    r.statePublished = true;
     r.publishedAt = new Date(this.now()).toISOString();
     const h = hash(JSON.stringify(r.draft) + version);
     r.versions.unshift({ version, hash: h, publishedAt: r.publishedAt, publishedBy: this.user.id });
@@ -365,6 +445,8 @@ export class MockAdminClient implements AdminClient {
     const tickAge = running ? Math.round(420 + 380 * (0.5 + 0.5 * wobble(t, 5))) : null;
     return {
       rid: id,
+      redisInstance: r.draft.redisInstance,
+      statePublished: r.statePublished,
       phase,
       theta: admitted,
       cohortN,
@@ -768,5 +850,380 @@ export class MockAdminClient implements AdminClient {
           (!q.entity || a.entity === q.entity) && (!q.entityId || a.entityId.includes(q.entityId)),
       ),
     );
+  }
+
+  // ---------- Valkey instances ----------
+
+  async listRedisInstances(): Promise<RedisInstanceSummary[]> {
+    await this.wait();
+    this.need("rooms.read");
+    return REDIS_INSTANCES.map((i) => ({
+      ...i,
+      roomCount: [...this.rooms.values()].filter((r) => r.draft.redisInstance === i.name).length,
+    }));
+  }
+
+  // ---------- visitor support ----------
+
+  private seedVisitors(t: number): void {
+    const at = (min: number) => new Date(t + min * 60_000).toISOString();
+    const put = (rid: string, qid: string, v: VisitorRec) => this.visitors.set(`${rid}:${qid}`, v);
+    put("egypt-morocco", "q-7f3a91c2d0", {
+      status: "waiting",
+      lane: "cohort",
+      usersAhead: 412_906,
+      identityBound: true,
+      joinedAt: at(-118),
+      eligibleUntil: null,
+    });
+    put("egypt-morocco", "q-aa01bb02e5", {
+      status: "eligible",
+      lane: "fifo",
+      usersAhead: 0,
+      identityBound: false,
+      joinedAt: at(-31),
+      eligibleUntil: at(4),
+    });
+    put("egypt-morocco", "q-10c0ffee77", {
+      status: "redeemed",
+      lane: "cohort",
+      usersAhead: null,
+      identityBound: true,
+      joinedAt: at(-140),
+      eligibleUntil: at(-50),
+    });
+  }
+
+  private visitor(rid: string, qid: string): VisitorLookup {
+    this.room(rid);
+    const v = this.visitors.get(`${rid}:${qid}`);
+    if (!v) {
+      return {
+        rid,
+        qid,
+        status: "unknown",
+        lane: null,
+        usersAhead: null,
+        identityBound: false,
+        joinedAt: null,
+        eligibleUntil: null,
+      };
+    }
+    return { rid, qid, ...v };
+  }
+
+  async lookupVisitor(rid: string, qid: string): Promise<VisitorLookup> {
+    await this.wait();
+    this.need("visitors.read");
+    return this.visitor(rid, qid.trim());
+  }
+
+  async cancelVisitor(rid: string, qid: string, req: VisitorCancelRequest): Promise<VisitorLookup> {
+    await this.wait();
+    this.need("visitors.cancel");
+    if (!req.reason.trim()) {
+      throw new AdminApiError(422, "VALIDATION_FAILED", "A reason is required.", [
+        { path: "reason", code: "required", message: "A reason is required.", severity: "error" },
+      ]);
+    }
+    const cur = this.visitor(rid, qid);
+    if (cur.status !== "waiting" && cur.status !== "eligible") {
+      throw new AdminApiError(
+        409,
+        "CONFLICT",
+        `The ticket is ${cur.status} and cannot be cancelled.`,
+      );
+    }
+    const v = this.visitors.get(`${rid}:${qid}`);
+    if (v) {
+      v.status = "cancelled";
+      v.usersAhead = null;
+      v.eligibleUntil = null;
+    }
+    this.log(
+      "visitor.cancel",
+      "visitor",
+      `${rid}/${qid}`,
+      { status: cur.status },
+      { reason: req.reason },
+    );
+    return this.visitor(rid, qid);
+  }
+
+  // ---------- integrations ----------
+
+  private seedIntegrations(t: number): void {
+    const at = (min: number) => new Date(t + min * 60_000).toISOString();
+    const rule = (
+      name: string,
+      validator: "path" | "host" | "header" | "cookie",
+      operator: "starts-with" | "equals" | "exists",
+      values: string[],
+      action: IntegrationRule["action"],
+      extra: { name?: string; negate?: boolean } = {},
+    ): IntegrationRule => ({
+      name,
+      triggers: [
+        {
+          logic: "and",
+          parts: [
+            {
+              validator,
+              operator,
+              values,
+              negate: extra.negate ?? false,
+              ignoreCase: true,
+              ...(extra.name ? { name: extra.name } : {}),
+            },
+          ],
+        },
+      ],
+      action,
+    });
+    const webRules: IntegrationRule[] = [
+      rule("Egypt vs Morocco checkout", "path", "starts-with", ["/book/egypt-morocco"], {
+        type: "queue",
+        rid: "egypt-morocco",
+        layoutId: "layout-derby-night",
+        locale: "ar",
+      }),
+      rule("Derby checkout", "path", "starts-with", ["/book/ahly-zamalek"], {
+        type: "queue",
+        rid: "ahly-zamalek",
+      }),
+      rule(
+        "Staff bypass",
+        "header",
+        "equals",
+        ["1"],
+        { type: "ignore", rid: "" },
+        { name: "x-staff" },
+      ),
+    ];
+    const mk = (
+      id: string,
+      name: string,
+      kid: string,
+      rules: IntegrationRule[],
+      published: boolean,
+      versions: number,
+    ) => {
+      const snap: IntegrationSnapshot = {
+        name,
+        hmacKid: kid,
+        queueBaseUrl: "https://queue.tazkarti.example",
+        cookieDomain: ".tazkarti.example",
+        rules: structuredClone(rules),
+      };
+      this.integrations.set(id, {
+        id,
+        ...structuredClone(snap),
+        published: published ? snap : null,
+        revision: 1,
+        version: published ? versions : null,
+        publishedAt: published ? at(-200) : null,
+        versions: published
+          ? Array.from({ length: versions }, (_, i) => ({
+              version: versions - i,
+              hash: hash(`${id}${versions - i}`),
+              publishedAt: at(-200 - i * 1900),
+              publishedBy: i === 0 ? "omar.hassan" : "mona.tarek",
+            }))
+          : [],
+        readKeyHash: hash(`${id}key`),
+        updatedAt: at(-210),
+        updatedBy: "omar.hassan",
+      });
+    };
+    mk("tazkarti-web", "Tazkarti web", "tazkarti-web-2026-01", webRules, true, 4);
+    mk(
+      "tazkarti-app-api",
+      "Tazkarti app API",
+      "tazkarti-app-2026-01",
+      webRules.slice(0, 1),
+      false,
+      0,
+    );
+  }
+
+  private integration(id: string): IntegrationRec {
+    const i = this.integrations.get(id);
+    if (!i) throw new AdminApiError(404, "NOT_FOUND", `Integration "${id}" does not exist.`);
+    return i;
+  }
+
+  private integrationSummary(i: IntegrationRec): IntegrationSummary {
+    const snap: IntegrationSnapshot = {
+      name: i.name,
+      hmacKid: i.hmacKid,
+      queueBaseUrl: i.queueBaseUrl,
+      cookieDomain: i.cookieDomain,
+      rules: i.rules,
+    };
+    return {
+      id: i.id,
+      name: i.name,
+      hmacKid: i.hmacKid,
+      queueBaseUrl: i.queueBaseUrl,
+      publishedVersion: i.version,
+      publishedAt: i.publishedAt,
+      dirty: i.published === null || JSON.stringify(i.published) !== JSON.stringify(snap),
+      ruleCount: i.rules.length,
+    };
+  }
+
+  private integrationDetail(i: IntegrationRec): IntegrationDetail {
+    return {
+      ...this.integrationSummary(i),
+      cookieDomain: i.cookieDomain,
+      rules: structuredClone(i.rules),
+      revision: i.revision,
+      updatedAt: i.updatedAt,
+      updatedBy: i.updatedBy,
+    };
+  }
+
+  private readKey(): string {
+    const bytes = new Uint8Array(24);
+    globalThis.crypto.getRandomValues(bytes);
+    return `fgrk_${[...bytes].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+  }
+
+  async listIntegrations(): Promise<IntegrationSummary[]> {
+    await this.wait();
+    this.need("integrations.read");
+    return [...this.integrations.values()].map((i) => this.integrationSummary(i));
+  }
+
+  async createIntegration(req: CreateIntegrationRequest): Promise<CreateIntegrationResponse> {
+    await this.wait();
+    this.need("integrations.write");
+    if (this.integrations.has(req.id)) {
+      throw new AdminApiError(
+        409,
+        "CONFLICT",
+        `An integration with id "${req.id}" already exists.`,
+      );
+    }
+    const issues = validateCreate(req);
+    if (Object.keys(issues).length > 0) {
+      throw new AdminApiError(
+        422,
+        "VALIDATION_FAILED",
+        "The integration is not valid.",
+        Object.entries(issues).map(([path, message]) => ({
+          path,
+          code: "invalid",
+          message,
+          severity: "error" as const,
+        })),
+      );
+    }
+    const key = this.readKey();
+    const rec: IntegrationRec = {
+      id: req.id,
+      name: req.name,
+      hmacKid: req.hmacKid,
+      queueBaseUrl: req.queueBaseUrl,
+      cookieDomain: req.cookieDomain ?? null,
+      rules: [],
+      published: null,
+      revision: 1,
+      version: null,
+      publishedAt: null,
+      versions: [],
+      readKeyHash: hash(key),
+      updatedAt: new Date(this.now()).toISOString(),
+      updatedBy: this.user.id,
+    };
+    this.integrations.set(rec.id, rec);
+    this.log("integration.create", "integration", rec.id, null, { hmacKid: rec.hmacKid });
+    return { integration: this.integrationDetail(rec), readKey: key };
+  }
+
+  async getIntegration(id: string): Promise<IntegrationDetail> {
+    await this.wait();
+    this.need("integrations.read");
+    return this.integrationDetail(this.integration(id));
+  }
+
+  async patchIntegration(
+    id: string,
+    patch: IntegrationPatch,
+    revision: number,
+  ): Promise<IntegrationDetail> {
+    await this.wait();
+    this.need("integrations.write");
+    const i = this.integration(id);
+    if (!Number.isInteger(revision)) {
+      throw new AdminApiError(428, "PRECONDITION_REQUIRED", "If-Match is required.");
+    }
+    if (revision !== i.revision) {
+      throw new AdminApiError(
+        409,
+        "CONFLICT",
+        `This integration was changed by ${i.updatedBy} (revision ${i.revision}).`,
+      );
+    }
+    const issues = patch.rules ? validateRules(patch.rules) : {};
+    if (Object.keys(issues).length > 0) {
+      throw new AdminApiError(
+        422,
+        "VALIDATION_FAILED",
+        "The rules are not valid.",
+        Object.entries(issues).map(([path, message]) => ({
+          path,
+          code: "invalid",
+          message,
+          severity: "error" as const,
+        })),
+      );
+    }
+    if (patch.name !== undefined) i.name = patch.name;
+    if (patch.hmacKid !== undefined) i.hmacKid = patch.hmacKid;
+    if (patch.queueBaseUrl !== undefined) i.queueBaseUrl = patch.queueBaseUrl;
+    if (patch.cookieDomain !== undefined) i.cookieDomain = patch.cookieDomain;
+    if (patch.rules !== undefined) i.rules = structuredClone(patch.rules);
+    i.revision += 1;
+    i.updatedAt = new Date(this.now()).toISOString();
+    i.updatedBy = this.user.id;
+    this.log("integration.update", "integration", id, null, Object.keys(patch));
+    return this.integrationDetail(i);
+  }
+
+  async publishIntegration(id: string): Promise<PublishIntegrationResponse> {
+    await this.wait();
+    this.need("integrations.publish");
+    const i = this.integration(id);
+    const version = (i.version ?? 0) + 1;
+    i.version = version;
+    i.publishedAt = new Date(this.now()).toISOString();
+    i.published = {
+      name: i.name,
+      hmacKid: i.hmacKid,
+      queueBaseUrl: i.queueBaseUrl,
+      cookieDomain: i.cookieDomain,
+      rules: structuredClone(i.rules),
+    };
+    const h = hash(JSON.stringify(i.published) + version);
+    i.versions.unshift({ version, hash: h, publishedAt: i.publishedAt, publishedBy: this.user.id });
+    this.log("integration.publish", "integration", id, { version: version - 1 }, { version });
+    return { version, hash: h };
+  }
+
+  async rotateReadKey(id: string): Promise<RotateReadKeyResponse> {
+    await this.wait();
+    this.need("integrations.write");
+    const i = this.integration(id);
+    const key = this.readKey();
+    i.readKeyHash = hash(key);
+    this.log("integration.rotate-key", "integration", id, null, null);
+    return { readKey: key };
+  }
+
+  async listIntegrationVersions(id: string): Promise<IntegrationVersionSummary[]> {
+    await this.wait();
+    this.need("integrations.read");
+    return structuredClone(this.integration(id).versions);
   }
 }

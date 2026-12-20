@@ -3,7 +3,7 @@ import { Button, Card, Chip } from "@heroui/react";
 import { useState } from "react";
 import { useAdmin, useNotify } from "../hooks/admin.tsx";
 import { useAsync } from "../hooks/useAsync.ts";
-import { t } from "../i18n/index.ts";
+import { localized, t } from "../i18n/index.ts";
 import { formatDateTime } from "../lib/datetime.ts";
 import { navigate } from "../lib/router.ts";
 import { ErrorState, LoadingBlock, PageHeader } from "../ui/common.tsx";
@@ -88,7 +88,7 @@ export function LayoutsList() {
               render: (r) =>
                 r.publishedVersion ? (
                   <Chip size="sm" color="success" variant="soft">
-                    v{r.publishedVersion}
+                    {t.common.version(r.publishedVersion)}
                   </Chip>
                 ) : (
                   <span className="text-muted">{t.layouts.notPublished}</span>
@@ -100,7 +100,8 @@ export function LayoutsList() {
               sortValue: (r) => Date.parse(r.draftUpdatedAt),
               render: (r) => (
                 <span className="tnum">
-                  {formatDateTime(r.draftUpdatedAt)} · {r.draftUpdatedBy}
+                  <bdi dir="ltr">{formatDateTime(r.draftUpdatedAt)}</bdi> ·{" "}
+                  <bdi>{r.draftUpdatedBy}</bdi>
                 </span>
               ),
             },
@@ -122,22 +123,19 @@ export function LayoutsList() {
                 <div className="bg-default/60">
                   <img
                     src={p.thumbnailUrl}
-                    alt={`${p.name.en} preview`}
+                    alt={localized(p.name)}
                     loading="lazy"
                     className="mx-auto aspect-[3/4] w-full object-cover object-top"
                   />
                 </div>
                 <Card.Content className="flex flex-1 flex-col gap-2 p-4">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="font-semibold">{p.name.en}</h3>
+                    <h3 className="font-semibold">{localized(p.name)}</h3>
                     <Chip size="sm" variant="soft" color="accent">
                       {t.layouts.modes[p.mode]}
                     </Chip>
                   </div>
-                  <p className="text-sm text-muted">{p.description.en}</p>
-                  <p className="text-sm text-muted" dir="rtl" lang="ar">
-                    {p.name.ar}
-                  </p>
+                  <p className="text-sm text-muted">{localized(p.description)}</p>
                   <div className="flex flex-wrap gap-1">
                     {p.tags.map((tag) => (
                       <Chip key={tag} size="sm" variant="tertiary">
@@ -166,7 +164,7 @@ export function LayoutsList() {
       <ConfirmDialog
         isOpen={!!pick}
         onOpenChange={(o) => !o && setPick(null)}
-        title={`${t.layouts.newFromTheme}: ${pick?.name.en ?? ""}`}
+        title={`${t.layouts.newFromTheme}: ${pick ? localized(pick.name) : ""}`}
         confirmLabel={t.layouts.create}
         isPending={busy}
         isDisabled={!name.trim()}

@@ -3,7 +3,7 @@ import { Button, SearchField } from "@heroui/react";
 import { useState } from "react";
 import { useAdmin } from "../hooks/admin.tsx";
 import { useAsync } from "../hooks/useAsync.ts";
-import { t } from "../i18n/index.ts";
+import { getLang, localized, t } from "../i18n/index.ts";
 import { formatDateTime } from "../lib/datetime.ts";
 import { navigate } from "../lib/router.ts";
 import { ErrorState, LoadingBlock, nf, PageHeader, PhaseChip, StatusChip } from "../ui/common.tsx";
@@ -59,18 +59,21 @@ export function RoomsList() {
               id: "name",
               label: t.rooms.colName,
               isRowHeader: true,
-              sortValue: (r) => r.displayName.en,
-              render: (r) => (
-                <div>
-                  <div className="font-medium">{r.displayName.en}</div>
-                  <div className="text-xs text-muted">
-                    {r.id} ·{" "}
-                    <span dir="rtl" lang="ar">
-                      {r.displayName.ar}
-                    </span>
+              sortValue: (r) => localized(r.displayName),
+              render: (r) => {
+                const ar = getLang() === "ar";
+                return (
+                  <div>
+                    <div className="font-medium">{localized(r.displayName)}</div>
+                    <div className="text-xs text-muted">
+                      <span dir="ltr">{r.id}</span> ·{" "}
+                      <span dir={ar ? "ltr" : "rtl"} lang={ar ? "en" : "ar"}>
+                        {ar ? r.displayName.en : r.displayName.ar}
+                      </span>
+                    </div>
                   </div>
-                </div>
-              ),
+                );
+              },
             },
             {
               id: "phase",
@@ -88,7 +91,11 @@ export function RoomsList() {
               id: "start",
               label: t.rooms.colStart,
               sortValue: (r) => (r.startAt ? Date.parse(r.startAt) : null),
-              render: (r) => <span className="tnum">{formatDateTime(r.startAt)}</span>,
+              render: (r) => (
+                <span dir="ltr" className="tnum">
+                  {formatDateTime(r.startAt)}
+                </span>
+              ),
             },
             {
               id: "outflow",
@@ -100,7 +107,8 @@ export function RoomsList() {
               id: "version",
               label: t.rooms.colVersion,
               sortValue: (r) => r.publishedVersion,
-              render: (r) => (r.publishedVersion ? `v${r.publishedVersion}` : t.common.none),
+              render: (r) =>
+                r.publishedVersion ? t.common.version(r.publishedVersion) : t.common.none,
             },
             {
               id: "actions",

@@ -48,7 +48,7 @@ export function PublishPanel({
             variant="soft"
             color={errors ? "danger" : warnings ? "warning" : "success"}
           >
-            {issues.length ? L.issuesCount(errors, warnings) : "OK"}
+            {issues.length ? L.issuesCount(errors, warnings) : L.ok}
           </Chip>
         </div>
         {dirty ? <p className="text-xs text-warning">{L.saveFirst}</p> : null}
@@ -68,7 +68,7 @@ export function PublishPanel({
                   {list.map((i) => (
                     <li key={`${i.code}${i.message}`} className="flex items-start gap-2 text-sm">
                       <Chip size="sm" variant="soft" color={SEV[i.severity]}>
-                        {i.severity}
+                        {L.severity[i.severity]}
                       </Chip>
                       <span>{i.message}</span>
                     </li>
@@ -121,13 +121,17 @@ export function PublishPanel({
               label: L.colVersion,
               isRowHeader: true,
               sortValue: (v) => v.version,
-              render: (v) => <span className="font-medium">v{v.version}</span>,
+              render: (v) => <span className="font-medium">{t.common.version(v.version)}</span>,
             },
             {
               id: "at",
               label: L.colPublished,
               sortValue: (v) => Date.parse(v.publishedAt),
-              render: (v) => <span className="tnum">{formatDateTime(v.publishedAt)}</span>,
+              render: (v) => (
+                <span dir="ltr" className="tnum">
+                  {formatDateTime(v.publishedAt)}
+                </span>
+              ),
             },
             { id: "by", label: L.colBy, render: (v) => v.publishedBy },
             { id: "ap", label: L.colApproved, render: (v) => v.approvedBy ?? t.common.none },
@@ -137,7 +141,7 @@ export function PublishPanel({
               render: (v) =>
                 v.version === versions[0]?.version ? (
                   <Chip size="sm" variant="soft" color="success">
-                    Live
+                    {L.live}
                   </Chip>
                 ) : (
                   <Button

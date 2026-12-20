@@ -5,6 +5,10 @@ import {
   toZoned,
   type ZonedDateTime,
 } from "@internationalized/date";
+import { intlLocale } from "../i18n/index.ts";
+
+/** Intl for ar inserts RLM/ALM marks that fight a surrounding dir="ltr" isolate. */
+const BIDI_MARKS = /[\u200e\u200f\u061c]/g;
 
 export const DEFAULT_TZ = "Africa/Cairo";
 
@@ -31,19 +35,23 @@ export function retimezone(iso: string | null, tz: string): string | null {
 
 export { fromAbsolute, now, toZoned };
 
-export function formatDateTime(iso: string | null, tz = DEFAULT_TZ, locale = "en-GB"): string {
+export function formatDateTime(iso: string | null, tz = DEFAULT_TZ, locale = intlLocale()): string {
   if (!iso) return "—";
   return new Intl.DateTimeFormat(locale, {
     timeZone: tz,
     dateStyle: "medium",
     timeStyle: "short",
-  }).format(new Date(iso));
+  })
+    .format(new Date(iso))
+    .replace(BIDI_MARKS, "");
 }
 
-export function formatTime(iso: string, tz = DEFAULT_TZ): string {
-  return new Intl.DateTimeFormat("en-GB", {
+export function formatTime(iso: string, tz = DEFAULT_TZ, locale = intlLocale()): string {
+  return new Intl.DateTimeFormat(locale, {
     timeZone: tz,
     hour: "2-digit",
     minute: "2-digit",
-  }).format(new Date(iso));
+  })
+    .format(new Date(iso))
+    .replace(BIDI_MARKS, "");
 }

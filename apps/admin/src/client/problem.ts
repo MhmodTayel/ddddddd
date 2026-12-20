@@ -14,8 +14,18 @@ export class AdminApiError extends Error {
     this.issues = issues;
   }
 
+  /** 409: the revision in If-Match is stale (or a unique id / live-room rule was violated). */
   get isConflict(): boolean {
     return this.code === "CONFLICT";
+  }
+
+  /** 428: the PATCH had no If-Match header (a console bug: the client always sends it). */
+  get isPreconditionRequired(): boolean {
+    return this.code === "PRECONDITION_REQUIRED";
+  }
+
+  get isUnauthenticated(): boolean {
+    return this.code === "UNAUTHENTICATED";
   }
 }
 
@@ -24,6 +34,7 @@ const CODES: readonly AdminErrorCode[] = [
   "FORBIDDEN",
   "NOT_FOUND",
   "CONFLICT",
+  "PRECONDITION_REQUIRED",
   "VALIDATION_FAILED",
   "PAYLOAD_TOO_LARGE",
   "UNSUPPORTED_MEDIA",
@@ -40,6 +51,8 @@ export function codeFromStatus(status: number): AdminErrorCode {
       return "NOT_FOUND";
     case 409:
       return "CONFLICT";
+    case 428:
+      return "PRECONDITION_REQUIRED";
     case 413:
       return "PAYLOAD_TOO_LARGE";
     case 415:

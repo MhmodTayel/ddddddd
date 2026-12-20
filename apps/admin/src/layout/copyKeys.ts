@@ -1,4 +1,5 @@
 import type { CopyKey, QueueUiState } from "@flowgate/protocol";
+import { t } from "../i18n/index.ts";
 
 export const PLACEHOLDERS = [
   "usersAhead",
@@ -13,31 +14,34 @@ export type Placeholder = (typeof PLACEHOLDERS)[number];
 export interface CopyKeyInfo {
   key: CopyKey;
   group: "General" | "Pre-queue" | "Waiting" | "Your turn" | "Other states";
-  label: string;
   multiline: boolean;
 }
 
 export const COPY_KEYS: CopyKeyInfo[] = [
-  { key: "page.title", group: "General", label: "Browser tab title", multiline: false },
-  { key: "event.name", group: "General", label: "Event name", multiline: false },
-  { key: "prequeue.title", group: "Pre-queue", label: "Title", multiline: false },
-  { key: "prequeue.body", group: "Pre-queue", label: "Body", multiline: true },
-  { key: "drawing.title", group: "Pre-queue", label: "Drawing title", multiline: false },
-  { key: "waiting.title", group: "Waiting", label: "Title", multiline: false },
-  { key: "waiting.body", group: "Waiting", label: "Body", multiline: true },
-  { key: "waiting.dontClose", group: "Waiting", label: "Don't close reminder", multiline: true },
-  { key: "paused.title", group: "Waiting", label: "Paused title", multiline: false },
-  { key: "paused.body", group: "Waiting", label: "Paused body", multiline: true },
-  { key: "yourTurn.title", group: "Your turn", label: "Title", multiline: false },
-  { key: "yourTurn.body", group: "Your turn", label: "Body", multiline: true },
-  { key: "yourTurn.cta", group: "Your turn", label: "Button label", multiline: false },
-  { key: "expired.title", group: "Other states", label: "Expired title", multiline: false },
-  { key: "expired.body", group: "Other states", label: "Expired body", multiline: true },
-  { key: "ended.title", group: "Other states", label: "Ended title", multiline: false },
-  { key: "ended.body", group: "Other states", label: "Ended body", multiline: true },
-  { key: "offline.title", group: "Other states", label: "Offline title", multiline: false },
-  { key: "leave.confirm", group: "Other states", label: "Leave confirmation", multiline: false },
+  { key: "page.title", group: "General", multiline: false },
+  { key: "event.name", group: "General", multiline: false },
+  { key: "prequeue.title", group: "Pre-queue", multiline: false },
+  { key: "prequeue.body", group: "Pre-queue", multiline: true },
+  { key: "drawing.title", group: "Pre-queue", multiline: false },
+  { key: "waiting.title", group: "Waiting", multiline: false },
+  { key: "waiting.body", group: "Waiting", multiline: true },
+  { key: "waiting.dontClose", group: "Waiting", multiline: true },
+  { key: "paused.title", group: "Waiting", multiline: false },
+  { key: "paused.body", group: "Waiting", multiline: true },
+  { key: "yourTurn.title", group: "Your turn", multiline: false },
+  { key: "yourTurn.body", group: "Your turn", multiline: true },
+  { key: "yourTurn.cta", group: "Your turn", multiline: false },
+  { key: "expired.title", group: "Other states", multiline: false },
+  { key: "expired.body", group: "Other states", multiline: true },
+  { key: "ended.title", group: "Other states", multiline: false },
+  { key: "ended.body", group: "Other states", multiline: true },
+  { key: "offline.title", group: "Other states", multiline: false },
+  { key: "leave.confirm", group: "Other states", multiline: false },
 ];
+
+/** Localized label of a copy key. */
+export const copyLabel = (key: CopyKey): string => t.copyEditor.keys[key] ?? key;
+export const groupLabel = (g: CopyKeyInfo["group"]): string => t.copyEditor.groups[g];
 
 export const COPY_GROUPS = [...new Set(COPY_KEYS.map((k) => k.group))];
 

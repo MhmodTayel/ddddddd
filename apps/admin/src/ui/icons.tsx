@@ -36,6 +36,11 @@ export const IconAudit = () => (
     <path d="M10 9h4M10 13h4M10 17h2" />
   </I>
 );
+export const IconIntegrations = () => (
+  <I>
+    <path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0V7ZM12 16v5" />
+  </I>
+);
 export const IconSun = () => (
   <I>
     <circle cx="12" cy="12" r="4" />
@@ -98,3 +103,38 @@ export function FlowGateMark({ size = 28 }: { size?: number }) {
     </svg>
   );
 }
+
+/** Chevron pointing to the "next" side: flips in right-to-left layouts. */
+export const IconChevronNext = () => (
+  <span className="inline-flex rtl:-scale-x-100">
+    <I size={16}>
+      <path d="m9 6 6 6-6 6" />
+    </I>
+  </span>
+);
+export const IconArrowUp = () => (
+  <I size={16}>
+    <path d="M12 19V5M6 11l6-6 6 6" />
+  </I>
+);
+export const IconArrowDown = () => (
+  <I size={16}>
+    <path d="M12 5v14M18 13l-6 6-6-6" />
+  </I>
+);
+export const IconTrash = () => (
+  <I size={16}>
+    <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />
+  </I>
+);
+export const IconCopy = () => (
+  <I size={16}>
+    <rect x="8" y="8" width="12" height="12" rx="2" />
+    <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
+  </I>
+);
+export const IconWarning = () => (
+  <I>
+    <path d="M12 3 2 20h20L12 3ZM12 10v5M12 18h.01" />
+  </I>
+);
