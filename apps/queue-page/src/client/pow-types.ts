@@ -19,4 +19,3 @@ export type PowMessage =
   | { type: "progress"; tries: number }
   | { type: "done"; solution: string }
   | { type: "error"; message: string };
-

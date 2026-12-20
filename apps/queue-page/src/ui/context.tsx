@@ -68,7 +68,16 @@ export function UiProvider(props: {
       timeLeft: left ? `${pad2(lang, left.m + left.h * 60)}:${pad2(lang, left.s)}` : "",
       queueId: ctrl.queueId ?? "",
     };
-  }, [ctrl.vm, ctrl.state?.startsAt, ctrl.info.title, ctrl.info.showUsersAhead, ctrl.queueId, lang, layout.defaultLocale, t]);
+  }, [
+    ctrl.vm,
+    ctrl.state?.startsAt,
+    ctrl.info.title,
+    ctrl.info.showUsersAhead,
+    ctrl.queueId,
+    lang,
+    layout.defaultLocale,
+    t,
+  ]);
 
   const copy = useCallback(
     (key: CopyKey, extra?: CopyVars) =>

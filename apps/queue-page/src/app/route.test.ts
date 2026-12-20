@@ -18,7 +18,10 @@ describe("parseRoute", () => {
   });
   it("accepts a trailing slash and ignores `l`", () => {
     const p = new URLSearchParams("l=evil&target=https://a.example");
-    expect(parseRoute("/r/room-1/", p, opts)).toEqual({ rid: "room-1", target: "https://a.example" });
+    expect(parseRoute("/r/room-1/", p, opts)).toEqual({
+      rid: "room-1",
+      target: "https://a.example",
+    });
   });
   it("falls back to ?rid= / the mock room and the page origin", () => {
     expect(parseRoute("/", new URLSearchParams("rid=abc"), opts).rid).toBe("abc");

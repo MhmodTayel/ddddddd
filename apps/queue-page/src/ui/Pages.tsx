@@ -11,12 +11,13 @@ const BlocksPage = lazy(() => import("./BlocksPage.tsx"));
 
 /** Keeps the Latin product name in its own bidi run inside Arabic text. */
 function LatinName({ text }: { text: string }) {
-  const parts = text.split("Flowgate");
+  const [before = "", ...rest] = text.split("FlowGate");
+  if (rest.length === 0) return <>{before}</>;
   return (
     <>
-      {parts.flatMap((p, i) =>
-        i === 0 ? [p] : [<bdi key={`n${i}`}>Flowgate</bdi>, p],
-      )}
+      {before}
+      <bdi>FlowGate</bdi>
+      {rest.join("FlowGate")}
     </>
   );
 }

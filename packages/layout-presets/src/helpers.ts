@@ -19,11 +19,10 @@ export const STATUS_ALL = {
   lastUpdated: true,
 } as const;
 
-export const statusBlock = (id = "status", visibleIn?: undefined): LayoutBlock => ({
+export const statusBlock = (id = "status"): LayoutBlock => ({
   id,
   type: "queue-status",
   show: { ...STATUS_ALL },
-  ...(visibleIn ? { visibleIn } : {}),
 });
 
 type DocInit = Omit<

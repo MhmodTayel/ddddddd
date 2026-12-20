@@ -10,8 +10,8 @@ import { UiProvider } from "../ui/context.tsx";
 import { useSystemDark } from "../ui/hooks.ts";
 import { Page } from "../ui/Pages.tsx";
 import type { QueueController } from "./controller.ts";
-import { parseRoute } from "./route.ts";
 import { isUiState, parsePreviewMessage, previewController } from "./preview.ts";
+import { parseRoute } from "./route.ts";
 import { useQueue } from "./useQueue.ts";
 
 const params = new URLSearchParams(location.search);
@@ -77,7 +77,7 @@ function TitleSync() {
 }
 
 const { client, mock } = createClient(params);
-if (mock) allowLocalAssets(`${location.origin}/samples/`);
+if (mock) allowLocalAssets([`${location.origin}/samples/`, `${location.origin}/presets/`]);
 
 function LiveRoot() {
   const [lang, setLang] = useLang();

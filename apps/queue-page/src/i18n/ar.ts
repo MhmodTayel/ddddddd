@@ -8,12 +8,12 @@ function arMinutes(n: number, f: string): string {
 }
 
 export const ar: Copy = {
-  pageTitle: "Flowgate · غرفة انتظار تذكرتي",
+  pageTitle: "FlowGate · غرفة انتظار تذكرتي",
   forTazkarti: "لتذكرتي",
   poweredBy: "بدعم من FlowGate",
   switchLang: "English",
   switchLangLabel: "التبديل إلى الإنجليزية",
-  brandAria: "Flowgate لتذكرتي",
+  brandAria: "FlowGate لتذكرتي",
 
   pre: {
     chip: "قبل الطابور",

@@ -228,7 +228,10 @@ export class MockQueueClient implements QueueClient {
     return { challenge: "mock.challenge.jws", algo: "scrypt-lz" };
   }
 
-  async solveChallenge(_c?: ChallengeResponse, onProgress?: (pct: number) => void): Promise<string> {
+  async solveChallenge(
+    _c?: ChallengeResponse,
+    onProgress?: (pct: number) => void,
+  ): Promise<string> {
     // No PoW in the mock (and no crypto): a short delay with fake progress so the state is visible.
     const total = this.config.powSec * 1000;
     const steps = 8;

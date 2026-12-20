@@ -29,7 +29,9 @@ export function parseColor(input: string): Rgb {
     const n = Number.parseInt(hex[1], 16);
     return [(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
   }
-  const ok = /^oklch\(\s*([0-9.]+)(%?)\s+([0-9.]+)\s+([0-9.]+)(?:deg)?\s*(?:\/[^)]*)?\)$/.exec(input);
+  const ok = /^oklch\(\s*([0-9.]+)(%?)\s+([0-9.]+)\s+([0-9.]+)(?:deg)?\s*(?:\/[^)]*)?\)$/.exec(
+    input,
+  );
   if (ok) {
     const l = Number(ok[1]) / (ok[2] ? 100 : 1);
     return oklchToRgb(l, Number(ok[3]), Number(ok[4]));

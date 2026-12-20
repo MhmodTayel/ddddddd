@@ -51,10 +51,7 @@ export interface QueueClient {
    * Solve the scrypt PoW (real client: in a Web Worker, so the main thread stays responsive).
    * `onProgress` receives 0..100 (a probability estimate: the number of tries is random).
    */
-  solveChallenge(
-    challenge: ChallengeResponse,
-    onProgress?: (pct: number) => void,
-  ): Promise<string>;
+  solveChallenge(challenge: ChallengeResponse, onProgress?: (pct: number) => void): Promise<string>;
   /** `GET /v1/rooms/{rid}/tickets/{qid}`: the server's booking deadline (`eligibleUntil`). */
   getTicketStatus(rid: string, ticket: QueueTicket): Promise<TicketStatusResponse>;
   enqueue(rid: string, req: EnqueueRequest): Promise<EnqueueResult>;

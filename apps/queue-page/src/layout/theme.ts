@@ -12,10 +12,10 @@ export function isValidColor(value: unknown): value is string {
   return typeof value === "string" && value.length <= 64 && (HEX.test(value) || OKLCH.test(value));
 }
 
-let localAssetPrefix: string | null = null;
+let localAssetPrefixes: string[] = [];
 /** Mock mode only: also accept this exact same-origin prefix (sample assets served by Vite). */
-export function allowLocalAssets(prefix: string | null): void {
-  localAssetPrefix = prefix;
+export function allowLocalAssets(prefix: string | string[] | null): void {
+  localAssetPrefixes = prefix === null ? [] : Array.isArray(prefix) ? prefix : [prefix];
 }
 
 /** Absolute https URL without characters that could break out of `url("…")`. */
@@ -23,7 +23,7 @@ export function isSafeHttpsUrl(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 2048) return false;
   if (!/^[^\s"'()<>\\]+$/.test(value)) return false;
   if (value.startsWith("https://")) return value.length > 8;
-  return localAssetPrefix !== null && value.startsWith(localAssetPrefix);
+  return localAssetPrefixes.some((p) => value.startsWith(p));
 }
 
 const RADIUS: Record<ThemeTokens["radius"], string> = {

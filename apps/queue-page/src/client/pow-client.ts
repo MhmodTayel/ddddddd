@@ -1,5 +1,5 @@
-import { type PowMessage, powProgressPct } from "./pow-types.ts";
 import PowWorker from "./pow.worker.ts?worker";
+import { type PowMessage, powProgressPct } from "./pow-types.ts";
 
 /** Runs the PoW in a dedicated worker; terminates it when done, failed or aborted. */
 export function solveInWorker(

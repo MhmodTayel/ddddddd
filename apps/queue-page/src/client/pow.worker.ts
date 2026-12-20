@@ -1,7 +1,8 @@
 /// <reference lib="webworker" />
 // Web Worker: scrypt PoW off the main thread (finding #32). Loaded with Vite's `?worker`.
-import type { PowMessage, PowRequest } from "./pow-types.ts";
+
 import { solveWithProgress } from "./pow-solver.ts";
+import type { PowMessage, PowRequest } from "./pow-types.ts";
 
 const post = (m: PowMessage) => self.postMessage(m);
 

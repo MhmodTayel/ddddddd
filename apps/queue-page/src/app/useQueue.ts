@@ -252,7 +252,11 @@ export function useQueue(client: QueueClient, rid: string, target: string): Queu
     client
       .getTicketStatus(rid, ticket)
       .then((st) => {
-        if (st.eligible && typeof st.eligibleUntil === "number" && Number.isFinite(st.eligibleUntil)) {
+        if (
+          st.eligible &&
+          typeof st.eligibleUntil === "number" &&
+          Number.isFinite(st.eligibleUntil)
+        ) {
           patch({ eligibleUntilMs: st.eligibleUntil });
         }
       })

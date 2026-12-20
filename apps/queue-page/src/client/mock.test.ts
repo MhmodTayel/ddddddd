@@ -74,7 +74,9 @@ describe("MockQueueClient wave 2", () => {
 
   it("reports existing places and the server booking deadline (with clock skew)", async () => {
     let now = 1_800_000_000_000;
-    const cfg = mockConfigFromParams(new URLSearchParams("existing=1&skew=5&t=0&ahead=60&rate=600"));
+    const cfg = mockConfigFromParams(
+      new URLSearchParams("existing=1&skew=5&t=0&ahead=60&rate=600"),
+    );
     const c = new MockQueueClient(cfg, () => now);
     const e = await c.enqueue("mock-room", {} as never);
     expect(e.existing).toBe(true);

@@ -26,6 +26,9 @@ importers:
 
   apps/queue-page:
     dependencies:
+      '@flowgate/layout-presets':
+        specifier: workspace:*
+        version: link:../../packages/layout-presets
       '@flowgate/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol

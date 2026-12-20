@@ -1,4 +1,4 @@
-import { POW_PARAMS, leadingZeroBits, powDigest } from "@flowgate/protocol";
+import { leadingZeroBits, POW_PARAMS, powDigest } from "@flowgate/protocol";
 import { describe, expect, it } from "vitest";
 import { solveWithProgress } from "./pow-solver.ts";
 import { powProgressPct } from "./pow-types.ts";
@@ -21,7 +21,11 @@ describe("pow progress", () => {
 describe("solveWithProgress", () => {
   it("finds a valid solution and reports progress", () => {
     const seen: number[] = [];
-    const sol = solveWithProgress({ nonce: "AAAAAAAAAAAAAAAAAAAAAA", diff: 6 }, (t) => seen.push(t), 4);
+    const sol = solveWithProgress(
+      { nonce: "AAAAAAAAAAAAAAAAAAAAAA", diff: 6 },
+      (t) => seen.push(t),
+      4,
+    );
     expect(leadingZeroBits(powDigest("AAAAAAAAAAAAAAAAAAAAAA", sol))).toBeGreaterThanOrEqual(6);
     expect(POW_PARAMS.N).toBe(1024);
     for (let i = 1; i < seen.length; i++) expect(seen[i]).toBeGreaterThan(seen[i - 1] as number);
