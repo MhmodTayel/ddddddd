@@ -1,4 +1,6 @@
+import { b64uDecode } from "@flowgate/protocol";
 import { type Keyring, parseKeyring } from "@flowgate/protocol/node";
+import type { Kek } from "./roomSecrets.ts";
 
 export interface ControllerConfig {
   controllerId: string;
@@ -8,6 +10,8 @@ export interface ControllerConfig {
   leaseTtlMs: number;
   waitReplicas: number;
   stateKeyring: Keyring;
+  /** Key-encryption key for room secrets in PostgreSQL (`FLOWGATE_KEK`, `FLOWGATE_KEK_ID`). */
+  kek: Kek;
   restoreSeqMargin: number;
   discoveryIntervalMs: number;
   configRefreshMs: number;
@@ -21,6 +25,27 @@ const int = (v: string | undefined, d: number): number => {
   return n;
 };
 
+/** Fail-fast KEK parsing: the controller must not start without the key that protects reveal keys. */
+export function loadKek(env: NodeJS.ProcessEnv): Kek {
+  const errors: string[] = [];
+  let key: Uint8Array = new Uint8Array(32);
+  try {
+    if (!env.FLOWGATE_KEK) throw new Error("not set");
+    key = b64uDecode(env.FLOWGATE_KEK);
+    if (key.length !== 32) throw new Error("must be 32 bytes (base64url)");
+  } catch (e) {
+    errors.push(`FLOWGATE_KEK: ${(e as Error).message}`);
+  }
+  const id = env.FLOWGATE_KEK_ID ?? "";
+  if (!/^[A-Za-z0-9_.-]{1,64}$/.test(id)) {
+    errors.push("FLOWGATE_KEK_ID: not set or invalid (1-64 chars of A-Za-z0-9_.-)");
+  }
+  if (errors.length > 0) {
+    throw new Error(`Invalid flow-controller configuration:\n - ${errors.join("\n - ")}`);
+  }
+  return { key, id };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ControllerConfig {
   return {
     controllerId: env.CONTROLLER_ID ?? `controller-${process.pid}`,
@@ -30,6 +55,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ControllerConf
     leaseTtlMs: int(env.CONTROLLER_LEASE_TTL_MS, 3000),
     waitReplicas: int(env.REDIS_WAIT_REPLICAS, 0),
     stateKeyring: parseKeyring(env.FLOWGATE_KEYS_STATE, "FLOWGATE_KEYS_STATE"),
+    kek: loadKek(env),
     restoreSeqMargin: int(env.CONTROLLER_RESTORE_SEQ_MARGIN, 100_000),
     discoveryIntervalMs: 5000,
     configRefreshMs: 5000,

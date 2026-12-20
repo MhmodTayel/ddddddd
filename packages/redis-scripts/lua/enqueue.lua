@@ -2,12 +2,6 @@
 -- ARGV: qid, kRand, tgt, idh, iph, itemTtlMs, powEnabled, powTtlMs
 local FIFO_BASE = 4503599627370496
 
-if ARGV[7] == "1" then
-  if not redis.call("SET", KEYS[5], "1", "NX", "PX", ARGV[8]) then
-    return { "CHALLENGE_FAILED" }
-  end
-end
-
 local phase = redis.call("HGET", KEYS[1], "phase")
 if not phase then
   return { "ROOM_NOT_FOUND" }
@@ -22,6 +16,12 @@ end
 local existing = redis.call("HMGET", KEYS[2], "k", "ph", "enqAt")
 if existing[1] then
   return { "ALREADY_IN_QUEUE", "k", existing[1], "ph", existing[2], "enqAt", existing[3] }
+end
+
+if ARGV[7] == "1" then
+  if not redis.call("SET", KEYS[5], "1", "NX", "PX", ARGV[8]) then
+    return { "CHALLENGE_FAILED" }
+  end
 end
 
 local t = redis.call("TIME")

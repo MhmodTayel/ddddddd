@@ -4,14 +4,10 @@
  * challenge → PoW → enqueue (pre) → T0 → eligible → redeem → connector → session cookie,
  * plus a FIFO visitor after T0 and single-use enforcement.
  */
-import { type ChildProcess, spawn } from "node:child_process";
 import { createPublicKey, type KeyObject } from "node:crypto";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { decide, FetchFrontApi } from "@flowgate/connector-core";
-import { insertRoomIfAbsent, makePool, migrate, publishRoom, upsertTenant } from "@flowgate/db";
+import { makePool, migrate } from "@flowgate/db";
 import {
-  b64uEncode,
   type EnqueueResponse,
   FIFO_BASE,
   type IntegrationConfigSnapshot,
@@ -20,59 +16,18 @@ import {
   type TicketClaims,
   type TicketStatusResponse,
 } from "@flowgate/protocol";
-import {
-  type ConnectorSecret,
-  decryptKey,
-  newKeyringEntry,
-  verifyAdmission,
-  verifyState,
-} from "@flowgate/protocol/node";
+import { decryptKey, verifyAdmission, verifyState } from "@flowgate/protocol/node";
 import { Redis } from "ioredis";
+import { check, createAndPublishRoom, createStack, publishIntegrationFor, sleep } from "./stack.ts";
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const FRONT = "http://localhost:18080";
+const stack = createStack({ frontPort: 18080, controllerPort: 19100 });
+const FRONT = stack.front;
 const TARGET = "http://localhost:3000/book/final";
 const rid = `e2e-${Date.now().toString(36)}`;
-const secret = () => b64uEncode(crypto.getRandomValues(new Uint8Array(32)));
-const ring = (p: string) => JSON.stringify([newKeyringEntry(`${p}-1`)]);
-const integrationKeys: ConnectorSecret[] = [{ kid: "ik-1", secret: secret(), status: "active" }];
-const pepper = secret();
+const { env, pepper, integrationKeys } = stack;
 
-const env = {
-  ...process.env,
-  NODE_ENV: "development",
-  LOG_LEVEL: "warn",
-  REDIS_URL: "redis://localhost:6379",
-  DATABASE_URL: "postgres://flowgate:flowgate@localhost:5432/flowgate",
-  FLOWGATE_KEYS_TICKET: ring("tk"),
-  FLOWGATE_KEYS_ADMISSION: ring("adm"),
-  FLOWGATE_KEYS_STATE: ring("st"),
-  FLOWGATE_KEYS_CHALLENGE: ring("ch"),
-  FLOWGATE_KEYS_SNAPSHOT: ring("snap"),
-  FLOWGATE_ROOM_SECRET: secret(),
-  FLOWGATE_HASH_PEPPER: pepper,
-  FRONT_PORT: "18080",
-  FRONT_INTEGRATION_KEYS: JSON.stringify({ "tz-web": integrationKeys }),
-  CONTROLLER_ID: "e2e-controller",
-  CONTROLLER_PORT: "19100",
-  CONTROLLER_LEASE_TTL_MS: "3000",
-};
-
-const procs: ChildProcess[] = [];
-function start(dir: string, entry: string): void {
-  const p = spawn(resolve(ROOT, "node_modules/.bin/tsx"), [entry], {
-    cwd: resolve(ROOT, dir),
-    env,
-    stdio: ["ignore", "inherit", "inherit"],
-  });
-  procs.push(p);
-}
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let step = 0;
 const ok = (msg: string) => console.log(`  ✔ ${++step}. ${msg}`);
-function check(cond: unknown, msg: string): asserts cond {
-  if (!cond) throw new Error(`FAILED: ${msg}`);
-}
 async function json<T>(
   method: string,
   path: string,
@@ -111,40 +66,22 @@ async function join(): Promise<EnqueueResponse> {
   return r.body;
 }
 
-const pool = makePool(env.DATABASE_URL);
-const redis = new Redis(env.REDIS_URL);
+const pool = makePool(env.DATABASE_URL as string);
+const redis = new Redis(env.REDIS_URL as string);
 
 async function main() {
   console.log(`FlowGate e2e smoke — room ${rid}`);
   await migrate(pool);
-  await upsertTenant(pool, "tazkarti", "Tazkarti");
   const t0 = new Date(Date.now() + 8000);
-  await insertRoomIfAbsent(pool, {
-    id: rid,
-    tenantId: "tazkarti",
-    displayNameEn: "E2E final",
-    displayNameAr: "نهائي تجريبي",
-    prequeueStartAt: new Date(Date.now() - 60_000),
-    startAt: t0,
-    outflowPerMin: 600,
-    targetUrlAllowlist: ["http://localhost:3000/book/"],
-    createdBy: "e2e",
+  await createAndPublishRoom(pool, redis, {
+    rid,
+    t0,
+    targetAllowlist: ["http://localhost:3000/book/"],
   });
-  await pool.query(
-    "UPDATE room SET pow_diff = 4, tick_ms = 500, captcha_mode = 'off' WHERE id = $1",
-    [rid],
-  );
-  await publishRoom(pool, redis, rid, "e2e");
+  await publishIntegrationFor(pool, stack, rid, "http://localhost:5173", "/book/");
   ok("room created in PostgreSQL and published to Valkey (T0 in 8 s, 600/min, tick 500 ms)");
 
-  start("services/flow-controller", "src/main.ts");
-  start("services/front-api", "src/server.ts");
-  for (let i = 0; ; i++) {
-    const r = await fetch(`${FRONT}/readyz`).catch(() => null);
-    if (r?.ok) break;
-    check(i < 60, "front-api did not become ready");
-    await sleep(250);
-  }
+  await stack.start();
   ok("Front API and Flow Controller started");
 
   const jwks = (await (await fetch(`${FRONT}/.well-known/flowgate-jwks.json`)).json()) as {
@@ -333,7 +270,7 @@ main()
     process.exitCode = 1;
   })
   .finally(async () => {
-    for (const p of procs) p.kill("SIGTERM");
+    stack.stop();
     await pool.end().catch(() => {});
     redis.disconnect();
     setTimeout(() => process.exit(), 500).unref();

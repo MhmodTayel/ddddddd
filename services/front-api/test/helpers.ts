@@ -270,6 +270,7 @@ export async function doEnqueue(
     target?: string;
     headers?: Record<string, string>;
     captchaToken?: string;
+    idempotencyKey?: string;
   } = {},
 ) {
   const headers = { ...CF(o.ip ?? "203.0.113.7"), ...o.headers };
@@ -278,6 +279,7 @@ export async function doEnqueue(
   const { challenge } = ch.json<{ challenge: string }>();
   const claims = JSON.parse(Buffer.from(challenge.split(".")[1] as string, "base64url").toString());
   const solution = solvePow(claims.nonce, claims.diff);
+  const idempotencyKey = o.idempotencyKey ?? randomUUID();
   const res = await env.app.inject({
     method: "POST",
     url: `/v1/rooms/${rid}/enqueue`,
@@ -286,9 +288,9 @@ export async function doEnqueue(
       challenge,
       solution,
       target: o.target ?? TARGET,
-      idempotencyKey: randomUUID(),
+      idempotencyKey,
       ...(o.captchaToken ? { captchaToken: o.captchaToken } : {}),
     },
   });
-  return { res, challenge, solution, headers };
+  return { res, challenge, solution, headers, idempotencyKey };
 }

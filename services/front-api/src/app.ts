@@ -25,7 +25,6 @@ import {
   hashIdentity,
   hashIpPrefix,
   randomCohortKey,
-  randomQid,
   signAdmission,
   signChallenge,
   signTicket,
@@ -35,7 +34,12 @@ import {
   verifyTicket,
 } from "@flowgate/protocol/node";
 import { cancel, consume, enqueue, redeem, roomKeys, ticketStatus } from "@flowgate/redis-scripts";
-import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import Fastify, {
+  type FastifyInstance,
+  type FastifyReply,
+  type FastifyRequest,
+  LogController,
+} from "fastify";
 import type { Redis } from "ioredis";
 import type { Pool } from "pg";
 import type { CaptchaVerifier } from "./captcha.ts";
@@ -126,6 +130,13 @@ export function targetAllowed(target: string, allowlist: string[], dev: boolean)
   });
 }
 
+/** Suppresses Fastify's per-request lines (the default serializer logs client IPs); we log rid/qid only. */
+class NoRequestLogging extends LogController {
+  override isLogDisabled(): boolean {
+    return true;
+  }
+}
+
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const { redis, config: cfg } = deps;
   const clock = deps.clock ?? Date.now;
@@ -134,7 +145,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({
     logger: deps.logger ?? { level: process.env.LOG_LEVEL ?? "info" },
     bodyLimit: 4096,
-    disableRequestLogging: true, // the default serializer logs client IPs; we log rid/qid only
+    logController: new NoRequestLogging(),
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
   });
 
@@ -326,6 +337,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return r;
   };
 
+  /** Connector calls are limited to rooms in the integration's latest published snapshot (#37). */
+  const requireIntegrationRoom = async (iid: string, rid: string) => {
+    if (!(await integrations.allowsRoom(iid, rid))) {
+      throw new HttpError("UNAUTHORIZED", { message: "integration is not allowed for this room" });
+    }
+  };
+
   // ---------- health ----------
   app.get("/healthz", async () => ({ ok: true }));
   app.get("/readyz", async (_req, reply) => {
@@ -432,7 +450,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         }
       }
 
-      const qid = idh ? deterministicQid(cfg.roomSecret, rid, idh) : randomQid();
+      // Deterministic for anonymous visitors too (finding #35): a retry of a lost reply with the same
+      // challenge and idempotency key lands on the same item; any other replay fails the PoW NX check.
+      const qid = deterministicQid(
+        cfg.roomSecret,
+        rid,
+        idh ?? `anon:${ch.nonce}:${body.idempotencyKey}`,
+      );
       const res = await enqueue(redis, {
         rid,
         qid,
@@ -622,7 +646,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       },
     },
     async (req, reply) => {
-      connectorAuth(req);
+      const auth = connectorAuth(req);
+      await requireIntegrationRoom(auth.iid, req.body.rid);
       const room = await requireRoom(req.body.rid);
       const r = await consume(redis, {
         rid: req.body.rid,
@@ -652,7 +677,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       const { rid, qid } = req.params;
       let reason: "completed" | "cancelled" = "cancelled";
       if (headerString(req, CONNECTOR_AUTH_HEADERS.signature)) {
-        connectorAuth(req);
+        const auth = connectorAuth(req);
+        await requireIntegrationRoom(auth.iid, rid);
         if (!req.body.reason) throw new HttpError("BAD_REQUEST", { message: "reason required" });
         reason = req.body.reason;
       } else {

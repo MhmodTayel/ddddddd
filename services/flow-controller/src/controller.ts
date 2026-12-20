@@ -77,6 +77,8 @@ export class Controller {
     const runner = new RoomRunner(rid, {
       controllerId: this.o.controllerId,
       redis: this.o.redis,
+      pool: this.o.pool,
+      kek: this.o.kek,
       store: this.store,
       metrics: this.metrics,
       log: this.o.log,

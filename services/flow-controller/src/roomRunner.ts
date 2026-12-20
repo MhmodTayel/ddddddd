@@ -1,5 +1,5 @@
 import type { RoomConfigSnapshot, RoomPhase, RoomStateDoc } from "@flowgate/protocol";
-import { generateRevealKey, type Keyring, signState } from "@flowgate/protocol/node";
+import { type Keyring, signState } from "@flowgate/protocol/node";
 import {
   acquireLease,
   createRoom,
@@ -11,14 +11,18 @@ import {
   tick,
 } from "@flowgate/redis-scripts";
 import type { Redis } from "ioredis";
+import type pg from "pg";
 import type { Logger } from "pino";
 import type { CheckpointStore } from "./checkpoint.ts";
 import { computeTick, ewmaRate, FlowTracker } from "./computeTick.ts";
 import type { Metrics } from "./metrics.ts";
+import { ensureRevealKey, type Kek, restoreConfigIfMissing } from "./roomSecrets.ts";
 
 export interface RunnerOptions {
   controllerId: string;
   redis: Redis;
+  pool: pg.Pool;
+  kek: Kek;
   store: CheckpointStore;
   metrics: Metrics;
   log: Logger;
@@ -229,6 +233,12 @@ export class RoomRunner {
   // ---------- room setup ----------
   private async setupRoom(epoch: number): Promise<void> {
     if (!this.config) await this.reloadConfig();
+    if (
+      !this.config &&
+      (await restoreConfigIfMissing(this.o.pool, this.o.redis, this.rid, this.o.log))
+    ) {
+      await this.reloadConfig();
+    }
     const cfg = this.config;
     if (!cfg) {
       this.o.log.warn({ rid: this.rid }, "no room config in Redis yet; not ticking");
@@ -265,8 +275,7 @@ export class RoomRunner {
       }
       this.resetCounters();
     }
-    await redis.set(keys.reveal, generateRevealKey(), "NX");
-    this.revealKey = await redis.get(keys.reveal);
+    this.revealKey = await ensureRevealKey(this.o.pool, redis, this.rid, this.o.kek, log);
     this.ready = true;
   }
 
