@@ -26,7 +26,7 @@ const NUM_KEYS: Record<ScriptName, number> = {
   consume: 1,
   cancel: 2,
   rank: 4,
-  restore: 2,
+  restore: 3,
   "ticket-status": 5,
   "publish-state": 2,
   "try-pass": 1,

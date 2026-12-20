@@ -103,6 +103,10 @@ export function roomConfig(
     safetyNet: null,
     accessRules: [],
     attestedPowDiff: null,
+    access: "public",
+    dynamicOutflow: null,
+    concurrencyCap: null,
+    notify: { enabled: false, leadSec: 0 },
     publishedAt: new Date().toISOString(),
     ...over,
   };

@@ -697,6 +697,49 @@ describe("consume / cancel / rank / restore", () => {
   });
 });
 
+describe("restore after data loss (#104, #105)", () => {
+  const base = { epoch: 1, margin: 0, admittedCohort: 0 };
+
+  it("seeds the theta history so already-eligible visitors can still redeem", async () => {
+    const c = await room("pre");
+    await doTick(c, { cmd: "queue" });
+    const items = [await enq(c), await enq(c), await enq(c)];
+    await doTick(c, { advanceN: 3 });
+    const theta = FIFO_BASE + 3;
+    await redis.del(roomKeys(c.rid).thetalog); // lost with the instance
+    await restore(redis, { rid: c.rid, ...base, theta, seqHwm: 3, cohortN: 0, admittedSeq: 3 });
+    expect(await redis.zrangebyscore(roomKeys(c.rid).thetalog, theta, theta)).toHaveLength(1);
+    await doTick(c, { cmd: "resume" });
+    const first = items[0];
+    if (!first?.r.ok) throw new Error("enqueue failed");
+    const r = await redeemOf(c, first.qid, { ticketK: first.r.k });
+    expect(r.ok).toBe(true);
+  });
+
+  it("freezes lost pre-T0 cohort members into cohortN and advances theta by quantile", async () => {
+    const c = await room("pre");
+    for (let i = 0; i < 10; i++) await enq(c);
+    await redis.del(roomKeys(c.rid).cohort); // lost with the instance
+    await restore(redis, {
+      rid: c.rid,
+      ...base,
+      theta: 0,
+      seqHwm: 0,
+      cohortN: 10,
+      admittedSeq: 0,
+      phase: "pre",
+    });
+    for (let i = 0; i < 5; i++) await enq(c);
+    await doTick(c, { cmd: "queue" });
+    expect(await redis.hget(roomKeys(c.rid).state, "cohortN")).toBe("15");
+    await doTick(c, { advanceN: 3 });
+    const theta = Number(await redis.hget(roomKeys(c.rid).state, "theta"));
+    expect(theta).toBe(Math.floor((3 / 15) * FIFO_BASE));
+    await doTick(c, { advanceN: 12 });
+    expect(Number(await redis.hget(roomKeys(c.rid).state, "theta"))).toBe(FIFO_BASE - 1);
+  });
+});
+
 describe("exactness", () => {
   it("FIFO keys around seq 1..5 are exact in JS", async () => {
     const c = await room("queue");

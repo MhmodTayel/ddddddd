@@ -34,6 +34,18 @@ describe("buildRoomSnapshot", () => {
     });
   });
 
+  it("carries attestedPowDiff and defaults the wave 6 fields (#103)", () => {
+    const s = buildRoomSnapshot(roomRow({ attestedPowDiff: 4 }), 1);
+    expect(s.attestedPowDiff).toBe(4);
+    expect(buildRoomSnapshot(roomRow(), 1).attestedPowDiff).toBeNull();
+    expect(s).toMatchObject({
+      access: "public",
+      dynamicOutflow: null,
+      concurrencyCap: null,
+      notify: { enabled: false, leadSec: 0 },
+    });
+  });
+
   it("layoutRef is null without a published layout version", () => {
     expect(buildRoomSnapshot(roomRow({ layoutId: "lay" }), 1).layoutRef).toBeNull();
     expect(buildRoomSnapshot(roomRow(), 1).layoutRef).toBeNull();

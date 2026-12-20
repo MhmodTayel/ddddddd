@@ -32,6 +32,8 @@ export const JWS_TYP = {
   state: "flowgate-state+jws",
   challenge: "flowgate-chal+jws",
   snapshot: "flowgate-snap+jws",
+  /** Invite (presale) enqueue token, wave 6. Signed by the `invite` keyring (admin-api). */
+  invite: "flowgate-inv+jws",
 } as const;
 export type JwsTyp = (typeof JWS_TYP)[keyof typeof JWS_TYP];
 
@@ -118,6 +120,13 @@ export interface EnqueueRequest {
   target: string;
   idempotencyKey: string;
   locale?: "ar" | "en";
+  /**
+   * Invite-only rooms (wave 6): exactly one of `code` (typed by the visitor) or `token`
+   * (a `flowgate-inv+jws` from an invite link). Logged-in visitors on `userId` lists need neither.
+   */
+  invite?: { code?: string; token?: string };
+  /** Opt in to a "your turn is near" notification (needs a logged-in visitor; room.notify.enabled). */
+  notify?: boolean;
 }
 export interface EnqueueResponse {
   ticket: string;
@@ -150,6 +159,10 @@ export interface RoomInfo {
   /** false = do not show the number of people ahead (progress and ETA only). */
   showUsersAhead: boolean;
   configVersion: number;
+  /** Wave 6: "invite" = the page asks for an invite code unless the URL carries an invite token. */
+  access: RoomAccessMode;
+  /** Wave 6: true when the page may offer the notification opt-in (logged-in visitors only). */
+  notifyAvailable: boolean;
 }
 
 /** `GET /v1/rooms/{rid}/tickets/{qid}` (header `x-flowgate-ticket`), rate-limited 1 / 30 s per qid. */
@@ -183,6 +196,8 @@ export type ApiErrorCode =
   | "UNAUTHORIZED" // bad connector signature or config read key
   | "FORBIDDEN" // authenticated caller not allowed for this resource (e.g. connector for another room)
   | "TOO_MANY_REQUESTS" // per-client limits (e.g. ticket status 1 / 30 s); not the redeem bucket
+  | "INVITE_REQUIRED" // invite-only room and no invite presented (wave 6)
+  | "INVITE_INVALID" // unknown, expired, already used, or for another room (wave 6)
   | "UNAVAILABLE" // fail closed: e.g. no current signed state
   | "INTERNAL";
 export interface ApiError {
@@ -209,6 +224,8 @@ export const API_ERROR_STATUS: Record<ApiErrorCode, number> = {
   MAX_REDIRECTS: 429,
   CANCELLED: 403,
   ALREADY_USED: 409,
+  INVITE_REQUIRED: 403,
+  INVITE_INVALID: 403,
   BAD_REQUEST: 400,
   UNAUTHORIZED: 401,
   FORBIDDEN: 403,
@@ -267,7 +284,129 @@ export interface RoomConfigSnapshot {
   accessRules: AccessRule[];
   /** PoW difficulty for attested native apps (D19); null = same as `pow.diff`. */
   attestedPowDiff: number | null;
+  /** Wave 6: invite-only (presale) rooms. */
+  access: RoomAccessMode;
+  /** Wave 6: AIMD outflow driven by checkout health (doc 30 §6.4); null = fixed `outflowPerMin`. */
+  dynamicOutflow: DynamicOutflowConfig | null;
+  /**
+   * Wave 6: max admitted visitors with a live session (doc 30 §4.6). Only allowed with
+   * `sessionMode = "f"` (fixed); null = no cap. Redeem returns RATE_LIMITED while full.
+   */
+  concurrencyCap: number | null;
+  /** Wave 6: "turn is near" notifications through Tazkarti's notification service (D13). */
+  notify: NotifyConfig;
   publishedAt: string;
+}
+
+// ---------- Wave 6: invites, dynamic outflow, concurrency cap, notifications ----------
+export type RoomAccessMode = "public" | "invite";
+
+/**
+ * Invite token claims (JWS typ `flowgate-inv+jws`, `invite` keyring, issued by admin-api).
+ * `ih` = invite hash = b64u(HMAC-SHA256(pepper, "inv:" + listId + ":" + key)); the same hash the
+ * Redis `invites` set holds. Single use: the enqueue call removes `ih` from the set atomically.
+ */
+export interface InviteClaims {
+  rid: string;
+  ih: string;
+  /** Unix seconds. */
+  exp: number;
+  iat: number;
+}
+
+/**
+ * AIMD (doc 30 §6.4). Every `stepSec`, with fresh health (≤ `staleAfterSec` old):
+ * healthy → outflow × (1 + increasePct/100); breach → outflow × decreaseFactor; clamped to
+ * [minPerMin, maxPerMin]. Stale health → hold (no change) and raise `flowgate_dynamic_outflow_stale`.
+ * Healthy = p95Ms ≤ sloP95Ms AND errorRate ≤ sloErrorRate. The effective value replaces
+ * `outflowPerMin` in the tick and survives leader changes (room state field `dynOutflow`).
+ */
+export interface DynamicOutflowConfig {
+  /** Name of the checkout back end whose health drives this room (matches CheckoutHealthEvent.backend). */
+  backend: string;
+  minPerMin: number;
+  maxPerMin: number;
+  increasePct: number; // 1..50
+  decreaseFactor: number; // 0.3..0.95 (doc 30: 0.7)
+  stepSec: number; // 10..300
+  sloP95Ms: number;
+  sloErrorRate: number; // 0..1
+  staleAfterSec: number; // 30..600
+}
+
+/**
+ * The controller emits `flowgate.visitor.notify` once per opted-in visitor when fewer than
+ * `leadSec` seconds of outflow separate them from θ (or at eligibility if leadSec = 0).
+ */
+export interface NotifyConfig {
+  enabled: boolean;
+  leadSec: number; // 0..3600
+}
+
+// ---------- Wave 6: domain events (RabbitMQ, ADR-0013; exchange `flowgate` and `tazkarti`) ----------
+/** Envelope for every event. `id` is unique (consumers dedupe on it); `at` is ISO-8601. */
+export interface EventEnvelope<T extends string, D> {
+  id: string;
+  type: T;
+  at: string;
+  data: D;
+}
+/** Consumed, routing key `tazkarti.order.completed`. One of qid / userId identifies the visitor. */
+export type OrderCompletedEvent = EventEnvelope<
+  "tazkarti.order.completed",
+  { roomId?: string; eventId?: string; flowgateQid?: string; userId?: string; orderId: string }
+>;
+/** Consumed, `tazkarti.checkout.health`, expected every ≤ 15 s per back end. */
+export type CheckoutHealthEvent = EventEnvelope<
+  "tazkarti.checkout.health",
+  { backend: string; p95Ms: number; errorRate: number; windowSec: number }
+>;
+/** Consumed, `tazkarti.event.soldout`: rooms with this `tazkartiEventId` get the `post` command. */
+export type EventSoldOutEvent = EventEnvelope<"tazkarti.event.soldout", { eventId: string }>;
+/** Emitted, `flowgate.room.phase_changed`. */
+export type RoomPhaseChangedEvent = EventEnvelope<
+  "flowgate.room.phase_changed",
+  { roomId: string; from: RoomPhase | null; to: RoomPhase; tazkartiEventId: string | null }
+>;
+/** Emitted, `flowgate.room.stats.minute` (one per room per minute; same row as room_stats_minute). */
+export type RoomStatsMinuteEvent = EventEnvelope<"flowgate.room.stats.minute", RoomStatsMinute>;
+/** Emitted, `flowgate.visitor.notify`: Tazkarti's notification service sends the push/SMS (D13). */
+export type VisitorNotifyEvent = EventEnvelope<
+  "flowgate.visitor.notify",
+  {
+    roomId: string;
+    tazkartiEventId: string | null;
+    /** Tazkarti user id from the verified login (notifications need a logged-in visitor). */
+    userId: string;
+    kind: "turn_near" | "eligible";
+    /** Estimated seconds until eligible (0 when eligible). */
+    etaSec: number;
+    /** Where the visitor resumes (the queue page URL for the room). */
+    resumeUrl: string;
+  }
+>;
+export type ConsumedEvent = OrderCompletedEvent | CheckoutHealthEvent | EventSoldOutEvent;
+export type EmittedEvent = RoomPhaseChangedEvent | RoomStatsMinuteEvent | VisitorNotifyEvent;
+
+/** One row of `room_stats_minute` (doc 40 §2). Counters are for the minute; gauges at its end. */
+export interface RoomStatsMinute {
+  roomId: string;
+  minute: string; // ISO-8601, UTC, second = 0
+  enqueued: number;
+  redeemed: number;
+  cancelled: number;
+  completed: number;
+  rejectedPow: number;
+  rejectedCaptcha: number;
+  rejectedRule: number;
+  queueSize: number;
+  theta: number;
+  outflowTargetPerMin: number;
+  outflowEffectivePerMin: number;
+  redeemThrottled: number;
+  /** null when no visitor was redeemed in the minute. */
+  waitP50Sec: number | null;
+  waitP95Sec: number | null;
 }
 
 // ---------- Safety net (doc 30 §4.7, §5.4; wave 5) ----------

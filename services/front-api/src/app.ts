@@ -727,6 +727,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         bookingWindowSec: c.queueNumberValiditySec,
         configVersion: c.version,
         showUsersAhead: c.showUsersAhead,
+        access: c.access ?? "public",
+        notifyAvailable: (c.notify?.enabled ?? false) && c.identityPolicy !== "none",
       };
     },
   );

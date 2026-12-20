@@ -8,6 +8,12 @@ local function fmt(n)
   return string.format("%.0f", n)
 end
 
+-- Cohort size frozen at T0: the live set plus members lost in a pre-T0 restore (review #105).
+local function t0CohortN()
+  local base = tonumber(redis.call("HGET", KEYS[1], "cohortBase")) or 0
+  return fmt(redis.call("ZCARD", KEYS[5]) + base)
+end
+
 local epoch = tonumber(ARGV[2])
 if redis.call("GET", KEYS[2]) ~= (ARGV[1] .. ":" .. ARGV[2]) then
   return { "FENCED" }
@@ -32,7 +38,7 @@ if ARGV[7] == "" then
   local endAt = tonumber(ARGV[11] or "")
   local t0Reached = t0Due ~= nil and now >= t0Due
   if (phase == "idle" or phase == "pre") and t0Reached then
-    redis.call("HSET", KEYS[1], "phase", "queue", "t0At", fmt(now), "cohortN", redis.call("ZCARD", KEYS[5]))
+    redis.call("HSET", KEYS[1], "phase", "queue", "t0At", fmt(now), "cohortN", t0CohortN())
     phase = "queue"
   elseif phase == "idle" and preAt ~= nil and now >= preAt then
     redis.call("HSET", KEYS[1], "phase", "pre")
@@ -54,7 +60,7 @@ if cmd ~= "" then
     end
   elseif cmd == "queue" then
     if phase == "pre" or phase == "idle" or phase == "dormant" then
-      redis.call("HSET", KEYS[1], "phase", "queue", "t0At", fmt(now), "cohortN", redis.call("ZCARD", KEYS[5]))
+      redis.call("HSET", KEYS[1], "phase", "queue", "t0At", fmt(now), "cohortN", t0CohortN())
     elseif phase == "paused" then
       local pausedAt = tonumber(redis.call("HGET", KEYS[1], "pausedAt")) or now
       redis.call("HSET", KEYS[1], "phase", "queue", "lastResumeAt", fmt(now))
@@ -111,9 +117,14 @@ if phase == "queue" and advanceN > 0 then
   local a = math.min(advanceN, cohortN - admittedCohort)
   if a > 0 then
     admittedCohort = admittedCohort + a
-    local r = redis.call("ZRANGE", KEYS[5], admittedCohort - 1, admittedCohort - 1, "WITHSCORES")
-    if r[2] then
-      candidate = tonumber(r[2])
+    if redis.call("HGET", KEYS[1], "cohortQuantile") == "1" then
+      -- Part of the cohort was lost in a restore: k is uniform, so θ = quantile (review #105).
+      candidate = math.min(FIFO_BASE - 1, math.floor(admittedCohort / cohortN * FIFO_BASE))
+    else
+      local r = redis.call("ZRANGE", KEYS[5], admittedCohort - 1, admittedCohort - 1, "WITHSCORES")
+      if r[2] then
+        candidate = tonumber(r[2])
+      end
     end
   else
     a = 0

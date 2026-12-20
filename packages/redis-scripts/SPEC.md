@@ -124,10 +124,19 @@ KEYS: 1 state, 2 item, 3 cohort, 4 seq
 
 ## restore.lua (DR / failover floor, doc 60 §1.2)
 
-KEYS: 1 state, 2 seq ARGV: 1 epoch, 2 theta, 3 seqHwm, 4 margin, 5 cohortN, 6 admittedCohort, 7 admittedSeq, 8 phase (optional)
+KEYS: 1 state, 2 seq, 3 thetalog ARGV: 1 epoch, 2 theta, 3 seqHwm, 4 margin, 5 cohortN, 6 admittedCohort, 7 admittedSeq, 8 phase (optional)
 
 - `seq = max(GET seq or 0, seqHwm + margin)`. Then `theta`, `admittedCohort`, `admittedSeq` and `cohortN` = max(current, given).
-- Set `phase = ARGV[8]` when it is `idle`, `pre` or `dormant` (checkpoint taken before anyone was admitted); otherwise `phase = paused` (live rooms come back paused for an operator). Return `{"OK"}`.
+- Set `phase = ARGV[8]` when it is `idle`, `pre` or `dormant` (checkpoint taken before anyone was admitted); otherwise `phase = paused` (live rooms come back paused for an operator).
+- Review #104: if `theta > 0`, `ZADD thetalog theta nowMs` (Redis TIME), so already-eligible visitors get a validity
+  window counted from `max(restore, lastResumeAt)` instead of `ELIGIBILITY_EXPIRED`.
+- Review #105: restored with phase `idle`/`pre` and `cohortN > 0` → `HSET cohortBase=cohortN cohortQuantile=1`;
+  any other phase with `cohortN > admittedCohort` → `HSET cohortQuantile=1`. Return `{"OK"}`.
+
+**Quantile cohort (tick.lua, review #105):** at T0, `cohortN = ZCARD(cohort) + cohortBase` (cohortBase 0 normally).
+While `cohortQuantile = 1`, the cohort part of an advance sets `candidate = min(2^52 − 1, floor(admittedCohort /
+cohortN × 2^52))` instead of the rank lookup: cohort keys are uniform, so lost members (rebuilt at redeem from their
+signed tickets) keep their order. Exact rank is unavailable, so `usersAhead` is an estimate for those rooms.
 
 ## ticket-status.lua (wave 2; `GET /tickets/{qid}`, rate-limited by the API)
 
@@ -193,3 +202,53 @@ ARGV: 1 controllerId, 2 epoch, 3 activatePerMin, 4 deactivatePerMin, 5 deactivat
    once `now - snLowSince ≥ deactivateAfterMin·minuteMs` → `phase dormant`, `snLowSince 0`. Any other tick resets `snLowSince` to 0.
 5. Other phases (`paused`, `idle`, `pre`, `post`) are left alone. A transition does `HINCRBY sv 1`.
 6. Returns `{"OK","transition","activated"|"deactivated"|"","inflow",n,"lowSince",ms,"ph",phase}`.
+
+## Wave 6 (phase 3) — contract for the builders
+
+All keys are on the room's instance (`flowgate:{R}:` prefix, `roomKeys`). Each data-plane request stays ONE
+atomic call; new work is added to the existing script for that request, never a second round trip.
+
+### enqueue.lua additions (invite-only rooms, notifications)
+
+New KEYS appended: 6 `invites`, 7 `notify`. New ARGV appended: 9 `inviteHash` ("" = none), 10 `inviteMode`
+("" = public room, "set" = the room is invite-only and the invite is a code/token hash, "user" = invite-only
+and the visitor's `userId` list hash was already checked by the Front API against the room's `invites` set — see
+below), 11 `notifyUid` ("" = no opt-in).
+
+Order (after dedupe so an idempotent retry needs no invite; before the PoW single-use check):
+
+1. Existing steps 1–2 (phase, dedupe → `ALREADY_IN_QUEUE`).
+2. If `inviteMode ≠ ""`: `inviteHash == ""` → `INVITE_REQUIRED`; `SREM invites inviteHash` = 0 → `INVITE_INVALID`.
+   (`userId` lists use the same set; the Front API computes `ih` from the verified login, so the hash is the
+   same SREM and a user id is single-use too.)
+3. Existing PoW step. **If PoW fails after the SREM, `SADD invites inviteHash` back before returning**
+   (the script is atomic, so nobody else can observe the gap).
+4. Existing enqueue steps; then if `notifyUid ≠ ""`: `HSET item uid notifyUid`, `ZADD notify k qid`.
+
+### redeem.lua addition (concurrency cap)
+
+New KEYS appended: 6 `active`. New ARGV appended: 7 `cap` ("" = no cap), 8 `sessionMs` (fixed session length).
+Before taking a bucket token: `ZREMRANGEBYSCORE active -inf (now − sessionMs)`; if `ZCARD active ≥ cap` →
+`RATE_LIMITED` with `retryAfterMs` = (oldest score + sessionMs − now), and the bucket is untouched. On success
+(same place the item becomes `redeemed`): `ZADD active nowMs qid`. A rebuilt item (#81) counts like any other.
+
+### complete.lua (new; `order.completed`, called by event-bridge)
+
+KEYS: 1 state, 2 item, 3 active, 4 cohort, 5 notify. ARGV: 1 qid. Effects: `ZREM active qid`, `ZREM notify qid`;
+if the item exists and `status = waiting` → `status = cancelled` and `ZREM cohort qid`; if `redeemed` →
+`status = completed`. Returns `{"OK","was",<previous status or "missing">}`. Idempotent.
+
+### notify sweep (controller, not on the data plane)
+
+Each tick, the leading controller computes `horizon = θ + leadSec × effectivePerMin / 60` in key space (cohort:
+the quantile/rank equivalent; FIFO: `FIFO_BASE + admittedSeq + n`) and runs `notify-pop.lua`:
+KEYS: 1 notify, 2 state. ARGV: 1 horizon, 2 max (≤ 500). `ZRANGEBYSCORE notify -inf horizon LIMIT 0 max`, then for
+each qid `HGET q:{qid} uid` and `ZREM notify qid`; returns `[qid, uid, k, ...]`. The controller writes one
+`flowgate.visitor.notify` row per entry into `event_outbox` (PostgreSQL), so a crash after the pop loses at most
+that batch's notifications (accepted: notifications are best-effort, the queue page remains the source of truth).
+
+### Dynamic outflow (controller)
+
+Effective outflow is persisted in the room state hash as `dynOutflow` (per minute, decimal string) by the tick
+(new optional tick ARGV 12 `dynOutflow`, "" = unchanged). On leadership the controller reads it back; when absent,
+it starts from `outflowPerMin` clamped to `[minPerMin, maxPerMin]`.

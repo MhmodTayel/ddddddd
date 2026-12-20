@@ -110,6 +110,8 @@ const MOCK_INFO: RoomInfo = {
   startsAt: null,
   defaultLocale: "en",
   identityPolicy: "none",
+  access: "public",
+  notifyAvailable: false,
   captcha: null,
   showUsersAhead: true,
   configVersion: 1,

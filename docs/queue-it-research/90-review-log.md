@@ -343,3 +343,19 @@ resolved: an `allow` rule still skips PoW (diff 0) and short-circuits attestatio
 | 100 | Ticket keys are not in the JWKS, so native clients read ticket claims unsigned | note | Accepted: the server verifies tickets at redeem; tickets carry nothing secret |
 | 101 | Google Play Integrity default quota is 10,000 decodes/day | go-live gate | Raise the quota before a large sale (mobile guide says so) |
 | 102 | Runbook findings still open: F4 (`expectedPeak` unused), F9 (no secret hot-reload), F11 (no KEK rotation), F12/F13 (naming), F15 (MinIO prefixes), F16 (no deploy job), F17 (`room_stats_minute` writer), F18 (`signing_key` unused), F19 (no 429 smoothing) | open | Scheduled into wave 6 (F11, F17, F19, F15, F4) and wave 7 review (F9, F12, F13, F16, F18) |
+
+## Wave 6 contracts and restore hardening (architect) — 2026-12-20
+
+Contracts: `contract.ts` (InviteClaims and `flowgate-inv+jws`, `RoomAccessMode`, `DynamicOutflowConfig`, `NotifyConfig`,
+`concurrencyCap`, domain event envelopes, `RoomStatsMinute`, `INVITE_REQUIRED`/`INVITE_INVALID`, `RoomInfo.access`/
+`notifyAvailable`), `admin.ts` (invite lists, reports, back-end health, `RepublishResult`, "Wave 6 rules"),
+migration `0008_wave6.sql`, Redis keys `invites`/`active`/`notify`, SPEC "Wave 6". D8 holds: analytics stay in
+PostgreSQL aggregates; ClickHouse is not added (ADR-0011 "later if needed"). D13 holds: FlowGate emits
+`flowgate.visitor.notify`; Tazkarti's notification service sends push/SMS.
+
+| # | Finding | Severity | Resolution |
+|---|---------|----------|------------|
+| 103 | `room.attested_pow_diff` was stored but never mapped into the snapshot (always null), so verified apps never got the lower PoW | **major** | **Fixed**: mapped in `repos.ts` → `RoomRow` → snapshot; test added |
+| 104 | (Raised by the runbook writer) A restore loses `thetalog`, so already-eligible visitors got `ELIGIBILITY_EXPIRED` until θ next moved | **major** | **Fixed**: `restore.lua` seeds `thetalog` with (θ, restore time); the window counts from `max(restore, lastResumeAt)`. Test added |
+| 105 | (Raised by the runbook writer) A restore loses the cohort set: at T0, `cohortN = ZCARD` dropped the lost members, and rank-based θ skipped them, so they became eligible all at once when FIFO started | **major (fairness)** | **Fixed**: restore marks `cohortQuantile` (and `cohortBase` before T0); T0 freezes `ZCARD + cohortBase`; θ advances by quantile (k is uniform), so order holds. `usersAhead` is an estimate in that mode. Tests added |
+| 106 | `safetynet.test.ts` "activates at the threshold" failed once under a full parallel run and passed alone | minor (flaky) | Watch; timing-sensitive under load |

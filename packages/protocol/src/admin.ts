@@ -44,6 +44,29 @@
  * | PUT    /access-rules/:id                        | rules.write          | AccessRuleInput → AccessRuleRecord    |
  * | DELETE /access-rules/:id                        | rules.write          | → 204                                 |
  * | GET    /rooms/:id/abuse?from=&to=               | rules.read           | → AbuseReport                         |
+ * | GET    /rooms/:id/invite-lists                  | invites.read         | → InviteListSummary[]                 |
+ * | POST   /rooms/:id/invite-lists                  | invites.write        | CreateInviteListRequest → InviteListSummary |
+ * | POST   /invite-lists/:id/entries                | invites.write        | AddInviteEntriesRequest → AddInviteEntriesResponse |
+ * | POST   /invite-lists/:id/tokens                 | invites.write        | IssueInviteTokensRequest → IssueInviteTokensResponse |
+ * | DELETE /invite-lists/:id                        | invites.write        | → 204                                 |
+ * | GET    /rooms/:id/report                        | reports.read         | → RoomReport                          |
+ * | GET    /rooms/:id/report.csv                    | reports.read         | → text/csv (room_stats_minute rows)   |
+ * | GET    /backend-health                          | rooms.read           | → BackendHealth[]                     |
+ *
+ * Wave 6 rules:
+ * - `access = "invite"` needs at least one invite list before publish (422 `access.noLists`).
+ *   Invite keys are never stored raw: entries hold `ih` (contract.ts InviteClaims). Code and
+ *   token entries are loaded into the room's Redis `invites` set at publish and on every change;
+ *   a used invite is removed by the enqueue call. Raw codes are returned ONCE at creation
+ *   (generated codes) and never again. `userId` lists hash the Tazkarti user id.
+ * - Invite tokens are signed by the `invite` keyring (FLOWGATE_KEYS_INVITE, admin-api signs, front-api
+ *   verifies), `exp` ≤ room endAt + 1 day; max 50,000 per request.
+ * - `concurrencyCap` requires `sessionMode = "f"` (422 `concurrencyCap.sliding`, review finding #11).
+ * - `dynamicOutflow`: minPerMin ≤ outflowPerMin ≤ maxPerMin, and the bucket rule
+ *   (`bucketBurstSec × minPerMin ≥ 60`) must hold at the minimum.
+ * - `notify.enabled` requires `identityPolicy ≠ "none"` (notifications go to a Tazkarti user id).
+ * - Access-rule and integration republishes report per-room failures (`failedRoomIds`) and keep
+ *   retrying them in the background (review #86).
  *
  * Wave 5 rules:
  * - Access-rule changes republish every affected room (rule `roomId` null = all rooms of the tenant),
@@ -67,10 +90,14 @@
 
 import type {
   AccessRule,
+  DynamicOutflowConfig,
   IdentityPolicy,
   IntegrationRule,
+  NotifyConfig,
+  RoomAccessMode,
   RoomMode,
   RoomPhase,
+  RoomStatsMinute,
   SafetyNetConfig,
   SessionMode,
 } from "./contract.ts";
@@ -99,7 +126,10 @@ export type AdminPermission =
   | "integrations.write"
   | "integrations.publish"
   | "rules.read"
-  | "rules.write";
+  | "rules.write"
+  | "invites.read"
+  | "invites.write"
+  | "reports.read";
 
 /** Which roles grant each permission. `admin` has every permission. */
 export const ROLE_PERMISSIONS: Record<AdminPermission, readonly AdminRole[]> = {
@@ -128,6 +158,9 @@ export const ROLE_PERMISSIONS: Record<AdminPermission, readonly AdminRole[]> = {
   "integrations.publish": ["admin"],
   "rules.read": ["operator", "room_editor", "admin"],
   "rules.write": ["operator", "admin"],
+  "invites.read": ["operator", "room_editor", "admin"],
+  "invites.write": ["room_editor", "admin"],
+  "reports.read": ["viewer", "operator", "room_editor", "admin"],
 };
 
 export const can = (user: Pick<AdminUser, "roles">, p: AdminPermission): boolean =>
@@ -221,6 +254,13 @@ export interface RoomDraft {
   safetyNet: SafetyNetConfig | null;
   /** PoW difficulty for attested native apps (D19); null = same as pow.diff. */
   attestedPowDiff: number | null;
+  /** Wave 6 (see "Wave 6 rules"). */
+  access: RoomAccessMode;
+  dynamicOutflow: DynamicOutflowConfig | null;
+  concurrencyCap: number | null;
+  notify: NotifyConfig;
+  /** Tazkarti event id: links `tazkarti.event.soldout` and `order.completed` events to this room. */
+  tazkartiEventId: string | null;
 }
 
 export interface RoomSummary {
@@ -517,4 +557,86 @@ export interface AbuseReport {
     total: number;
     byReason: Partial<Record<AbuseReason, number>>;
   }[];
+}
+
+// ---------- wave 6: invites, reports, back-end health, republish failures ----------
+
+export type InviteListType = "code" | "token" | "userId";
+
+export interface InviteListSummary {
+  id: string;
+  roomId: string;
+  type: InviteListType;
+  name: string;
+  entries: number;
+  used: number;
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface CreateInviteListRequest {
+  type: InviteListType;
+  name: string;
+}
+
+/**
+ * `code` lists: `{ generate: n }` returns n new random codes (10 chars, Crockford base32) once, or
+ * `{ keys: [...] }` imports codes. `userId` lists: `{ keys: [userId, ...] }`. Max 50,000 per call.
+ * `token` lists take no entries here; use /tokens.
+ */
+export interface AddInviteEntriesRequest {
+  generate?: number;
+  keys?: string[];
+}
+export interface AddInviteEntriesResponse {
+  added: number;
+  duplicates: number;
+  /** Only for `generate`: the raw codes, shown once. */
+  codes?: string[];
+}
+
+/** Issues `count` single-use invite tokens (token lists only); each gets a new entry. */
+export interface IssueInviteTokensRequest {
+  count: number;
+  /** Unix seconds; default room endAt + 1 day (and never later). */
+  exp?: number;
+}
+export interface IssueInviteTokensResponse {
+  /** Ready-to-send links: `{queuePageOrigin}/?rid=...&inv={token}`. Shown once. */
+  links: string[];
+}
+
+/** Room report (doc 30 §3 analytics; D8: PostgreSQL aggregates). */
+export interface RoomReport {
+  rid: string;
+  from: string | null;
+  to: string | null;
+  totals: {
+    enqueued: number;
+    redeemed: number;
+    cancelled: number;
+    completed: number;
+    rejected: number;
+    peakQueueSize: number;
+  };
+  /** Over all redeemed visitors (queue_item_archive once the room has ended, else per-minute data). */
+  waitSec: { p50: number | null; p95: number | null; max: number | null };
+  /** Effective outflow over time (AIMD changes included). */
+  minutes: RoomStatsMinute[];
+}
+
+export interface BackendHealth {
+  backend: string;
+  p95Ms: number;
+  errorRate: number;
+  at: string;
+  /** Rooms whose dynamicOutflow.backend names it. */
+  roomIds: string[];
+}
+
+/** Returned by rule and integration changes that republish rooms (review #86). */
+export interface RepublishResult {
+  republishedRoomIds: string[];
+  /** Saved but not yet pushed; retried in the background. */
+  failedRoomIds: string[];
 }

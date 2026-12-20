@@ -14,6 +14,12 @@ export interface RoomKeys {
   reveal: string;
   /** Operator commands queue (RPUSH JSON {cmd, by, at}); the controller LPOPs one per tick. */
   cmds: string;
+  /** Wave 6: SET of unused invite hashes `ih` (code and token lists); enqueue SREMs one atomically. */
+  invites: string;
+  /** Wave 6: ZSET qid → redeem time (ms), live sessions for the concurrency cap. */
+  active: string;
+  /** Wave 6: ZSET of notification opt-ins, score k, member `qid` (user id in the item hash `uid`). */
+  notify: string;
 }
 
 const prefix = (rid: string) => `flowgate:{${rid}}:`;
@@ -32,6 +38,9 @@ export function roomKeys(rid: string): RoomKeys {
     stateJws: `${p}statejws`,
     reveal: `${p}reveal`,
     cmds: `${p}cmds`,
+    invites: `${p}invites`,
+    active: `${p}active`,
+    notify: `${p}notify`,
   };
 }
 

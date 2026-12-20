@@ -303,7 +303,7 @@ export async function restore(redis: Redis, p: RestoreParams): Promise<RestoreRe
   const r = await call(
     redis,
     "restore",
-    [k.state, k.seq],
+    [k.state, k.seq, k.thetalog],
     [
       p.epoch,
       p.theta,

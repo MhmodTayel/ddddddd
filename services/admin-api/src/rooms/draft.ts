@@ -61,6 +61,11 @@ export const DRAFT_DEFAULTS: Omit<RoomDraft, "id" | "displayName" | "outflowPerM
   redisInstance: "default",
   safetyNet: null,
   attestedPowDiff: null,
+  access: "public",
+  dynamicOutflow: null,
+  concurrencyCap: null,
+  notify: { enabled: false, leadSec: 0 },
+  tazkartiEventId: null,
 };
 
 const nullable =
@@ -166,6 +171,15 @@ const FIELD_CHECKS: { [K in keyof RoomDraft]: (v: unknown) => string | null } = 
     isStr(v) && /^[a-z0-9][a-z0-9-]{0,62}$/.test(v) ? null : "must be a Valkey instance name",
   safetyNet: (v) => (v === null ? null : safetyNetShape(v)),
   attestedPowDiff: (v) => (nullable((x) => isInt(x, 0, 24))(v) ? null : "must be 0..24 or null"),
+  // Wave 6: shape checks are placeholders until the wave 6 admin-api work (contract "Wave 6 rules").
+  access: (v) => (oneOf(v, ["public", "invite"]) ? null : "must be public or invite"),
+  dynamicOutflow: (v) => (v === null ? null : "not supported yet"),
+  concurrencyCap: (v) => (v === null ? null : "not supported yet"),
+  notify: (v) =>
+    typeof v === "object" && v !== null && (v as { enabled?: unknown }).enabled === false
+      ? null
+      : "not supported yet",
+  tazkartiEventId: (v) => (nullable((x) => isStr(x) && x.length <= 64)(v) ? null : "max 64 chars"),
 };
 
 const KEYS = Object.keys(FIELD_CHECKS) as (keyof RoomDraft)[];
@@ -283,6 +297,11 @@ export function rowToDraft(x: Raw): RoomDraft {
     redisInstance: x.redis_instance,
     safetyNet: x.safety_net ?? null,
     attestedPowDiff: x.attested_pow_diff ?? null,
+    access: x.access_mode ?? "public",
+    dynamicOutflow: x.dynamic_outflow ?? null,
+    concurrencyCap: x.concurrency_cap ?? null,
+    notify: x.notify ?? { enabled: false, leadSec: 0 },
+    tazkartiEventId: x.tazkarti_event_id ?? null,
   };
 }
 

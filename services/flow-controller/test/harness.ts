@@ -102,6 +102,10 @@ export async function seedRoom(redis: Redis, pool: pg.Pool, o: SeedOptions = {})
     safetyNet: o.safetyNet ?? null,
     accessRules: [],
     attestedPowDiff: null,
+    access: "public",
+    dynamicOutflow: null,
+    concurrencyCap: null,
+    notify: { enabled: false, leadSec: 0 },
     publishedAt: new Date().toISOString(),
   };
   await redis.set(roomKeys(rid).config, JSON.stringify(cfg));

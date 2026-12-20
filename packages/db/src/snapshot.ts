@@ -1,5 +1,12 @@
 import { createHash } from "node:crypto";
-import type { AccessRule, RoomConfigSnapshot, SafetyNetConfig } from "@flowgate/protocol";
+import type {
+  AccessRule,
+  DynamicOutflowConfig,
+  NotifyConfig,
+  RoomAccessMode,
+  RoomConfigSnapshot,
+  SafetyNetConfig,
+} from "@flowgate/protocol";
 
 /** A `room` row in camelCase, plus the published version of its layout (LEFT JOIN). */
 export interface RoomRow {
@@ -50,6 +57,14 @@ export interface RoomRow {
   version: number;
   /** Non-expired access rules for this room (room + tenant-wide); loaded by `getRoom`. */
   accessRules?: AccessRule[];
+  /** `room.attested_pow_diff` (wave 5, review #103: was never mapped). */
+  attestedPowDiff?: number | null;
+  /** Wave 6 columns (migration 0008); optional until every caller maps them. */
+  access?: RoomAccessMode;
+  dynamicOutflow?: DynamicOutflowConfig | null;
+  concurrencyCap?: number | null;
+  notify?: NotifyConfig;
+  tazkartiEventId?: string | null;
 }
 
 export class ConfigValidationError extends Error {
@@ -183,7 +198,11 @@ export function buildRoomSnapshot(
     message: hasMessage ? { en: r.messageEn ?? "", ar: r.messageAr ?? "" } : null,
     safetyNet: r.mode === "safety_net" ? r.safetyNet : null,
     accessRules: r.accessRules ?? [],
-    attestedPowDiff: null,
+    attestedPowDiff: r.attestedPowDiff ?? null,
+    access: r.access ?? "public",
+    dynamicOutflow: r.dynamicOutflow ?? null,
+    concurrencyCap: r.concurrencyCap ?? null,
+    notify: r.notify ?? { enabled: false, leadSec: 0 },
     publishedAt: publishedAt.toISOString(),
   };
 }

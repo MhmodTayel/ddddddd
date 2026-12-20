@@ -24,6 +24,8 @@ const fallbackInfo = (rid: string): RoomInfo => ({
   startsAt: null,
   defaultLocale: "en",
   identityPolicy: "none",
+  access: "public",
+  notifyAvailable: false,
   captcha: null,
   bookingWindowSec: 600,
   showUsersAhead: true,
