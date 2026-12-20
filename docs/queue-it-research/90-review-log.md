@@ -472,3 +472,28 @@ Closes #112, #124, #126, #127.
 | 140 | Hand-off expiry in the Front API uses the Node clock, the same as the bearer JWT | note | Accepted: it is an identity check, not a queue decision, so the Redis `TIME` rule does not apply |
 | 141 | #122 and the chart had never been rendered in this environment | go-live gate | **Mostly closed**: built helm v3.16.4 and kubeconform v0.6.7 from source through the Go module proxy and ran CI's exact steps. `helm lint` passes with default, dev and prod values. `helm template` piped to `kubeconform -strict`, with CRD schemas for ExternalSecret, PrometheusRule and ServiceMonitor, finds 43 (dev), 64 (prod) and 9 (platform) resources, all valid. Still open: installing on a real cluster |
 | 142 | #102 leftovers (F4, F9, F12, F13, F16, F18) | open → closed | F9 mitigated: an optional reload-controller annotation (`externalSecrets.rolloutOnChange`) on every Deployment, including cloudflared. F12 fixed in the guide (§10). F16 partly fixed: `v*.*.*` tags push version-tagged images (checked with actionlint 1.7.7); there is no deploy job, because cluster credentials are Tazkarti's. Accepted: F4 (automatic pre-scale waits on D16), F13 (renaming would break a published contract) and F18 (keys stay out of PostgreSQL; the table is reserved). Runbook README rows updated |
+
+## Independent architecture & security review (fresh-eyes agent) — 2026-12-20
+
+A read-only reviewer that had not taken part in the build checked all 18 ADRs, docs 30 and 40, the contracts and the code. It did not run any tests. The architect re-checked H1, H3 and H4 in the code and they are real. Findings are tagged H1–H16 so they are not confused with runbook findings F1–F19. They are scheduled into a **hardening wave** with four builders: A (connector fail policy, integration config, linked rooms, key purpose), B (identity, CAPTCHA, visitor lookup), C1 (Lua and controller), C2 (clients, config CAS). Contract decisions are in `contract.ts` ("Review H…").
+
+Confirmed sound by the reviewer: integer keys < 2^53; Redis `TIME` for every queue decision; one Lua call per data-plane request; fenced leases with epoch and θ CAS; the bucket as hard cap; JWS `alg`/`typ` allowlists; constant-time HMAC comparisons; hand-off, invite and target binding; admin deny-by-default and tenant filters; layout sanitisation on both server and client, with a strict CSP; no secrets and no PII in logs.
+
+| # | Finding | Severity | Resolution |
+|---|---------|----------|------------|
+| 143 (H1) | The connector applied the safety-net `timeoutPolicy` (usually `open`) to every non-200 try-pass answer, including 429 shedding, 503 fail-closed, 404 and 400, even while the room is active | **critical** (breaks "active rooms fail closed") | Hardening A: fail open only when no HTTP response arrives; remember a recent "queue" answer; the Front API never sheds try-pass |
+| 144 (H2) | The Front API queries PostgreSQL synchronously for integration config (consume, cancel, try-pass), with a 5 s cache and no stale-on-error (ADR-0001) | major | Hardening A: last-good row is served while PostgreSQL is down |
+| 145 (H3) | The Tazkarti bearer JWT is not checked for `iss` or `aud` | major | Hardening B: `TAZKARTI_JWT_ISSUER` and `TAZKARTI_JWT_AUDIENCE`, required in production |
+| 146 (H4) | CAPTCHA `risk` mode behaves as `off`, and it is the default for new rooms | major | Hardening B: validation refuses `risk` until a risk engine exists; legacy `risk` is treated as `always` when a key exists; Turnstile fail policy is configurable |
+| 147 (H5) | State version `sv` restarts after a restore, so clients that require a monotonic `v` freeze | major (DR, native) | Contract H5: floor at checkpoint time (C1); clients accept a newer `issuedAt` (C2) |
+| 148 (H6) | Resume or restore re-opens booking windows that expired before the pause (validity is measured from `lastResumeAt`) | major (fairness) | Hardening C1: validity counts elapsed queue time net of paused time; downtime counts as paused |
+| 149 (H7) | An operator command popped before a fenced tick is dropped after the API has already answered 202 | minor→major | Hardening C1: re-queue on FENCED or ROOM_NOT_FOUND |
+| 150 (H8) | `WAIT` result is ignored; restore floors apply only when state is missing entirely | minor | Hardening C1: metric on short WAIT; floors checked on every lease acquisition |
+| 151 (H9) | Linked-room exemption skips room B's identity rule and turns timeout/safetynet sessions into full B sessions | minor | Hardening A |
+| 152 (H10) | Admin visitor lookup shows exact cohort rank before T0; GET lookups are not audited | minor (ADR-0007) | Hardening B |
+| 153 (H11) | The outcome outbox is an in-memory buffer per pod; `order.completed` writes no outcome row | minor (ADR-0003) | Hardening C1: redeem `XADD`s to a room stream, drained by the controller |
+| 154 (H12) | Unauthenticated config requests hit PostgreSQL, and 1000 distinct iids clear the cache | minor | Hardening A: LRU, negative cache, Cloudflare rate limit |
+| 155 (H13) | Connectors accept admission tokens signed by any JWKS key (state or snapshot keys too) | minor (ADR-0005) | Contract H13 `fg_use`; Hardening A |
+| 156 (H14) | Room config push to Redis is an unordered plain `SET` and unsigned (ADR-0010) | minor | Contract H14: CAS on version (C2); Redis copy stays unsigned by design, ADR-0010 amended |
+| 157 (H15) | Safety-net deactivation strands visitors who are eligible but have not yet redeemed | minor | Hardening C1: redeem allowed in `dormant` for eligible items still within validity |
+| 158 (H16) | No ETA/2 poll cap, no staleness guard on the web, no 30 s negative cache for unknown rooms | note | Hardening C2 |
