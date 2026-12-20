@@ -176,21 +176,21 @@ The base URL is `https://queue.tazkarti.com` (🔶 domain). JSON everywhere. Err
 | `POST /v1/rooms/{rid}/challenge` | `{}` | `{challenge: JWS{rid, nonce, ipp (IP-prefix hash), diff, exp}, algo:"scrypt-lz"}` | Memory-hard PoW. Difficulty adapts to room load and IP reputation. Single use via `flowgate:{R}:pow:{nonce}`. |
 | `POST /v1/rooms/{rid}/enqueue` | `{challenge, solution, captchaToken? (risk-based only), target: signedTargetRef, idempotencyKey, locale?}` + `Authorization: Bearer <tazkarti JWT>?` | `201 {ticket, qid, phase, stateUrl}`, or `200` with the existing ticket (idempotent). **`k` is never returned in plaintext before T0.** | 403 `ROOM_REQUIRES_LOGIN`, `CHALLENGE_FAILED`, `BLOCKED_BY_RULE`; 409 `ALREADY_IN_QUEUE` (returns the existing ticket); 410 `ROOM_ENDED`; 429 |
 | `GET /v1/rooms/{rid}/state` | — | Room state document (§3.4) | CDN-cached |
-| `GET /v1/rooms/{rid}/tickets/{qid}` | `X-Flowgate-Ticket` header | `{exactUsersAhead, status}` | Rate-limited to 1 request per 30 s per qid |
+| `GET /v1/rooms/{rid}/tickets/{qid}` | `X-FlowGate-Ticket` header | `{exactUsersAhead, status}` | Rate-limited to 1 request per 30 s per qid |
 | `POST /v1/rooms/{rid}/redeem` | `{ticket}` | `200 {redirectUrl, admissionToken, expiresIn}` | 425 `NOT_YET_ELIGIBLE` or `RATE_LIMITED` + `Retry-After` (bucket empty), 410 `ELIGIBILITY_EXPIRED` (re-queue), 429 `MAX_REDIRECTS`, 423 `ROOM_PAUSED`, 403 `CANCELLED` |
 | `POST /v1/admissions/{jti}/consume` | Connector; HMAC-signed request | `204` the first time, `409 ALREADY_USED` after that | Optional per room (`singleUseAdmission`) |
-| `POST /v1/rooms/{rid}/try-pass` | server-to-server; `X-Flowgate-Integration-Key` + HMAC request signature; `{clientIpHash, ua, url}` | `{decision: "pass", admissionToken}` or `{decision: "queue", queueUrl}` | Safety-net rooms |
+| `POST /v1/rooms/{rid}/try-pass` | server-to-server; `X-FlowGate-Integration-Key` + HMAC request signature; `{clientIpHash, ua, url}` | `{decision: "pass", admissionToken}` or `{decision: "queue", queueUrl}` | Safety-net rooms |
 | `POST /v1/rooms/{rid}/tickets/{qid}/cancel` | ticket, or internal service authentication | `204` | Leave the queue, or after-purchase cancel |
 | `GET /.well-known/flowgate-jwks.json` | — | JWKS | Cached 1 h by connectors |
 | `GET /v1/integrations/{iid}/config` | `Authorization: Bearer <integration read key>`; `If-None-Match` | Signed integration config snapshot | Also mirrored to the CDN or object storage |
 
 **Connector ↔ client protocol (AJAX/SPA/mobile, parity with Queue-it):**
-- Request header `X-Flowgate-Ajax: <current page URL>`.
-- When the visitor must queue, the connector returns `200` with `X-Flowgate-Redirect: <queue URL>` and `Access-Control-Expose-Headers: X-Flowgate-Redirect`.
+- Request header `X-FlowGate-Ajax: <current page URL>`.
+- When the visitor must queue, the connector returns `200` with `X-FlowGate-Redirect: <queue URL>` and `Access-Control-Expose-Headers: X-FlowGate-Redirect`.
 - **Mobile apps (rev 3, D12, ADR-0016): native queue screens, no WebView.**
-  - A protected Tazkarti API called by the app gets `403` with `X-Flowgate-Queue: {rid}` and a JSON body `{code: "QUEUE_REQUIRED", rid, enqueueUrl}`; the app then opens its native queue screen.
+  - A protected Tazkarti API called by the app gets `403` with `X-FlowGate-Queue: {rid}` and a JSON body `{code: "QUEUE_REQUIRED", rid, enqueueUrl}`; the app then opens its native queue screen.
   - The app calls the same Front API (`challenge` or attestation, `enqueue`, `state`, `redeem`) directly, stores the ticket in the Keychain / Android Keystore, and polls the Cloudflare-cached `/state`.
-  - After `redeem` it retries the API call with `X-Flowgate-Token: <admission token>`. The connector verifies it and returns `X-Flowgate-Session: <HMAC session token>`, which the app sends on later calls instead of a cookie.
+  - After `redeem` it retries the API call with `X-FlowGate-Token: <admission token>`. The connector verifies it and returns `X-FlowGate-Session: <HMAC session token>`, which the app sends on later calls instead of a cookie.
   - No deep links or custom URL schemes are needed, because the token never leaves the app.
 - **Double-queue exemption (F15):** an integration rule can list linked rooms. A valid session cookie for room A counts as a pass for room B (`rt=exempt`), evaluated in the connector.
 
@@ -217,4 +217,4 @@ The base path is `/admin/v1`. Authentication is Tazkarti SSO (OIDC) for humans a
 | `POST /keys/rotate?purpose=` | Key rotation workflow |
 | `GET /audit` | Audit log |
 
-**Internal events (RabbitMQ, exchange `flowgate`):** `flowgate.room.published`, `flowgate.room.phase_changed`, `flowgate.room.stats.minute`. Flowgate consumes `tazkarti.event.soldout`, `tazkarti.order.completed` and `tazkarti.checkout.health`.
+**Internal events (RabbitMQ, exchange `flowgate`):** `flowgate.room.published`, `flowgate.room.phase_changed`, `flowgate.room.stats.minute`. FlowGate consumes `tazkarti.event.soldout`, `tazkarti.order.completed` and `tazkarti.checkout.health`.

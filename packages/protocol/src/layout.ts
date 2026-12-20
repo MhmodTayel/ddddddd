@@ -1,11 +1,11 @@
 /**
- * Flowgate waiting-room layout contract (ARCHITECT-OWNED, ADR-0018).
+ * FlowGate waiting-room layout contract (ARCHITECT-OWNED, ADR-0018).
  *
  * A room's look is a published, immutable, versioned `LayoutDoc` (JSON) served from the assets
  * origin behind Cloudflare. The queue page renders it; it never executes customer code.
  *
  * Three authoring modes in the admin console produce the same document:
- *  - "theme":   default Flowgate layout + brand tokens, logo, background, copy overrides
+ *  - "theme":   default FlowGate layout + brand tokens, logo, background, copy overrides
  *  - "blocks":  drag-and-drop page built from the allowlisted blocks below
  *  - "html":    an uploaded HTML/CSS template, sanitized server-side; NO JavaScript.
  *               Live queue widgets are mounted into <flowgate-slot name="..."> elements.
@@ -66,7 +66,7 @@ export interface Branding {
   logo?: AssetRef;
   logoDark?: AssetRef;
   favicon?: AssetRef;
-  /** Shows "Powered by Flowgate". */
+  /** Shows "Powered by FlowGate". */
   showPoweredBy: boolean;
   background?: {
     color?: CssColor;

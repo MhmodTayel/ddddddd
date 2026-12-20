@@ -1,7 +1,7 @@
 {
   "name": "flowgate",
   "private": true,
-  "description": "Flowgate: Tazkarti's virtual waiting room",
+  "description": "FlowGate: Tazkarti's virtual waiting room",
   "type": "module",
   "packageManager": "pnpm@10.28.0",
   "engines": {

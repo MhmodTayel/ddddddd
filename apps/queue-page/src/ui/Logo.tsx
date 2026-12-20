@@ -3,7 +3,7 @@ import { pickLocalized } from "../layout/copy.ts";
 import { isSafeHttpsUrl } from "../layout/theme.ts";
 import { useUi } from "./context.tsx";
 
-export function FlowgateMark({ size = 28 }: { size?: number }) {
+export function FlowGateMark({ size = 28 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true">
       <rect x="3" y="6" width="5" height="22" rx="2" fill="var(--accent)" />
@@ -34,7 +34,7 @@ export function AssetImage({ asset, className }: { asset: AssetRef; className?: 
   );
 }
 
-/** Customer logo (light/dark variants) or the built-in Flowgate wordmark for Tazkarti. */
+/** Customer logo (light/dark variants) or the built-in FlowGate wordmark for Tazkarti. */
 export function Brand({ size = "md" }: { size?: keyof typeof HEIGHT }) {
   const { t, layout } = useUi();
   const { logo, logoDark } = layout.branding;
@@ -49,9 +49,9 @@ export function Brand({ size = "md" }: { size?: keyof typeof HEIGHT }) {
   }
   return (
     <div className="flex items-center gap-2" role="img" aria-label={t.brandAria}>
-      <FlowgateMark size={size === "lg" ? 40 : 28} />
+      <FlowGateMark size={size === "lg" ? 40 : 28} />
       <div className="leading-tight">
-        <div className="text-lg font-bold tracking-tight">Flowgate</div>
+        <div className="text-lg font-bold tracking-tight">FlowGate</div>
         <div className="text-xs text-muted">{t.forTazkarti}</div>
       </div>
     </div>

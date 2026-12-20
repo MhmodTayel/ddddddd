@@ -20,7 +20,7 @@ export const DEFAULT_LAYOUT: LayoutDoc = {
   schema: LAYOUT_SCHEMA_VERSION,
   layoutId: "default",
   version: 1,
-  name: "Flowgate default",
+  name: "FlowGate default",
   mode: "theme",
   defaultLocale: "en",
   locales: ["en", "ar"],

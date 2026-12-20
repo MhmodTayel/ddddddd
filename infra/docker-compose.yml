@@ -1,4 +1,4 @@
-# Local development stack for Flowgate. Not a production topology (see docs/queue-it-research/60).
+# Local development stack for FlowGate. Not a production topology (see docs/queue-it-research/60).
 name: flowgate
 services:
   valkey:
