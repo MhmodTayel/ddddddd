@@ -1,0 +1,74 @@
+import { describe, expect, it } from "vitest";
+import { buildRoomSnapshot, ConfigValidationError } from "../src/snapshot.ts";
+import { roomRow } from "./helpers.ts";
+
+const bad = (over: Parameters<typeof roomRow>[0]) => () => buildRoomSnapshot(roomRow(over), 1);
+
+describe("buildRoomSnapshot", () => {
+  it("maps a row to the contract shape", () => {
+    const at = new Date("2029-12-31T00:00:00Z");
+    const s = buildRoomSnapshot(
+      roomRow({
+        venueEn: "V",
+        venueAr: "م",
+        messageEn: "hi",
+        layoutId: "lay",
+        layoutPublishedVersion: 3,
+      }),
+      7,
+      at,
+    );
+    expect(s).toMatchObject({
+      v: 1,
+      rid: "r1",
+      version: 7,
+      title: { en: "R", ar: "ر" },
+      venue: { en: "V", ar: "م" },
+      startAt: "2030-01-01T10:00:00.000Z",
+      pow: { enabled: true, diff: 8 },
+      maxRedirects: 3,
+      layoutRef: "lay@3",
+      message: { en: "hi", ar: "" },
+      publishedAt: at.toISOString(),
+    });
+  });
+
+  it("layoutRef is null without a published layout version", () => {
+    expect(buildRoomSnapshot(roomRow({ layoutId: "lay" }), 1).layoutRef).toBeNull();
+    expect(buildRoomSnapshot(roomRow(), 1).layoutRef).toBeNull();
+  });
+
+  it("rejects outflowPerMin <= 0", () => {
+    expect(bad({ outflowPerMin: 0 })).toThrow(ConfigValidationError);
+  });
+
+  it("rejects bad schedule order", () => {
+    expect(bad({ prequeueStartAt: new Date("2030-01-01T10:01:00Z") })).toThrow(/prequeueStartAt/);
+    expect(bad({ endAt: new Date("2030-01-01T09:00:00Z") })).toThrow(/startAt must be <= endAt/);
+    expect(() =>
+      buildRoomSnapshot(roomRow({ prequeueStartAt: null, endAt: null }), 1),
+    ).not.toThrow();
+  });
+
+  it("requires queueNumberValiditySec >= 3 x pollAfterSec", () => {
+    expect(bad({ queueNumberValiditySec: 44, pollAfterSec: 15 })).toThrow(/pollAfterSec/);
+    expect(() => bad({ queueNumberValiditySec: 45, pollAfterSec: 15 })()).not.toThrow();
+  });
+
+  it("validates the target allowlist", () => {
+    expect(bad({ targetUrlAllowlist: ["http://tazkarti.com/"] })).toThrow(/https/);
+    expect(bad({ targetUrlAllowlist: ["not a url"] })).toThrow(/not a URL/);
+    expect(bad({ targetUrlAllowlist: ["ftp://localhost/"] })).toThrow(/https/);
+    expect(() => bad({ targetUrlAllowlist: ["http://localhost:3000/"] })()).not.toThrow();
+    expect(() => bad({ targetUrlAllowlist: ["http://127.0.0.1:3000/x"] })()).not.toThrow();
+  });
+
+  it("reports every issue at once", () => {
+    try {
+      bad({ outflowPerMin: -1, targetUrlAllowlist: ["http://x.com"] })();
+      expect.unreachable();
+    } catch (e) {
+      expect((e as ConfigValidationError).issues).toHaveLength(2);
+    }
+  });
+});
