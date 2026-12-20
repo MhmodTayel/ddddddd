@@ -1,0 +1,17 @@
+{
+  "name": "@flowgate/redis-scripts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@flowgate/protocol": "workspace:*",
+    "ioredis": "6.2.0"
+  }
+}
