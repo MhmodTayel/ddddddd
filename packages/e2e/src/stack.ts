@@ -36,6 +36,8 @@ export interface StackOptions {
   controllerPort: number;
   /** Origins allowed by the Front API's CORS (the queue page). */
   corsOrigins?: string[];
+  /** Extra environment variables for the spawned services (e.g. a shorter safety-net minute). */
+  env?: Record<string, string>;
 }
 
 export interface Stack {
@@ -68,11 +70,14 @@ export function createStack(o: StackOptions): Stack {
     FLOWGATE_KEK: b64uEncode(createHash("sha256").update("flowgate-e2e-kek").digest()),
     FLOWGATE_KEK_ID: "kek-e2e",
     FRONT_PORT: String(o.frontPort),
+    // Distinct from the default 9101 so several e2e runs (or a dev stack) can coexist on one machine.
+    FRONT_METRICS_PORT: String(o.frontPort + 100),
     FRONT_CORS_ORIGINS: (o.corsOrigins ?? []).join(","),
     FRONT_INTEGRATION_KEYS: JSON.stringify({ "tz-web": integrationKeys }),
     CONTROLLER_ID: "e2e-controller",
     CONTROLLER_PORT: String(o.controllerPort),
     CONTROLLER_LEASE_TTL_MS: "3000",
+    ...o.env,
   };
   const procs: ChildProcess[] = [];
   // Never leave services running if the script is killed or crashes.
@@ -155,8 +160,9 @@ export async function publishIntegrationFor(
   rid: string,
   queueBaseUrl: string,
   pathPrefix: string,
+  /** Integration id; scripts that need their own read key use a private one (the Front API must know its HMAC keys). */
+  iid = "tz-web",
 ): Promise<void> {
-  const iid = "tz-web";
   await upsertTenant(pool, "tazkarti", "Tazkarti");
   await insertIntegrationIfAbsent(pool, {
     id: iid,

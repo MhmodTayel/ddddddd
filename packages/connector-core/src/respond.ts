@@ -30,6 +30,8 @@ export function outcomeFor(d: Decision): Outcome {
         headers: { ...d.responseHeaders, "cache-control": "no-store", location: d.location },
         setCookies: d.setCookies,
       };
+    case "fail-closed":
+      return FAIL_CLOSED;
     case "ajax-queue":
       return {
         kind: "respond",

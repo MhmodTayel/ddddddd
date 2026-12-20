@@ -156,3 +156,34 @@ KEYS: 1 lease, 2 statejws ARGV: 1 controllerId, 2 epoch, 3 jws, 4 ttlMs
 - Typed functions: `enqueue`, `redeem`, `acquireLease`, `tick`, `consume`, `cancel`, `rank`, `restore`. Each returns a
   discriminated union `{ ok: true, ... } | { ok: false, code: ApiErrorCode | "FENCED", ... }`.
 - `createRoom(redis, rid, init)`: test/dev helper that writes the initial state (`phase`, `theta=0`, counters) and bucket.
+
+## Safety net (wave 5; doc 30 §4.7, §5.4)
+
+### try-pass.lua (Front API; read-only)
+
+KEYS: 1 state. `phase` nil → `ROOM_NOT_FOUND`. `queue`/`paused` → `{"OK","decision","queue","ph",phase}`;
+every other phase (`dormant`, `idle`, `pre`, `post`: the net is not engaged) → `decision "pass"`.
+It writes nothing and counts nothing: inflow is counted **in pod memory** (every `try-pass` request,
+whatever the answer) and flushed by `inflow-flush.lua`. The route needs no `rt` from Lua: PASS → `rt=safetynet`.
+
+### inflow-flush.lua (Front API, once per second per room per pod)
+
+KEYS: 1 `flowgate:{R}:inflow` ARGV: 1 podId, 2 count, 3 hashTtlSec
+`HINCRBY inflow "{podId}:{epochSec}" count` (epochSec from Redis `TIME`), then `EXPIRE inflow hashTtlSec` (default 900 s,
+a backstop only). Cleanup of old fields is done by the controller in `safetynet.lua`.
+
+### safetynet.lua (controller only; fenced; one call per tick for `mode = safety_net` rooms)
+
+KEYS: 1 state, 2 lease, 3 inflow, 4 cohort, 5 seq
+ARGV: 1 controllerId, 2 epoch, 3 activatePerMin, 4 deactivatePerMin, 5 deactivateAfterMin, 6 windowSec (60), 7 minuteMs (60000)
+
+1. Fencing as in tick.lua. Missing state → `ROOM_NOT_FOUND`.
+2. `inflow` = sum of fields `{pod}:{sec}` with `sec > now-windowSec` (Redis TIME). Fields with `sec ≤ now-2·windowSec`
+   (or malformed) are `HDEL`ed.
+3. `dormant` and `inflow ≥ activatePerMin` → `HSET phase queue t0At now cohortN ZCARD(cohort) snLowSince 0 snActivatedAt now`,
+   `HINCRBY snActivations 1`. Enqueues issue FIFO keys (`2^52 + seq`) from that moment.
+4. `queue`: `waiting = (cohortN - admittedCohort) + (seq - admittedSeq)`. If `waiting ≤ 0` and `inflow < deactivatePerMin`:
+   first time sets `snLowSince = now` (persisted in the room hash, so a controller failover keeps the streak);
+   once `now - snLowSince ≥ deactivateAfterMin·minuteMs` → `phase dormant`, `snLowSince 0`. Any other tick resets `snLowSince` to 0.
+5. Other phases (`paused`, `idle`, `pre`, `post`) are left alone. A transition does `HINCRBY sv 1`.
+6. Returns `{"OK","transition","activated"|"deactivated"|"","inflow",n,"lowSince",ms,"ph",phase}`.

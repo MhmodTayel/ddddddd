@@ -16,6 +16,10 @@ export interface RoomGauges {
   tickLagMs: number;
   tickDurationMs: number;
   phase: string;
+  /** Safety-net rooms only: 1 while the queue is active, 0 while dormant; null for other rooms. */
+  safetyNetActive: number | null;
+  /** Safety-net rooms only: try-pass inflow over the last window (as seen by the last tick). */
+  safetyNetInflow: number | null;
 }
 
 const EMPTY: RoomGauges = {
@@ -28,6 +32,8 @@ const EMPTY: RoomGauges = {
   tickLagMs: 0,
   tickDurationMs: 0,
   phase: "unknown",
+  safetyNetActive: null,
+  safetyNetInflow: null,
 };
 
 const esc = (s: string) => s.replace(/[\\"\n]/g, (c) => (c === "\n" ? "\\n" : `\\${c}`));
@@ -47,6 +53,8 @@ export class Metrics {
   private rooms = new Map<string, RoomGauges>();
   /** Lease changes survive `removeRoom` (counters never go backwards while the process lives). */
   private leaseChanges = new Map<string, number>();
+  /** Safety-net transitions per room and direction; survive `removeRoom` like lease changes. */
+  private safetyTransitions = new Map<string, { rid: string; to: string; n: number }>();
   private redisHist = new Map<string, HistSeries>();
   private redisErrs = new Map<string, { labels: Record<string, string>; n: number }>();
   private tickDurSum = 0;
@@ -67,6 +75,13 @@ export class Metrics {
     const cur = this.rooms.get(rid);
     if (cur?.leading) this.leaseChanges.set(rid, (this.leaseChanges.get(rid) ?? 0) + 1);
     this.rooms.delete(rid);
+  }
+
+  countSafetyNetTransition(rid: string, to: "active" | "dormant"): void {
+    const k = `${rid}\u0000${to}`;
+    const cur = this.safetyTransitions.get(k) ?? { rid, to, n: 0 };
+    cur.n++;
+    this.safetyTransitions.set(k, cur);
   }
 
   observeTick(durationMs: number): void {
@@ -151,6 +166,29 @@ export class Metrics {
       "Delay of the last tick vs its schedule",
       (g) => g.tickLagMs / 1000,
     );
+    head(
+      "flowgate_safetynet_active",
+      "Safety-net rooms: 1 while the queue is active, 0 while dormant",
+      "gauge",
+    );
+    for (const [rid, g] of this.rooms)
+      if (g.leading && g.safetyNetActive !== null)
+        out.push(`flowgate_safetynet_active${lbl({ rid })} ${g.safetyNetActive}`);
+    head(
+      "flowgate_safetynet_inflow",
+      "Safety-net rooms: try-pass calls over the last window (60 s), the activation signal",
+      "gauge",
+    );
+    for (const [rid, g] of this.rooms)
+      if (g.leading && g.safetyNetInflow !== null)
+        out.push(`flowgate_safetynet_inflow${lbl({ rid })} ${g.safetyNetInflow}`);
+    head(
+      "flowgate_safetynet_transitions_total",
+      "Safety-net activations (to=active) and deactivations (to=dormant)",
+      "counter",
+    );
+    for (const t of this.safetyTransitions.values())
+      out.push(`flowgate_safetynet_transitions_total${lbl({ rid: t.rid, to: t.to })} ${t.n}`);
     head("flowgate_controller_leading", "1 while this replica leads the room", "gauge");
     for (const [rid, g] of this.rooms)
       out.push(`flowgate_controller_leading${lbl({ rid })} ${g.leading ? 1 : 0}`);

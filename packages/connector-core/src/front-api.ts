@@ -1,6 +1,7 @@
+import type { TryPassRequest, TryPassResponse } from "@flowgate/protocol";
 import type { ConnectorSecret } from "@flowgate/protocol/node";
 import { signConnectorRequest } from "@flowgate/protocol/node";
-import type { ConsumeResult, FrontApiOp, FrontApiPort } from "./types.ts";
+import type { ConsumeResult, FrontApiOp, FrontApiPort, TryPassOutcome } from "./types.ts";
 
 export interface FetchFrontApiOptions {
   baseUrl: string;
@@ -47,6 +48,41 @@ export class FetchFrontApi implements FrontApiPort {
     }
   }
 
+  async tryPass(rid: string, req: TryPassRequest, timeoutMs: number): Promise<TryPassOutcome> {
+    const key = this.o.keys().find((k) => k.status === "active");
+    if (!key) return { kind: "error", reason: "network" };
+    const path = `/v1/rooms/${encodeURIComponent(rid)}/try-pass`;
+    const body = JSON.stringify(req);
+    const headers = signConnectorRequest(
+      { method: "POST", pathWithQuery: path, body },
+      { iid: this.o.iid, kid: key.kid, secret: key.secret },
+      this.o.nowSec?.(),
+    );
+    let res: Response;
+    try {
+      res = await (this.o.fetch ?? fetch)(new URL(path, this.o.baseUrl), {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (e) {
+      const timedOut = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
+      return { kind: "error", reason: timedOut ? "timeout" : "network" };
+    }
+    try {
+      if (res.status !== 200) {
+        await res.body?.cancel().catch(() => undefined);
+        this.configError("try-pass", res.status, rid);
+        return { kind: "error", reason: "http", status: res.status };
+      }
+      return parseTryPass((await res.json()) as TryPassResponse);
+    } catch (e) {
+      const timedOut = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
+      return { kind: "error", reason: timedOut ? "timeout" : "bad_response" };
+    }
+  }
+
   async consume(jti: string, rid: string): Promise<ConsumeResult> {
     const status = await this.post(
       `/v1/admissions/${encodeURIComponent(jti)}/consume`,
@@ -69,4 +105,14 @@ export class FetchFrontApi implements FrontApiPort {
     this.configError("cancel", status, rid);
     return false;
   }
+}
+
+function parseTryPass(b: Partial<TryPassResponse> | null): TryPassOutcome {
+  if (b?.decision === "pass" && typeof b.admissionToken === "string" && b.admissionToken) {
+    return { kind: "pass", admissionToken: b.admissionToken };
+  }
+  if (b?.decision === "queue" && typeof b.queueUrl === "string") {
+    return { kind: "queue", queueUrl: b.queueUrl };
+  }
+  return { kind: "error", reason: "bad_response" };
 }

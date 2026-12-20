@@ -22,6 +22,8 @@ export interface RequestView {
   host: string;
   /** Path + query exactly as received (Express: `originalUrl`). */
   url: string;
+  /** Client IP resolved by the framework (honours its trust-proxy setting). */
+  ip?: string | undefined;
 }
 
 export function toConnectorRequest(v: RequestView, userId: string | undefined): ConnectorRequest {
@@ -32,6 +34,7 @@ export function toConnectorRequest(v: RequestView, userId: string | undefined): 
     headers,
     cookies: parseCookieHeader(headers.cookie),
     ...(userId ? { userId } : {}),
+    ...(v.ip ? { ip: v.ip } : {}),
     isNavigation: isNavigationRequest(v.method, headers),
   };
 }

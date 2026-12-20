@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { toConnectorRoom } from "../src/publish.ts";
 import { buildRoomSnapshot, ConfigValidationError } from "../src/snapshot.ts";
 import { roomRow } from "./helpers.ts";
 
@@ -77,5 +78,49 @@ describe("buildRoomSnapshot", () => {
     } catch (e) {
       expect((e as ConfigValidationError).issues).toHaveLength(2);
     }
+  });
+
+  describe("safety net", () => {
+    const sn = {
+      activatePerMin: 600,
+      deactivatePerMin: 200,
+      deactivateAfterMin: 5,
+      timeoutPolicy: "open" as const,
+      timeoutSessionMin: 3,
+      tryPassTimeoutMs: 500,
+    };
+    const net = (safetyNet: typeof sn | null, over: Parameters<typeof roomRow>[0] = {}) =>
+      roomRow({ mode: "safety_net", safetyNet, ...over });
+
+    it("maps room.safety_net into the snapshot (null for other modes)", () => {
+      expect(buildRoomSnapshot(net(sn), 1).safetyNet).toEqual(sn);
+      expect(buildRoomSnapshot(roomRow({ safetyNet: sn }), 1).safetyNet).toBeNull();
+    });
+
+    it("connector config carries only the connector-side fields", () => {
+      expect(toConnectorRoom(net(sn), null).safetyNet).toEqual({
+        timeoutPolicy: "open",
+        timeoutSessionMin: 3,
+        tryPassTimeoutMs: 500,
+      });
+      expect(toConnectorRoom(roomRow(), null).safetyNet).toBeNull();
+    });
+
+    it("is required when mode is safety_net", () => {
+      expect(() => buildRoomSnapshot(net(null), 1)).toThrow(/safetyNet is required/);
+    });
+
+    it("validates hysteresis and ranges", () => {
+      const t = (o: Partial<typeof sn>) => () => buildRoomSnapshot(net({ ...sn, ...o }), 1);
+      expect(t({ deactivatePerMin: 600 })).toThrow(/deactivatePerMin must be < activatePerMin/);
+      expect(t({ tryPassTimeoutMs: 299 })).toThrow(/300\.\.800/);
+      expect(t({ tryPassTimeoutMs: 801 })).toThrow(/300\.\.800/);
+      expect(t({ timeoutSessionMin: 0 })).toThrow(/1\.\.30/);
+      expect(t({ timeoutSessionMin: 31 })).toThrow(/1\.\.30/);
+      expect(t({ deactivateAfterMin: 0 })).toThrow(/deactivateAfterMin/);
+      expect(
+        t({ tryPassTimeoutMs: 300, timeoutSessionMin: 30, deactivatePerMin: 0 }),
+      ).not.toThrow();
+    });
   });
 });

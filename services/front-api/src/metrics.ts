@@ -95,6 +95,10 @@ export class FrontMetrics {
     "Redis script round-trip duration",
     REDIS_BUCKETS,
   );
+  readonly tryPass = new Counter(
+    "flowgate_try_pass_total",
+    "Safety-net try-pass answers by decision",
+  );
   readonly redisErrors = new Counter("flowgate_redis_errors_total", "Failed Redis script calls");
 
   render(): string {
@@ -107,6 +111,7 @@ export class FrontMetrics {
       this.failClosed,
       this.redisDuration,
       this.redisErrors,
+      this.tryPass,
     ])
       m.render(out);
     return `${out.join("\n")}\n`;

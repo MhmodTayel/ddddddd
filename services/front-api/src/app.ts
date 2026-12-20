@@ -58,6 +58,7 @@ import { Outbox } from "./outbox.ts";
 import { KeyedRateLimiter } from "./rateLimit.ts";
 import type { RedisRouter, RoutedRedis } from "./redisRouter.ts";
 import { type CachedRoom, RoomConfigCache } from "./roomConfig.ts";
+import { InflowCounter, registerTryPass } from "./tryPass.ts";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -68,6 +69,8 @@ declare module "fastify" {
     outbox: Outbox;
     /** Prometheus registry; served on the separate metrics listener, never on the public port. */
     metrics: FrontMetrics;
+    /** Per-pod try-pass inflow counter (flushed to Redis every second). */
+    inflow: InflowCounter;
   }
 }
 
@@ -785,6 +788,26 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return reply.code(204).send();
     },
   );
+
+  // ---------- try-pass (safety net, wave 5) ----------
+  const inflow = new InflowCounter(router, app.log);
+  inflow.start();
+  app.decorate("inflow", inflow);
+  app.addHook("onClose", () => inflow.close());
+  registerTryPass(app, {
+    cfg,
+    integrations,
+    metrics,
+    inflow,
+    nowSec,
+    connectorAuth,
+    requireIntegrationRoom,
+    requireRoom,
+    withRedis,
+    ridLabel,
+    targetAllowed,
+    RID,
+  });
 
   // ---------- cancel ----------
   app.post<{ Params: { rid: string; qid: string }; Body: { reason?: "completed" | "cancelled" } }>(

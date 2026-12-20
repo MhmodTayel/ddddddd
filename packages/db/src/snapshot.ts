@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { RoomConfigSnapshot } from "@flowgate/protocol";
+import type { RoomConfigSnapshot, SafetyNetConfig } from "@flowgate/protocol";
 
 /** A `room` row in camelCase, plus the published version of its layout (LEFT JOIN). */
 export interface RoomRow {
@@ -45,6 +45,8 @@ export interface RoomRow {
   linkedRoomIds: string[];
   messageEn: string | null;
   messageAr: string | null;
+  /** `room.safety_net` jsonb; required when mode = safety_net. */
+  safetyNet: SafetyNetConfig | null;
   version: number;
 }
 
@@ -73,8 +75,38 @@ export function checkAllowlistEntry(entry: string): string | null {
   return `targetAllowlist entry must be https (http only for localhost): ${entry}`;
 }
 
-export function validateRoomRow(r: RoomRow): string[] {
+const isInt = (v: unknown, min: number, max: number): boolean =>
+  typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
+
+/** Validates `room.safety_net` (required for mode safety_net; ignored otherwise). */
+export function validateSafetyNet(r: Pick<RoomRow, "mode" | "safetyNet">): string[] {
+  if (r.mode !== "safety_net") return [];
+  const s = r.safetyNet;
+  if (!s) return ["safetyNet is required when mode is safety_net"];
   const issues: string[] = [];
+  if (!isInt(s.activatePerMin, 1, 1e9))
+    issues.push("safetyNet.activatePerMin must be an integer >= 1");
+  if (!isInt(s.deactivatePerMin, 0, 1e9))
+    issues.push("safetyNet.deactivatePerMin must be an integer >= 0");
+  if (
+    isInt(s.activatePerMin, 1, 1e9) &&
+    isInt(s.deactivatePerMin, 0, 1e9) &&
+    s.deactivatePerMin >= s.activatePerMin
+  )
+    issues.push("safetyNet.deactivatePerMin must be < activatePerMin");
+  if (!isInt(s.deactivateAfterMin, 1, 1440))
+    issues.push("safetyNet.deactivateAfterMin must be an integer 1..1440");
+  if (s.timeoutPolicy !== "open" && s.timeoutPolicy !== "closed")
+    issues.push('safetyNet.timeoutPolicy must be "open" or "closed"');
+  if (!isInt(s.timeoutSessionMin, 1, 30))
+    issues.push("safetyNet.timeoutSessionMin must be an integer 1..30");
+  if (!isInt(s.tryPassTimeoutMs, 300, 800))
+    issues.push("safetyNet.tryPassTimeoutMs must be an integer 300..800");
+  return issues;
+}
+
+export function validateRoomRow(r: RoomRow): string[] {
+  const issues: string[] = validateSafetyNet(r);
   if (!(r.outflowPerMin > 0)) issues.push("outflowPerMin must be > 0");
   // The redeem bucket must hold at least one whole token (review #65): burst seconds x per-minute
   // rate >= 60, otherwise capacity < 1 and nobody could ever be admitted.
@@ -147,7 +179,7 @@ export function buildRoomSnapshot(
         ? `${r.layoutId}@${r.layoutPublishedVersion}`
         : null,
     message: hasMessage ? { en: r.messageEn ?? "", ar: r.messageAr ?? "" } : null,
-    safetyNet: null,
+    safetyNet: r.mode === "safety_net" ? r.safetyNet : null,
     accessRules: [],
     attestedPowDiff: null,
     publishedAt: publishedAt.toISOString(),

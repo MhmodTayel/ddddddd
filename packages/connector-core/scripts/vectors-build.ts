@@ -34,6 +34,9 @@ const ik1 = fill(0xc0);
 const ik0 = fill(0xc8);
 const ikStranger = fill(0xe8);
 
+const SAFETY_OPEN = { timeoutPolicy: "open", timeoutSessionMin: 3, tryPassTimeoutMs: 500 } as const;
+const SAFETY_CLOSED = { ...SAFETY_OPEN, timeoutPolicy: "closed" } as const;
+
 const room = (over: Partial<ConnectorRoomConfig> & { rid: string }): ConnectorRoomConfig => ({
   enabled: true,
   mode: "scheduled",
@@ -87,7 +90,9 @@ const snapshot: IntegrationConfigSnapshot = {
       room({ rid: "match-ident", identityRequired: true }),
       room({ rid: "match-linked", linkedRoomIds: ["match-1"] }),
       room({ rid: "match-disabled", enabled: false }),
-      room({ rid: "match-safety", mode: "safety_net" }),
+      room({ rid: "match-safety", mode: "safety_net", safetyNet: SAFETY_OPEN }),
+      room({ rid: "match-safety-closed", mode: "safety_net", safetyNet: SAFETY_CLOSED }),
+      room({ rid: "match-safety-nocfg", mode: "safety_net" }),
     ].map((r) => [r.rid, r]),
   ),
   rules: [
@@ -116,7 +121,10 @@ const snapshot: IntegrationConfigSnapshot = {
     prefixRule("ident", "/ident/", { type: "queue", rid: "match-ident" }),
     prefixRule("linked", "/linked/", { type: "queue", rid: "match-linked" }),
     prefixRule("disabled", "/disabled/", { type: "queue", rid: "match-disabled" }),
+    prefixRule("safety-done", "/safety-done", { type: "cancel", rid: "match-safety" }),
     prefixRule("safety", "/safety/", { type: "queue", rid: "match-safety" }),
+    prefixRule("safety-closed", "/safety-closed/", { type: "queue", rid: "match-safety-closed" }),
+    prefixRule("safety-nocfg", "/safety-nocfg/", { type: "queue", rid: "match-safety-nocfg" }),
     {
       name: "items-regex",
       triggers: one(part("path", "regex", ["^/ITEM/\\d+$"], { ignoreCase: true })),
@@ -189,8 +197,8 @@ const cookieValue = (
     o.key ?? ik1,
   );
 
-const setCookie = (rid: string, value: string) =>
-  `${cookieName(rid)}=${value}; Path=/; Max-Age=1200; Domain=${DOMAIN}; Secure; HttpOnly; SameSite=Lax`;
+const setCookie = (rid: string, value: string, maxAge = 1200) =>
+  `${cookieName(rid)}=${value}; Path=/; Max-Age=${maxAge}; Domain=${DOMAIN}; Secure; HttpOnly; SameSite=Lax`;
 const clearSetCookie = (rid: string) =>
   `${cookieName(rid)}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Domain=${DOMAIN}; Secure; HttpOnly; SameSite=Lax`;
 const issued = (rid: string, o: Parameters<typeof cookieValue>[1] = {}) =>
@@ -243,17 +251,33 @@ interface VectorRequest {
   headers: Record<string, string>;
   cookies: Record<string, string>;
   userId?: string;
+  /** Only the core runner uses it (clientIpHash); adapters take the IP from the socket. */
+  ip?: string;
   isNavigation: boolean;
 }
+/** What the Front API answers to `POST /v1/rooms/{rid}/try-pass` in a case. */
+type TryPassPort =
+  | { result: "pass"; admissionToken: string }
+  | { result: "queue" }
+  | { result: "timeout" }
+  | { result: "http"; status: number };
 interface Case {
   name: string;
   request: VectorRequest;
-  ports?: { consume?: "ok" | "already_used" | "unavailable"; cancel?: boolean };
+  ports?: {
+    consume?: "ok" | "already_used" | "unavailable";
+    cancel?: boolean;
+    tryPass?: TryPassPort;
+  };
   expect: {
     decision: unknown;
     consumed?: string[];
     cancelled?: Array<{ rid: string; qid: string }>;
+    /** try-pass calls made (clientIpHash and the timeout are asserted by the core runner only). */
+    tryPass?: Array<{ rid: string; url: string; ua: string; idh?: string }>;
   };
+  /** Shadow mode never calls the Front API; set when its decision differs from enforce mode. */
+  shadow?: { decision: string; reason: string };
 }
 
 const toQueue = (
@@ -489,9 +513,9 @@ export function buildVectors() {
     expect: { decision: PASS },
   });
   add({
-    name: "safety_net mode is treated as scheduled (wave 3 TODO)",
-    request: nav(`${BASE}/safety/x`),
-    expect: { decision: redirectQueue("match-safety", `${BASE}/safety/x`) },
+    name: "safety_net room without safetyNet config is queued like a scheduled room",
+    request: nav(`${BASE}/safety-nocfg/x`),
+    expect: { decision: redirectQueue("match-safety-nocfg", `${BASE}/safety-nocfg/x`) },
   });
 
   // --- admission tokens ---
@@ -736,6 +760,212 @@ export function buildVectors() {
     expect: {
       decision: { type: "cancel", setCookies: [clearSetCookie("match-1")], responseHeaders: {} },
       cancelled: [{ rid: "match-1", qid: "qid-6" }],
+    },
+  });
+
+  // --- safety net (dormant room: try-pass; the only fail-open path) ---
+  const SN = `${BASE}/safety/book?x=1`;
+  const UA = "Mozilla/5.0 vector";
+  const snNav = (url: string, extra: Partial<VectorRequest> = {}) =>
+    nav(url, {
+      ip: "203.0.113.7",
+      ...extra,
+      headers: { accept: "text/html", "user-agent": UA, ...(extra.headers ?? {}) },
+    });
+  const call = (rid: string, url: string, o: { idh?: string } = {}) => ({
+    rid,
+    url,
+    ua: UA,
+    ...(o.idh ? { idh: o.idh } : {}),
+  });
+  const snToken = token("match-safety", SN, { rt: "safetynet", qid: "sn-qid-1" });
+  add({
+    name: "safety net dormant: try-pass PASS → session cookie (rt=safetynet) and pass, no redirect",
+    request: snNav(SN),
+    ports: { tryPass: { result: "pass", admissionToken: snToken.jws } },
+    expect: {
+      decision: {
+        type: "pass",
+        setCookies: [
+          setCookie("match-safety", issued("match-safety", { qid: "sn-qid-1", rt: "safetynet" })),
+        ],
+        responseHeaders: {},
+      },
+      tryPass: [call("match-safety", SN)],
+    },
+    shadow: { decision: "pass", reason: "would_try_pass" },
+  });
+  const snTokenApi = token("match-safety", `${BASE}/safety/api/seats`, {
+    rt: "safetynet",
+    qid: "sn-qid-2",
+  });
+  add({
+    name: "safety net PASS on a native client → x-flowgate-session header",
+    request: api(`${BASE}/safety/api/seats`, {
+      ip: "203.0.113.7",
+      headers: { accept: "application/json", "user-agent": UA, "x-flowgate-client": "native" },
+    }),
+    ports: { tryPass: { result: "pass", admissionToken: snTokenApi.jws } },
+    expect: {
+      decision: {
+        type: "pass",
+        setCookies: [],
+        responseHeaders: {
+          [HEADERS.session]: issued("match-safety", { qid: "sn-qid-2", rt: "safetynet" }),
+        },
+      },
+      tryPass: [call("match-safety", `${BASE}/safety/api/seats`)],
+    },
+    shadow: { decision: "pass", reason: "would_try_pass" },
+  });
+  add({
+    name: "safety net active: try-pass QUEUE → redirect to the queue",
+    request: snNav(SN),
+    ports: { tryPass: { result: "queue" } },
+    expect: { decision: redirectQueue("match-safety", SN), tryPass: [call("match-safety", SN)] },
+    shadow: { decision: "pass", reason: "would_try_pass" },
+  });
+  add({
+    name: "safety net QUEUE on an AJAX request → x-flowgate-redirect",
+    request: api(`${BASE}/safety/api/seats`, {
+      ip: "203.0.113.7",
+      headers: {
+        accept: "application/json",
+        "user-agent": UA,
+        [HEADERS.ajax]: `${BASE}/safety/page`,
+      },
+    }),
+    ports: { tryPass: { result: "queue" } },
+    expect: {
+      decision: {
+        type: "ajax-queue",
+        status: 200,
+        responseHeaders: {
+          ...NO_STORE,
+          [HEADERS.redirect]: toQueue("match-safety", `${BASE}/safety/page`),
+          "access-control-expose-headers": HEADERS.redirect,
+        },
+      },
+      tryPass: [call("match-safety", `${BASE}/safety/api/seats`)],
+    },
+    shadow: { decision: "pass", reason: "would_try_pass" },
+  });
+  const TIMEOUT_COOKIE = setCookie(
+    "match-safety",
+    issued("match-safety", { qid: "timeout", rt: "timeout", sv: 3 }),
+    180,
+  );
+  add({
+    name: "safety net try-pass timeout + open policy → short rt=timeout session (3 min) and pass",
+    request: snNav(SN),
+    ports: { tryPass: { result: "timeout" } },
+    expect: {
+      decision: { type: "pass", setCookies: [TIMEOUT_COOKIE], responseHeaders: {} },
+      tryPass: [call("match-safety", SN)],
+    },
+    shadow: { decision: "pass", reason: "would_try_pass" },
+  });
+  add({
+    name: "safety net try-pass 503 + open policy → short rt=timeout session and pass",
+    request: snNav(SN),
+    ports: { tryPass: { result: "http", status: 503 } },
+    expect: {
+      decision: { type: "pass", setCookies: [TIMEOUT_COOKIE], responseHeaders: {} },
+      tryPass: [call("match-safety", SN)],
+    },
+    shadow: { decision: "pass", reason: "would_try_pass" },
+  });
+  const SC = `${BASE}/safety-closed/book`;
+  add({
+    name: "safety net try-pass timeout + closed policy → fail closed (503)",
+    request: snNav(SC),
+    ports: { tryPass: { result: "timeout" } },
+    expect: { decision: { type: "fail-closed" }, tryPass: [call("match-safety-closed", SC)] },
+    shadow: { decision: "pass", reason: "would_try_pass" },
+  });
+  add({
+    name: "safety net try-pass 500 + closed policy → fail closed (503)",
+    request: snNav(SC),
+    ports: { tryPass: { result: "http", status: 500 } },
+    expect: { decision: { type: "fail-closed" }, tryPass: [call("match-safety-closed", SC)] },
+    shadow: { decision: "pass", reason: "would_try_pass" },
+  });
+  const snBadToken = token("match-safety", SN, { rt: "safetynet", signer: stranger });
+  add({
+    name: "safety net PASS with a badly signed admission token is an error (open → timeout session)",
+    request: snNav(SN),
+    ports: { tryPass: { result: "pass", admissionToken: snBadToken.jws } },
+    expect: {
+      decision: { type: "pass", setCookies: [TIMEOUT_COOKIE], responseHeaders: {} },
+      tryPass: [call("match-safety", SN)],
+    },
+    shadow: { decision: "pass", reason: "would_try_pass" },
+  });
+  add({
+    name: "safety net: valid safetynet session is reused, no try-pass call",
+    request: snNav(SN, {
+      cookies: cookies(
+        "match-safety",
+        cookieValue("match-safety", { qid: "sn-qid-1", rt: "safetynet" }),
+      ),
+    }),
+    ports: { tryPass: { result: "queue" } },
+    expect: { decision: PASS, tryPass: [] },
+  });
+  add({
+    name: "safety net: valid rt=timeout session is reused, no try-pass call",
+    request: snNav(SN, {
+      cookies: cookies(
+        "match-safety",
+        cookieValue("match-safety", { qid: "timeout", rt: "timeout", sv: 3 }),
+      ),
+    }),
+    ports: { tryPass: { result: "queue" } },
+    expect: { decision: PASS, tryPass: [] },
+  });
+  add({
+    name: "safety net: expired rt=timeout session calls try-pass again",
+    request: snNav(SN, {
+      cookies: cookies(
+        "match-safety",
+        cookieValue("match-safety", { qid: "timeout", rt: "timeout", sv: 3, iat: NOW - 181 }),
+      ),
+    }),
+    ports: { tryPass: { result: "queue" } },
+    expect: { decision: redirectQueue("match-safety", SN), tryPass: [call("match-safety", SN)] },
+    shadow: { decision: "pass", reason: "would_try_pass" },
+  });
+  const snQueued = token("match-safety", `${BASE}/safety/book`, { rt: "queue", qid: "qid-q" });
+  add({
+    name: "safety net: a queue admission token is accepted without try-pass",
+    request: nav(`${BASE}/safety/book?flowgate_token=${snQueued.jws}`),
+    ports: { tryPass: { result: "queue" } },
+    expect: {
+      decision: {
+        type: "redirect",
+        status: 302,
+        location: `${BASE}/safety/book`,
+        setCookies: [setCookie("match-safety", issued("match-safety", { qid: "qid-q" }))],
+        responseHeaders: NO_STORE,
+      },
+      tryPass: [],
+    },
+  });
+  add({
+    name: "safety net: cancel with a safetynet session clears the cookie without a Front API call",
+    request: nav(`${BASE}/safety-done`, {
+      cookies: cookies(
+        "match-safety",
+        cookieValue("match-safety", { qid: "sn-qid-1", rt: "safetynet" }),
+      ),
+    }),
+    expect: {
+      decision: {
+        type: "cancel",
+        setCookies: [clearSetCookie("match-safety")],
+        responseHeaders: {},
+      },
+      cancelled: [],
     },
   });
 

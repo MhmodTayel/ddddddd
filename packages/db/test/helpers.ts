@@ -71,6 +71,7 @@ export function roomRow(over: Partial<RoomRow> = {}): RoomRow {
     linkedRoomIds: [],
     messageEn: null,
     messageAr: null,
+    safetyNet: null,
     version: 0,
     ...over,
   };

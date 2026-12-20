@@ -289,6 +289,84 @@ export async function restore(redis: Redis, p: RestoreParams): Promise<RestoreRe
   return r.status === "OK" ? { ok: true } : fail(r);
 }
 
+// ---------- safety net (wave 5) ----------
+export type TryPassResult =
+  { ok: true; decision: "pass" | "queue"; phase: RoomPhase } | ScriptError;
+
+/** Read-only phase check for `try-pass`: one round trip, counts nothing (inflow is counted in pod memory). */
+export async function tryPass(redis: Redis, p: { rid: string }): Promise<TryPassResult> {
+  const r = await call(redis, "try-pass", [roomKeys(p.rid).state], []);
+  if (r.status !== "OK") return fail(r);
+  return {
+    ok: true,
+    decision: r.fields.decision === "queue" ? "queue" : "pass",
+    phase: r.fields.ph as RoomPhase,
+  };
+}
+
+/** A pod flushes its per-second try-pass counter into `flowgate:{R}:inflow` (field `{podId}:{epochSec}`). */
+export async function inflowFlush(
+  redis: Redis,
+  p: { rid: string; podId: string; count: number; hashTtlSec?: number },
+): Promise<void> {
+  await call(
+    redis,
+    "inflow-flush",
+    [roomKeys(p.rid).inflow],
+    [p.podId, p.count, p.hashTtlSec ?? 900],
+  );
+}
+
+export interface SafetyNetParams {
+  rid: string;
+  controllerId: string;
+  epoch: number;
+  activatePerMin: number;
+  deactivatePerMin: number;
+  deactivateAfterMin: number;
+  /** Inflow window in seconds (60 in production; tests may shrink it). */
+  windowSec?: number;
+  /** Length of one "minute" for deactivateAfterMin (60000; tests/e2e shrink it). */
+  minuteMs?: number;
+}
+export type SafetyNetResult =
+  | {
+      ok: true;
+      transition: "activated" | "deactivated" | "";
+      inflow: number;
+      /** Redis-time ms when the low-inflow streak began; 0 = no streak. */
+      lowSince: number;
+      phase: RoomPhase;
+    }
+  | ScriptError;
+
+/** Controller only (fenced): sums inflow, applies the activate/deactivate hysteresis atomically. */
+export async function safetyNetTick(redis: Redis, p: SafetyNetParams): Promise<SafetyNetResult> {
+  const k = roomKeys(p.rid);
+  const r = await call(
+    redis,
+    "safetynet",
+    [k.state, k.lease, k.inflow, k.cohort, k.seq],
+    [
+      p.controllerId,
+      p.epoch,
+      p.activatePerMin,
+      p.deactivatePerMin,
+      p.deactivateAfterMin,
+      p.windowSec ?? 60,
+      p.minuteMs ?? 60_000,
+    ],
+  );
+  if (r.status !== "OK") return fail(r);
+  return {
+    ok: true,
+    transition: (r.fields.transition ?? "") as "activated" | "deactivated" | "",
+    inflow: num(r.fields.inflow),
+    lowSince: num(r.fields.lowSince),
+    phase: r.fields.ph as RoomPhase,
+  };
+}
+
 // ---------- helpers ----------
 export interface CreateRoomInit {
   phase?: RoomPhase;

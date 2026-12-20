@@ -21,20 +21,64 @@ export interface FrontApiState {
   cancel: boolean;
   consumed: string[];
   cancelled: Array<{ rid: string; qid: string }>;
+  /** Answer to `POST /v1/rooms/{rid}/try-pass`; `timeout` never answers. */
+  tryPass: TryPassPort;
+  tryPassCalls: Array<{ rid: string; url: string; ua: string; idh?: string }>;
 }
+export type TryPassPort =
+  | { result: "pass"; admissionToken: string }
+  | { result: "queue" }
+  | { result: "timeout" }
+  | { result: "http"; status: number };
 export interface FakeFrontApi {
   url: string;
   state: FrontApiState;
-  reset(ports?: { consume?: string; cancel?: boolean }): void;
+  reset(ports?: { consume?: string; cancel?: boolean; tryPass?: TryPassPort }): void;
   close(): Promise<void>;
 }
 
 export async function startFrontApi(): Promise<FakeFrontApi> {
-  const state: FrontApiState = { consume: "ok", cancel: true, consumed: [], cancelled: [] };
+  const DEFAULT_TRY_PASS: TryPassPort = { result: "http", status: 503 };
+  const state: FrontApiState = {
+    consume: "ok",
+    cancel: true,
+    consumed: [],
+    cancelled: [],
+    tryPass: DEFAULT_TRY_PASS,
+    tryPassCalls: [],
+  };
   const consumeStatus = { ok: 204, already_used: 409, unavailable: 503, forbidden: 403 };
   const server: Server = createServer((req, res) => {
     const m = /^\/v1\/admissions\/([^/]+)\/consume$/.exec(req.url ?? "");
     const c = /^\/v1\/rooms\/([^/]+)\/tickets\/([^/]+)\/cancel$/.exec(req.url ?? "");
+    const t = /^\/v1\/rooms\/([^/]+)\/try-pass$/.exec(req.url ?? "");
+    if (t) {
+      let raw = "";
+      req.on("data", (d) => {
+        raw += d;
+      });
+      req.on("end", () => {
+        const b = JSON.parse(raw) as { url: string; ua: string; idh?: string };
+        state.tryPassCalls.push({
+          rid: decodeURIComponent(t[1] as string),
+          url: b.url,
+          ua: b.ua,
+          ...(b.idh ? { idh: b.idh } : {}),
+        });
+        const p = state.tryPass;
+        if (p.result === "timeout") return; // hold the request: the connector aborts it
+        res.statusCode = p.result === "http" ? p.status : 200;
+        res.setHeader("content-type", "application/json");
+        if (p.result === "pass")
+          res.end(
+            JSON.stringify({ decision: "pass", admissionToken: p.admissionToken, expiresIn: 60 }),
+          );
+        else if (p.result === "queue")
+          res.end(JSON.stringify({ decision: "queue", queueUrl: "https://ignored" }));
+        else res.end();
+      });
+      return;
+    }
     req.resume();
     if (m) {
       state.consumed.push(decodeURIComponent(m[1] as string));
@@ -57,8 +101,14 @@ export async function startFrontApi(): Promise<FakeFrontApi> {
       state.cancel = ports.cancel ?? true;
       state.consumed = [];
       state.cancelled = [];
+      state.tryPass = ports.tryPass ?? DEFAULT_TRY_PASS;
+      state.tryPassCalls = [];
     },
-    close: () => new Promise((r) => server.close(() => r())),
+    close: () =>
+      new Promise((r) => {
+        server.close(() => r());
+        server.closeAllConnections();
+      }),
   };
 }
 

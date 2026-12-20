@@ -20,6 +20,8 @@ const silent = { info: () => undefined, warn: () => undefined, error: () => unde
 interface Calls {
   consume: string[];
   cancel: string[];
+  /** Recorded when present (shadow mode must leave it empty). */
+  tryPass?: string[];
 }
 /** `fetch` stand-in: JWKS and config endpoints are down; Front API answers as configured. */
 function fakeFetch(calls: Calls, front: { consume?: number; cancel?: number } = {}): typeof fetch {
@@ -28,6 +30,10 @@ function fakeFetch(calls: Calls, front: { consume?: number; cancel?: number } = 
     if (url.includes("/consume")) {
       calls.consume.push(url);
       return new Response(null, { status: front.consume ?? 204 });
+    }
+    if (url.includes("/try-pass")) {
+      calls.tryPass?.push(url);
+      throw new Error("connect ECONNREFUSED");
     }
     if (url.includes("/cancel")) {
       calls.cancel.push(url);
@@ -73,7 +79,7 @@ describe("shadow mode over every conformance vector", () => {
     vi.useFakeTimers({ toFake: ["Date"], now: vectors.nowSec * 1000 });
     try {
       for (const c of vectors.cases) {
-        const sCalls: Calls = { consume: [], cancel: [] };
+        const sCalls: Calls = { consume: [], cancel: [], tryPass: [] };
         const eCalls: Calls = { consume: [], cancel: [] };
         const sRecords: DecisionRecord[] = [];
         const eRecords: DecisionRecord[] = [];
@@ -94,9 +100,12 @@ describe("shadow mode over every conformance vector", () => {
         const req = c.request as unknown as ConnectorRequest;
         const out = await shadow.handle(() => req);
         expect(out, c.name).toEqual({ kind: "continue", headers: {}, setCookies: [] });
-        expect(sCalls, c.name).toEqual({ consume: [], cancel: [] });
+        expect(sCalls, c.name).toEqual({ consume: [], cancel: [], tryPass: [] });
         await enforce.handle(() => req);
-        expect({ ...sRecords[0], mode: "" }, c.name).toEqual({ ...eRecords[0], mode: "" });
+        const shadowed = (c as { shadow?: { decision: string; reason: string } }).shadow;
+        expect({ ...sRecords[0], mode: "" }, c.name).toEqual(
+          shadowed ? { ...eRecords[0], mode: "", ...shadowed } : { ...eRecords[0], mode: "" },
+        );
         expect(sRecords[0]?.mode).toBe("shadow");
         expect(shadow.counters()).toHaveLength(1);
       }
@@ -307,5 +316,67 @@ describe("Front API 401/403 are configuration errors", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("FetchFrontApi.tryPass", () => {
+  const keys = vectors.keys.integrationKeys as ConnectorSecret[];
+  const body = { clientIpHash: "iph", ua: "ua", url: "https://tazkarti.com/safety/x" };
+  const api = (f: typeof fetch) =>
+    new FetchFrontApi({ baseUrl: "http://front.test", iid: "tz-web", keys: () => keys, fetch: f });
+  const json = (status: number, b: unknown) =>
+    (async () => new Response(JSON.stringify(b), { status })) as unknown as typeof fetch;
+
+  it("sends a signed POST to /v1/rooms/{rid}/try-pass and parses both answers", async () => {
+    let seen: { url: string; headers: Record<string, string>; body: string } | undefined;
+    const f = (async (u: URL, init: RequestInit) => {
+      seen = {
+        url: String(u),
+        headers: init.headers as Record<string, string>,
+        body: String(init.body),
+      };
+      return new Response(JSON.stringify({ decision: "pass", admissionToken: "a.b.c" }));
+    }) as unknown as typeof fetch;
+    expect(await api(f).tryPass("r1", body, 500)).toEqual({
+      kind: "pass",
+      admissionToken: "a.b.c",
+    });
+    expect(seen?.url).toBe("http://front.test/v1/rooms/r1/try-pass");
+    expect(seen?.body).toBe(JSON.stringify(body));
+    expect(
+      Object.keys(seen?.headers ?? {}).some((h) => h.toLowerCase().includes("signature")),
+    ).toBe(true);
+    expect(
+      await api(json(200, { decision: "queue", queueUrl: "https://q/r/r1" })).tryPass(
+        "r1",
+        body,
+        500,
+      ),
+    ).toEqual({ kind: "queue", queueUrl: "https://q/r/r1" });
+  });
+
+  it("maps timeouts, network errors, HTTP errors and malformed bodies to error outcomes", async () => {
+    const hang = ((_u: URL, init: RequestInit) =>
+      new Promise((_r, rej) => {
+        init.signal?.addEventListener("abort", () => rej(init.signal?.reason));
+      })) as unknown as typeof fetch;
+    expect(await api(hang).tryPass("r1", body, 30)).toEqual({ kind: "error", reason: "timeout" });
+    const down = (async () => {
+      throw new Error("ECONNREFUSED");
+    }) as unknown as typeof fetch;
+    expect(await api(down).tryPass("r1", body, 500)).toEqual({ kind: "error", reason: "network" });
+    expect(await api(json(503, {})).tryPass("r1", body, 500)).toEqual({
+      kind: "error",
+      reason: "http",
+      status: 503,
+    });
+    expect(await api(json(200, { decision: "maybe" })).tryPass("r1", body, 500)).toEqual({
+      kind: "error",
+      reason: "bad_response",
+    });
+    expect(await api(json(200, { decision: "pass" })).tryPass("r1", body, 500)).toEqual({
+      kind: "error",
+      reason: "bad_response",
+    });
   });
 });

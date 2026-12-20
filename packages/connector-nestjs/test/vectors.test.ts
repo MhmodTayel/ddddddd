@@ -15,6 +15,7 @@ type Expect = {
   decision: Record<string, unknown> & { type: string };
   consumed?: string[];
   cancelled?: unknown[];
+  tryPass?: unknown[];
 };
 
 const flowgateHeaders = (h: Record<string, unknown>) =>
@@ -48,7 +49,7 @@ for (const platform of PLATFORMS) {
 
     for (const c of vectors.cases) {
       it(c.name, async () => {
-        const ports = (c as { ports?: { consume?: string; cancel?: boolean } }).ports;
+        const ports = (c as { ports?: Parameters<FakeFrontApi["reset"]>[0] }).ports;
         front.reset(ports);
         const exp = c.expect as unknown as Expect;
         const d = exp.decision;
@@ -64,6 +65,10 @@ for (const platform of PLATFORMS) {
             if (d.type === "native-queue") expect(res.body).toEqual(d.body);
             expect(res.text).not.toContain(APP_MARKER);
             break;
+          case "fail-closed":
+            expect(res.status).toBe(503);
+            expect(res.text).not.toContain(APP_MARKER);
+            break;
           case "pass":
           case "cancel":
           case "ignore":
@@ -76,6 +81,7 @@ for (const platform of PLATFORMS) {
         if (d.type === "ignore") expect(flowgateHeaders(res.headers)).toEqual([]);
         expect(front.state.consumed).toEqual(exp.consumed ?? []);
         expect(front.state.cancelled).toEqual(exp.cancelled ?? []);
+        expect(front.state.tryPassCalls).toEqual(exp.tryPass ?? []);
         expect(h.records.at(-1)?.decision).toBe(d.type);
       });
     }
@@ -97,7 +103,7 @@ for (const platform of PLATFORMS) {
 
     for (const c of vectors.cases) {
       it(`${c.name}: no side effects, same decision as enforce`, async () => {
-        const ports = (c as { ports?: { consume?: string; cancel?: boolean } }).ports;
+        const ports = (c as { ports?: Parameters<FakeFrontApi["reset"]>[0] }).ports;
         front.reset(ports);
         const res = await shadow.send(c.request);
         // Nothing applied: the app handler always answers, with no cookie or flowgate header.
@@ -107,13 +113,16 @@ for (const platform of PLATFORMS) {
         expect(flowgateHeaders(res.headers)).toEqual([]);
         expect(front.state.consumed).toEqual([]);
         expect(front.state.cancelled).toEqual([]);
+        expect(front.state.tryPassCalls).toEqual([]); // shadow never calls try-pass
 
         // Enforce on identical input (Front API healthy: shadow never calls it and assumes ok).
         front.reset();
         await enforce.send(c.request);
+        const shadowed = (c as { shadow?: { decision: string; reason: string } }).shadow;
         expect({ ...shadow.records.at(-1), mode: "x" }).toEqual({
           ...enforce.records.at(-1),
           mode: "x",
+          ...shadowed,
         });
         expect(shadow.records.at(-1)?.mode).toBe("shadow");
       });

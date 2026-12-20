@@ -226,7 +226,7 @@ export interface Seeded {
 export async function seedRoom(
   env: Env,
   over: Partial<RoomConfigSnapshot> = {},
-  phase: "pre" | "queue" | "idle" = "pre",
+  phase: "pre" | "queue" | "idle" | "dormant" = "pre",
   on: Redis = env.redis,
 ): Promise<Seeded> {
   const rid = `t-${randomUUID().slice(0, 12)}`;
