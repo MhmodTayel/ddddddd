@@ -16,15 +16,15 @@ The repository defines no severity scale. The table below is a **proposal** for 
 
 | Level | Meaning | Example signals | Response |
 |---|---|---|---|
-| **SEV1** | Visitors of a live sale cannot join or are not being admitted, or admission looks **wrong** (early, duplicated, out of order). | `flowgate_fail_closed_total` rising on a room in `queue`; no leader for a room (`flowgate_controller_leading` not 1); `/readyz` failing on all Front API pods; `flowgate_controller_tick_lag_seconds` > 3 s for 30 s. | Page on-call and IC now. Start §3 immediately. |
+| **SEV1** | Visitors of a live sale cannot join or are not being admitted, or admission looks **wrong** (early, duplicated, out of order). | `flowgate_fail_closed_total` rising on a room in `queue`; no leader for a room (`flowgate_controller_leading` not 1); `/readyz` failing on all Front API pods (since review #82 that means the room directory cannot load, for example PostgreSQL down at a pod's first start; a failed Valkey instance does not do this); `flowgate_controller_tick_lag_seconds` > 3 s for 30 s. | Page on-call and IC now. Start §3 immediately. |
 | **SEV2** | Room runs but degraded: slow, throttled, or one capability missing. | Enqueue p99 > 300 ms for 5 min; effective outflow off target by > 15 % for 2 min; `flowgate_redis_errors_total` > 1 % of calls; `flowgate_checkpoint_failures_total` rising. | On-call investigates, IC informed. |
 | **SEV3** | No visitor impact yet. | A room not leading outside any event; a failed CronJob; a cert or key expiring. | Next working day. |
 
 ## 2. The guarantee you can rely on: active rooms fail closed
 
-Stated in `CLAUDE.md` and implemented in the Front API **[REPO]**: if Redis, the room directory or the state document is unavailable, the answer is **503 `UNAVAILABLE`, `retry-after: 2`**, never an admission. A missing state document is also a 503 (`no_state`). The queue page then shows its offline state. So during an incident **nobody gets in early because something broke.** Say that to the business with confidence; do not say it about lost places [GAP F2].
+Stated in `CLAUDE.md` and implemented in the Front API **[REPO]**: if Redis, the room directory or the state document is unavailable, the answer is **503 `UNAVAILABLE`, `retry-after: 2`**, never an admission. A missing state document is also a 503 (`no_state`). The queue page then shows its offline state. So during an incident **nobody gets in early because something broke.** Say that to the business with confidence. Say it about places only as far as §2's next paragraph allows.
 
-What it does **not** guarantee: visitors do not lose their place. After a loss of Valkey data, waiting visitors can lose theirs ([valkey-failover §1](valkey-failover.md#1-what-each-component-does-when-valkey-fails-from-the-code)).
+What it does **not** guarantee is that every visitor keeps their place. Since review #81 a visitor who **holds a ticket** keeps it even after a Valkey data loss: `redeem.lua` rebuilds the lost item from the signed ticket. Three exceptions: an enqueue whose `201` never reached the visitor (no ticket) is lost; an item cancelled and then lost comes back; and the status call answers `INVALID_TICKET` for a lost item until it is redeemed ([valkey-failover §1](valkey-failover.md#1-what-each-component-does-when-valkey-fails-from-the-code), §5.2 for the eligible-visitor caveat). The rebuild has not been run against the real DC **[UNVERIFIED]**.
 
 Only a dormant room's safety-net `try-pass` may fail open (doc 30 §4.8). It is not part of a live queue.
 
@@ -40,7 +40,7 @@ Only a dormant room's safety-net `try-pass` may fail open (doc 30 §4.8). It is 
    | Redis errors, `redis_error` fail-closed, Sentinel events, state key missing | [valkey-failover](valkey-failover.md) |
    | Pods NotReady after a deploy, 5xx on the Front API | [release-and-deploy §5](release-and-deploy.md#5-rollback) |
    | Connector rejects tokens (`token_rejected` events), after a key change | [key-rotation](key-rotation.md) |
-   | Database errors in the admin API, `/readyz` fails on PostgreSQL | [backup-restore](backup-restore.md) |
+   | Database errors in the admin API, publish/checkpoint failures, PostgreSQL unreachable (a new Front API pod cannot load the room directory and stays NotReady; running pods keep serving) | [backup-restore](backup-restore.md) |
    | Bots, a flood from few IPs, Cloudflare challenge pages | §5 below and the Cloudflare rate limits in `infra/cloudflare/terraform` |
 
 4. **Decide whether to protect the room** (§4): pause if admissions could be wrong or the system is unstable; leave it running if it is only slow.
@@ -63,7 +63,7 @@ curl -sS -X PUT "$ADMIN/rooms/<rid>/broadcast" -H "Authorization: Bearer $TOKEN"
 
 - Both `en` and `ar` are required, each at most **500** characters, or send `{"message":null}` to remove it.
 - It **publishes a new config version** of the room (audit action `room.broadcast.set`), picked up by the Front API and controller via the `flowgate:config` channel or within 5 s, and put into the next state document. Expect about **a few seconds** plus the 1 s edge cache `max-age=1` before visitors see it. **[UNVERIFIED]** end-to-end time.
-- **Only write what is true.** "Your place is kept" is false after a Valkey data loss [GAP F2].
+- **Only write what is true.** "Your place is kept" is true for visitors who already hold a ticket (their item is rebuilt when they redeem, review #81), including after a Valkey data loss, but not for someone whose join was lost before they received it. Say it only once the room is back and you have seen `rebuilt` rise or a test visitor redeem; until then, "keep this page open" is the safe wording.
 - Rollback: send `{"message":null}`.
 
 ### 4.2 Pause and resume
@@ -139,7 +139,9 @@ Layout changes affect only the look of the page: roll back from the console's la
 - EN: `The queue is paused while we fix a problem. Keep this page open. We will resume at about <HH:MM> (Cairo time) or sooner.`
 - AR: `تم إيقاف الطابور مؤقتًا لإصلاح مشكلة. يرجى إبقاء هذه الصفحة مفتوحة. سنستأنف الساعة <HH:MM> (بتوقيت القاهرة) تقريبًا أو قبل ذلك.`
 
-**Visitor banner: people must rejoin (after a data loss, only if true)**
+**Visitor banner: some people must rejoin (after a data loss, only if true)**
+
+Since review #81 visitors with a ticket keep their place, so use this only when you know that some joins were lost (for example enqueues that were never acknowledged, or tickets that expired). Do not tell everybody to rejoin: that sends them to the back.
 
 - EN: `Because of a technical problem, some places in the queue were lost. If you see an error, please reload this page and join again. We are sorry.`
 - AR: `بسبب مشكلة تقنية، فُقدت بعض الأماكن في الطابور. إذا ظهرت لك رسالة خطأ، يرجى إعادة تحميل الصفحة والانضمام مرة أخرى. نعتذر عن ذلك.`

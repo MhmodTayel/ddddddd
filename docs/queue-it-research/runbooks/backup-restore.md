@@ -31,7 +31,7 @@ Markers as in the [index](README.md#how-to-read-the-markers). **No restore in th
 
 | Loss | Consequence | Safe? |
 |---|---|---|
-| **A Valkey instance (primary and replica)** | The controller restores room config, θ, counters, and the reveal key from PostgreSQL; the room comes back **paused**. **Waiting visitors' items are gone and are not rebuilt from tickets [GAP F2].** Everyone must join again. | **No for visitors' places.** Safe for fairness (no early admissions, θ never lowered). See [valkey-failover §5](valkey-failover.md#5-a-rooms-redis-data-is-gone-restore-from-postgresql) |
+| **A Valkey instance (primary and replica)** | The controller restores room config, θ, counters, and the reveal key from PostgreSQL; a room that was live comes back **paused** (one checkpointed in `idle`/`pre`/`dormant` comes back in that phase, review #94). The visitor items are gone, but a visitor who holds a ticket has the item **rebuilt when they redeem** (review #81). Visitors whose enqueue was never acknowledged to them are lost, a cancelled-then-lost item comes back, and visitors already eligible may see `ELIGIBILITY_EXPIRED` until θ advances ([valkey-failover §5.2](valkey-failover.md#52-what-is-lost-and-what-comes-back-repo)). | **Mostly for visitors' places** (not run in the real DC). Safe for fairness (no early admissions, θ never lowered). See [valkey-failover §5](valkey-failover.md#5-a-rooms-redis-data-is-gone-restore-from-postgresql) |
 | Up to ~1 s of θ/counters | Checkpoints are written every second | yes |
 | Last replication-lag seconds of visitor writes at a failover | Those visitors rejoin | accepted by design (ADR-0003) |
 | Stats rows | None written anyway [GAP F17] | n/a |
@@ -39,7 +39,7 @@ Markers as in the [index](README.md#how-to-read-the-markers). **No restore in th
 | PostgreSQL, **whole cluster and its backups** (DC loss) | Rooms, layouts, config, keys' ciphertext, audit are gone. Single site (D15), no warm standby. | **No.** See §6 |
 | MinIO `flowgate-assets` | Layouts and images 404; queue pages that reference them degrade; pages in `html` mode lose their images. Config in PostgreSQL still lists them | recoverable only by re-uploading/re-publishing (§7) |
 
-Docs 40 §1.4, 60 §1.2 and 70 (risk "Single site") say tickets let visitors "keep their place after recovery". The code does not do that for a lost Valkey [GAP F2]. Do not repeat that sentence to the business until the architect has confirmed an implementation.
+Docs 40 §1.4, 60 §1.2 and 70 (risk "Single site") say tickets let visitors "keep their place after recovery". Since review #81 the code does this for a visitor who holds an unexpired ticket (`redeem.lua` rebuilds the item). It cannot help a visitor who never received their ticket, and it has not been exercised against a real Valkey loss **[UNVERIFIED]**: tell the business "visitors with a ticket should keep their place", not "nobody loses a place".
 
 ## 3. PostgreSQL backup status
 
@@ -89,7 +89,7 @@ Goal: a recovered copy of the database in a **separate** namespace, checked, the
 
 ### 5.2 Steps
 
-1. IC declares an incident ([incident-response](incident-response.md)). For every live room consider `pause` first; it needs the controller and PostgreSQL, so it may not be possible. Rooms that cannot reach PostgreSQL fail on admin operations only: the **Front API data plane keeps serving from Redis and the in-memory room map** until the directory is needed again (`/readyz` also pings PostgreSQL and pulls every pod out of rotation [GAP F1]).
+1. IC declares an incident ([incident-response](incident-response.md)). For every live room consider `pause` first; it needs the controller and PostgreSQL, so it may not be possible. Rooms that cannot reach PostgreSQL fail on admin operations only: the **Front API data plane keeps serving from Redis and the in-memory room map** until the directory is needed again (`/readyz` does not ping PostgreSQL since review #82, so running pods stay in rotation; a pod that **starts** while PostgreSQL is down cannot load the room directory and stays NotReady, so do not restart front-api during the recovery).
 2. Scale down writers: `kubectl -n flowgate scale deployment flowgate-admin-api flowgate-flow-controller --replicas=0` (and consider front-api: its outbox writes outcomes). Record the original replica counts first; the HPA owns front-api's count, so for front-api patch the HPA instead.
 3. Recover the cluster from the object store (CNPG `bootstrap.recovery`, new `Cluster` object, same service name or repoint `DATABASE_URL` in Vault for the four components and roll [GAP F9]).
 4. Run §5.3.
@@ -111,7 +111,7 @@ FlowGate v1 is single-site and "DR-ready" only: checkpoints, signed tickets and 
 
 - Cloudflare keeps serving cached state for up to 30 s (`stale-if-error`) and then a static page `[UNVERIFIED]` (the "high demand" page and its Cloudflare configuration are not in `infra/cloudflare` as far as I read: **check before promising it**).
 - There is **no replica of PostgreSQL, backups or MinIO outside the DC** in this repository. Recovery needs a new environment: Kubernetes, Valkey, PostgreSQL restored from whatever off-site copy exists `[ORG]`, MinIO assets, **Vault with the same secrets and KEK**, then `helm install`. Time: unknown, never measured.
-- Visitors' places are lost with Valkey [GAP F2].
+- Visitors' places in Valkey are lost with it; visitors holding a ticket are rebuilt when they redeem once the room is restored and resumed (review #81, [valkey-failover §5.2](valkey-failover.md#52-what-is-lost-and-what-comes-back-repo)). Tickets are signed with keys from Vault, so the same keyrings are needed.
 
 Action for the business `[ORG]`: decide whether an off-site copy of `flowgate-pg-backups`, of `flowgate-assets` and of the Vault secrets is required before the first large sale, and who owns it.
 

@@ -69,7 +69,7 @@ A single FlowGate layout covers **all** states: you do not build four separate p
 | Someone who reads Arabic to check the RTL page | AR is a first-class language |
 | The list of hosts your links point to (e.g. `tazkarti.com`) and whether they are in `ADMIN_ALLOWED_LINK_HOSTS` | Links to other hosts are rejected (§8) `[ORG]` the platform team owns that setting |
 
-Check the console shows real data and not a **"Mock data"** chip (known issue with the admin image build: [release-and-deploy §3](runbooks/release-and-deploy.md#3-verify-that-the-admin-console-talks-to-the-real-api-gap-f14)).
+Check the console shows real data and not a **"Mock data"** chip (it means the admin image was built without `VITE_ADMIN_API`; the build was fixed in review #95, see [release-and-deploy §3](runbooks/release-and-deploy.md#3-verify-that-the-admin-console-talks-to-the-real-api)).
 
 ## 5. Step 1: export your own material
 
