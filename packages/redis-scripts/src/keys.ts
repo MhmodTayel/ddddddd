@@ -10,6 +10,10 @@ export interface RoomKeys {
   config: string;
   /** Latest signed RoomStateDoc (compact JWS), written by the Flow Controller each tick. */
   stateJws: string;
+  /** Per-room AES-256 reveal key (base64url). Created by the controller (SET NX) when the room is set up. */
+  reveal: string;
+  /** Operator commands queue (RPUSH JSON {cmd, by, at}); the controller LPOPs one per tick. */
+  cmds: string;
 }
 
 const prefix = (rid: string) => `flowgate:{${rid}}:`;
@@ -26,6 +30,8 @@ export function roomKeys(rid: string): RoomKeys {
     inflow: `${p}inflow`,
     config: `${p}config`,
     stateJws: `${p}statejws`,
+    reveal: `${p}reveal`,
+    cmds: `${p}cmds`,
   };
 }
 

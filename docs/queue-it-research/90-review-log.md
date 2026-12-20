@@ -112,3 +112,17 @@ New open questions: D15–D19. New risks: on-prem elasticity, self-run HA operat
 | 31 | Minor | The layout URL was guessed as `layouts/{id}@{v}.json`. | Corrected to `layouts/{layoutId}/{version}.json` (ADR-0018). |
 | 32 | Minor | `ALREADY_IN_QUEUE` (409, existing ticket) is treated as fatal in the join flow; PoW runs on the main thread. | Wave 2: return the existing ticket, which the page then resumes; PoW moves to a Web Worker. |
 | 33 | Note | The Arabic copy has grammar to fix (for example "حوالي دقيقتان" → "حوالي دقيقتين"). | A native copywriter reviews it before launch (doc 45 §7). |
+
+## Round 6 — Wave 2 and ready-made themes (2026-12-20)
+
+- **Your request:** start wave 2, and reuse Queue-it's waiting-room themes as ready-made themes.
+- **Decision:** Flowgate ships a **gallery of original ready-made themes** (`packages/layout-presets`). They cover the same page types and information as Queue-it's waiting rooms:
+  - pre-queue, queue, post-queue and error;
+  - progress, estimated wait, users ahead and last updated.
+- **We do not copy Queue-it's theme files, images, text or distinctive designs.** They are Queue-it's (or its customers') copyrighted work, and shipping them inside our product would be infringement, whatever the licence a customer holds for use on Queue-it.
+- Themes that **Tazkarti itself owns**, such as a custom theme Tazkarti designed for a Queue-it account, can be imported: their HTML/CSS goes through the HTML-template path (ADR-0018), with scripts removed and dynamic parts mapped to slots.
+- **Wave 2 contracts:**
+  - `RoomConfigSnapshot`, `IntegrationConfigSnapshot`, `RoomInfo`, `TicketStatusResponse` and `EnqueueResponse.existing` (fixes #29, #30, #32);
+  - `queueUrl()`; the connector request signing (`connector-auth.ts`); `parseKeyring` with the `FLOWGATE_KEYS_*` env format;
+  - schema `packages/db/migrations/0001_init.sql`;
+  - Lua additions `ticket-status`, `publish-state` and the tick auto-schedule.

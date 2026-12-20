@@ -81,6 +81,13 @@ ARGV: 1 controllerId, 2 epoch, 3 advanceN (non-negative integer: positions to ma
 4. Bucket: `tokens = min(cap, tokens + refillTokens)`; `HSET bucket tokens cap refilledAt=now ratePerMs`.
 5. `HSET state updatedAt now`. Return `{"OK", <all state fields as k/v>, "tokens", tokens, "seq", seqValue}`.
 
+**Wave 2 extension (backward compatible; optional ARGV, "" = off):**
+ARGV 9 `autoPreAtMs`, 10 `autoT0AtMs`, 11 `autoEndAtMs` (epoch ms from the room schedule).
+Evaluated with Redis TIME **before** step 2 and only when ARGV 7 is "": idle and now ≥ autoPreAtMs → pre;
+(idle or pre) and now ≥ autoT0AtMs → queue (the T0 transition, same fields as above); phase ∉ {post} and
+now ≥ autoEndAtMs → post. At most one automatic transition per tick, except idle→queue when both pre and T0
+are due. Step 5 also does `HINCRBY state sv 1` and returns it as `sv` (the RoomStateDoc `v`).
+
 ## consume.lua (single-use admission)
 
 KEYS: 1 `jti:{jti}` ARGV: 1 ttlMs → `SET NX PX`: OK → `{"OK"}`, exists → `{"ALREADY_USED"}`.

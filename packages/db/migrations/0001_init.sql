@@ -122,6 +122,7 @@ CREATE TABLE IF NOT EXISTS integration (
   tenant_id   text NOT NULL REFERENCES tenant(id),
   name        text NOT NULL,
   hmac_kid    text NOT NULL,
+  read_key_hash text NOT NULL,                -- sha256 hex of the config read key (Bearer)
   created_at  timestamptz NOT NULL DEFAULT now()
 );
 
