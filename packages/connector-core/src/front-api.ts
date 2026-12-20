@@ -1,6 +1,6 @@
 import type { ConnectorSecret } from "@flowgate/protocol/node";
 import { signConnectorRequest } from "@flowgate/protocol/node";
-import type { ConsumeResult, FrontApiPort } from "./types.ts";
+import type { ConsumeResult, FrontApiOp, FrontApiPort } from "./types.ts";
 
 export interface FetchFrontApiOptions {
   baseUrl: string;
@@ -10,6 +10,8 @@ export interface FetchFrontApiOptions {
   timeoutMs?: number; // default 800
   fetch?: typeof fetch;
   nowSec?: () => number;
+  /** Called on 401/403 answers: the integration is misconfigured. Must not throw. */
+  onConfigError?: (e: { op: FrontApiOp; status: 401 | 403; rid: string }) => void;
 }
 
 /** `fetch`-based Front API client. Never throws: failures map to "unavailable" / false. */
@@ -17,6 +19,10 @@ export class FetchFrontApi implements FrontApiPort {
   private readonly o: FetchFrontApiOptions;
   constructor(o: FetchFrontApiOptions) {
     this.o = o;
+  }
+
+  private configError(op: FrontApiOp, status: number | undefined, rid: string): void {
+    if (status === 401 || status === 403) this.o.onConfigError?.({ op, status, rid });
   }
 
   private async post(path: string, body: string): Promise<number | undefined> {
@@ -48,6 +54,9 @@ export class FetchFrontApi implements FrontApiPort {
     );
     if (status === 204 || status === 200) return "ok";
     if (status === 409) return "already_used";
+    this.configError("consume", status, rid);
+    if (status === 403) return "forbidden";
+    if (status === 401) return "unauthorized";
     return "unavailable";
   }
 
@@ -56,6 +65,8 @@ export class FetchFrontApi implements FrontApiPort {
       `/v1/rooms/${encodeURIComponent(rid)}/tickets/${encodeURIComponent(qid)}/cancel`,
       JSON.stringify({ reason: "completed" }),
     );
-    return status === 204 || status === 200;
+    if (status === 204 || status === 200) return true;
+    this.configError("cancel", status, rid);
+    return false;
   }
 }

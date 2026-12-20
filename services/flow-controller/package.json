@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@flowgate/protocol": "workspace:*",
+    "@flowgate/redis-pool": "workspace:*",
     "@flowgate/redis-scripts": "workspace:*",
     "ioredis": "6.2.0",
     "pg": "8.16.3",

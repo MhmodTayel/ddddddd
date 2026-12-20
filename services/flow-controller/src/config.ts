@@ -1,13 +1,16 @@
 import { b64uDecode } from "@flowgate/protocol";
 import { type Keyring, parseKeyring } from "@flowgate/protocol/node";
+import { parseRedisInstances, type RedisInstances } from "@flowgate/redis-pool";
 import type { Kek } from "./roomSecrets.ts";
 
 export interface ControllerConfig {
   controllerId: string;
-  redisUrl: string;
+  /** Valkey instances by name (`FLOWGATE_REDIS_INSTANCES`; `REDIS_URL` falls back to "default"). */
+  redisInstances: RedisInstances;
   databaseUrl: string;
   port: number;
   leaseTtlMs: number;
+  /** `REDIS_WAIT_REPLICAS`: applied to each instance a room runs on. */
   waitReplicas: number;
   stateKeyring: Keyring;
   /** Key-encryption key for room secrets in PostgreSQL (`FLOWGATE_KEK`, `FLOWGATE_KEK_ID`). */
@@ -49,7 +52,7 @@ export function loadKek(env: NodeJS.ProcessEnv): Kek {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ControllerConfig {
   return {
     controllerId: env.CONTROLLER_ID ?? `controller-${process.pid}`,
-    redisUrl: env.REDIS_URL ?? "redis://localhost:6379",
+    redisInstances: parseRedisInstances(env),
     databaseUrl: env.DATABASE_URL ?? "postgres://flowgate:flowgate@localhost:5432/flowgate",
     port: int(env.CONTROLLER_PORT, 9100),
     leaseTtlMs: int(env.CONTROLLER_LEASE_TTL_MS, 3000),

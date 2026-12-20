@@ -21,6 +21,7 @@ import {
   type ConnectorContext,
   type ConnectorRequest,
   type Decision,
+  type DecisionDetail,
   NATIVE_CLIENT_HEADER,
   NATIVE_CLIENT_VALUE,
   type ResponseHeaders,
@@ -232,7 +233,17 @@ async function checkToken(
   if (room.singleUseAdmission) {
     const r = await env.ctx.frontApi.consume(claims.jti, rid);
     if (r === "already_used") return { ok: false, reason: "already_used" };
-    if (r === "unavailable") {
+    if (r !== "ok") {
+      if (r === "forbidden" || r === "unauthorized") {
+        // Misconfiguration (keys / integration not allowed for this room): shout, then apply the
+        // room's consume fail policy exactly like an outage.
+        env.ctx.onEvent?.({
+          type: "front_api_config_error",
+          op: "consume",
+          status: r === "forbidden" ? 403 : 401,
+          rid,
+        });
+      }
       if (room.consumeFailPolicy === "closed") {
         env.ctx.onEvent?.({ type: "consume_failed_closed", rid, jti: claims.jti });
         return { ok: false, reason: "consume_unavailable" };
@@ -244,19 +255,27 @@ async function checkToken(
 }
 
 // ---------- actions ----------
+const detail = (decision: Decision, rid: string | undefined, reason: string): DecisionDetail => ({
+  decision,
+  ...(rid ? { rid } : {}),
+  reason,
+});
+
 async function doQueue(
   env: Env,
   rid: string,
   layoutId?: string,
   locale?: "ar" | "en",
-): Promise<Decision> {
+): Promise<DecisionDetail> {
   const { ctx, req } = env;
   const room = ctx.snapshot.rooms[rid];
   if (!room) {
+    // A rule names a room the signed snapshot does not carry: a publish error. Never admit on it
+    // (active rooms fail closed): the connector turns this into its 503 fail-closed response.
     ctx.onEvent?.({ type: "unknown_room", rid });
-    return { type: "ignore" };
+    throw new UnknownRoomError(rid);
   }
-  if (!room.enabled) return pass();
+  if (!room.enabled) return detail(pass(), rid, "room_disabled");
   if (room.mode === "safety_net") {
     // TODO(wave3): try-pass safety-net behaviour. Until then treated as `scheduled`.
     ctx.onEvent?.({ type: "safety_net_not_implemented", rid });
@@ -266,9 +285,10 @@ async function doQueue(
   const own = readSession(env, rid, room);
   if (own) {
     if (room.sessionMode === "s") {
-      return pass(issueSession(env, rid, room, { ...own.fields, rt: own.fields.rt }, own.via));
+      const d = pass(issueSession(env, rid, room, { ...own.fields, rt: own.fields.rt }, own.via));
+      return detail(d, rid, "session");
     }
-    return pass();
+    return detail(pass(), rid, "session");
   }
 
   // 3. linked rooms
@@ -276,19 +296,19 @@ async function doQueue(
     const lroom = ctx.snapshot.rooms[linked] ?? room;
     const s = readSession(env, linked, lroom);
     if (s) {
-      return pass(
-        issueSession(
-          env,
-          rid,
-          room,
-          { qid: s.fields.qid, rt: EXEMPT_REASON, idh: s.fields.idh },
-          s.via,
-        ),
+      const issued = issueSession(
+        env,
+        rid,
+        room,
+        { qid: s.fields.qid, rt: EXEMPT_REASON, idh: s.fields.idh },
+        s.via,
       );
+      return detail(pass(issued), rid, "session_linked");
     }
   }
 
   // 4. admission token
+  let reason = "no_session";
   const token = readToken(req, env.url);
   if (token) {
     const out = await checkToken(env, rid, room, token);
@@ -302,48 +322,63 @@ async function doQueue(
         via,
       );
       if (req.isNavigation && env.url.searchParams.has(QUERY_TOKEN)) {
-        return {
-          type: "redirect",
-          status: 302,
-          location: env.cleanUrl,
-          setCookies: issued.setCookies,
-          responseHeaders: { ...NO_STORE, ...issued.responseHeaders },
-        };
+        return detail(
+          {
+            type: "redirect",
+            status: 302,
+            location: env.cleanUrl,
+            setCookies: issued.setCookies,
+            responseHeaders: { ...NO_STORE, ...issued.responseHeaders },
+          },
+          rid,
+          "token_accepted",
+        );
       }
-      return pass(issued);
+      return detail(pass(issued), rid, "token_accepted");
     }
     ctx.onEvent?.({ type: "token_rejected", rid, reason: out.reason });
+    reason = `token_rejected:${out.reason}`;
   }
 
   // 5/6. queue
-  return toQueue(env, rid, layoutId, locale);
+  return detail(toQueue(env, rid, layoutId, locale), rid, reason);
 }
 
-async function doCancel(env: Env, rid: string): Promise<Decision> {
+async function doCancel(env: Env, rid: string): Promise<DecisionDetail> {
   const room = env.ctx.snapshot.rooms[rid];
   if (!room) {
     env.ctx.onEvent?.({ type: "unknown_room", rid });
-    return { type: "ignore" };
+    return detail({ type: "ignore" }, rid, "unknown_room");
   }
   const s = readSession(env, rid, room);
   if (s) {
     const ok = await env.ctx.frontApi.cancel(rid, s.fields.qid);
     if (!ok) env.ctx.onEvent?.({ type: "cancel_failed", rid, qid: s.fields.qid });
   }
-  return {
-    type: "cancel",
-    setCookies: [clearCookie(cookieName(rid), room.cookieDomain)],
-    responseHeaders: {},
-  };
+  return detail(
+    {
+      type: "cancel",
+      setCookies: [clearCookie(cookieName(rid), room.cookieDomain)],
+      responseHeaders: {},
+    },
+    rid,
+    s ? "cancel" : "cancel_no_session",
+  );
 }
 
-/** Decide what the host app must do with this request. Pure apart from the injected ports. */
-export async function decide(req: ConnectorRequest, ctx: ConnectorContext): Promise<Decision> {
+/**
+ * Like {@link decide} but also reports the room and a stable reason label (for shadow mode and
+ * metrics). Pure apart from the injected ports.
+ */
+export async function decideDetailed(
+  req: ConnectorRequest,
+  ctx: ConnectorContext,
+): Promise<DecisionDetail> {
   let url: URL;
   try {
     url = new URL(req.url);
   } catch {
-    return { type: "ignore" };
+    return detail({ type: "ignore" }, undefined, "bad_url");
   }
   const rule = matchRule(compiledFor(ctx), {
     url: req.url,
@@ -352,7 +387,8 @@ export async function decide(req: ConnectorRequest, ctx: ConnectorContext): Prom
     headers: req.headers,
     cookies: req.cookies,
   });
-  if (!rule || rule.action.type === "ignore") return { type: "ignore" };
+  if (!rule) return detail({ type: "ignore" }, undefined, "no_rule");
+  if (rule.action.type === "ignore") return detail({ type: "ignore" }, undefined, "ignore_rule");
 
   const env: Env = {
     req,
@@ -364,4 +400,17 @@ export async function decide(req: ConnectorRequest, ctx: ConnectorContext): Prom
   };
   const { rid, layoutId, locale } = rule.action;
   return rule.action.type === "cancel" ? doCancel(env, rid) : doQueue(env, rid, layoutId, locale);
+}
+
+/** Decide what the host app must do with this request. Pure apart from the injected ports. */
+export async function decide(req: ConnectorRequest, ctx: ConnectorContext): Promise<Decision> {
+  return (await decideDetailed(req, ctx)).decision;
+}
+
+/** A rule points at a room missing from the integration snapshot (fails closed). */
+export class UnknownRoomError extends Error {
+  constructor(public readonly rid: string) {
+    super(`rule references room "${rid}" missing from the integration snapshot`);
+    this.name = "UnknownRoomError";
+  }
 }

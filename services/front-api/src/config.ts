@@ -1,5 +1,6 @@
 import { b64uDecode } from "@flowgate/protocol";
 import { type ConnectorSecret, type Keyring, parseKeyring } from "@flowgate/protocol/node";
+import { parseRedisInstances, type RedisInstances } from "@flowgate/redis-pool";
 
 export interface FrontConfig {
   port: number;
@@ -7,7 +8,10 @@ export interface FrontConfig {
   /** Cloudflare in front: the client IP comes from `cf-connecting-ip`. */
   trustProxy: boolean;
   corsOrigins: string[];
-  redisUrl: string;
+  /** Valkey instances by name (`FLOWGATE_REDIS_INSTANCES`; `REDIS_URL` falls back to one "default"). */
+  redisInstances: RedisInstances;
+  /** Port of the separate Prometheus listener (never exposed through the ingress). */
+  metricsPort: number;
   databaseUrl: string;
   keyrings: {
     ticket: Keyring;
@@ -108,7 +112,8 @@ export function loadConfig(env: Env = process.env): FrontConfig {
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean),
-    redisUrl: env.REDIS_URL ?? "redis://localhost:6379",
+    redisInstances: new Map(),
+    metricsPort: Number(env.FRONT_METRICS_PORT ?? "9101"),
     databaseUrl: env.DATABASE_URL ?? "",
     keyrings: {
       ticket: keyring(env, "FLOWGATE_KEYS_TICKET", errors),
@@ -124,6 +129,14 @@ export function loadConfig(env: Env = process.env): FrontConfig {
     turnstileSecret: env.FRONT_TURNSTILE_SECRET || null,
     dev: env.NODE_ENV !== "production",
   };
+  if (!Number.isInteger(cfg.metricsPort) || cfg.metricsPort < 1 || cfg.metricsPort > 65535)
+    errors.push("FRONT_METRICS_PORT is invalid");
+  if (cfg.metricsPort === port) errors.push("FRONT_METRICS_PORT must differ from FRONT_PORT");
+  try {
+    cfg.redisInstances = parseRedisInstances(env as NodeJS.ProcessEnv);
+  } catch (e) {
+    errors.push((e as Error).message);
+  }
   if (!cfg.databaseUrl) errors.push("DATABASE_URL is not set");
   if (cfg.jwksUrl) {
     try {

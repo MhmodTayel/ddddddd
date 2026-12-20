@@ -1,16 +1,18 @@
+import { RedisPool, RoomDirectory } from "@flowgate/redis-pool";
 import { registerScripts } from "@flowgate/redis-scripts";
-import { Redis } from "ioredis";
 import pg from "pg";
 import { buildApp } from "./app.ts";
 import { DenyCaptchaVerifier, FakeCaptchaVerifier, TurnstileVerifier } from "./captcha.ts";
 import { loadConfig } from "./config.ts";
 import { JwksIdentityVerifier } from "./identity.ts";
+import { startMetricsServer } from "./metricsServer.ts";
+import { RedisRouter } from "./redisRouter.ts";
 
 async function main() {
   const config = loadConfig(); // throws (fail fast) on invalid configuration
-  const redis = new Redis(config.redisUrl, { maxRetriesPerRequest: 2 });
-  registerScripts(redis);
+  const redisPool = new RedisPool(config.redisInstances, { onConnect: registerScripts });
   const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 10 });
+  const router = new RedisRouter(redisPool, new RoomDirectory(pool));
 
   const captcha = config.turnstileSecret
     ? new TurnstileVerifier(config.turnstileSecret)
@@ -19,10 +21,12 @@ async function main() {
       : new DenyCaptchaVerifier();
   const identity = config.jwksUrl ? new JwksIdentityVerifier(config.jwksUrl) : null;
 
-  const app = await buildApp({ redis, pg: pool, config, captcha, identity });
+  const app = await buildApp({ router, pg: pool, config, captcha, identity });
+  const metricsServer = await startMetricsServer(app.metrics, config.metricsPort);
   const shutdown = async () => {
+    metricsServer.close();
     await app.close();
-    redis.disconnect();
+    await redisPool.quit();
     await pool.end();
     process.exit(0);
   };

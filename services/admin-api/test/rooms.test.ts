@@ -3,6 +3,7 @@ import { acquireLease, createRoom, registerScripts, roomKeys, tick } from "@flow
 import { Redis } from "ioredis";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { RedisRouter } from "../src/redis/redis-router.ts";
 import { RoomPublisher } from "../src/rooms/publisher.ts";
 import { type Api, makeApi, roomBody, uid } from "./helpers.ts";
 
@@ -21,6 +22,9 @@ afterAll(async () => {
   redis.disconnect();
   await pool.end();
 });
+
+const IF0 = { "if-match": '"0"' };
+const IF1 = { "if-match": '"1"' };
 
 const mkRoom = async (over: Record<string, unknown> = {}) => {
   const id = uid("room");
@@ -223,15 +227,17 @@ describe("room PATCH / If-Match / publish / dirty", () => {
   });
   it("rejects id change, bad If-Match and invalid values", async () => {
     const id = await mkRoom();
-    expect((await api.call("PATCH", `/rooms/${id}`, "admin", { id: "other-room" })).status).toBe(
-      422,
-    );
+    expect(
+      (await api.call("PATCH", `/rooms/${id}`, "admin", { id: "other-room" }, IF0)).status,
+    ).toBe(422);
     expect(
       (await api.call("PATCH", `/rooms/${id}`, "admin", { tickMs: 1 }, { "if-match": "abc" }))
         .status,
     ).toBe(422);
-    expect((await api.call("PATCH", `/rooms/${id}`, "admin", { tickMs: 1 })).status).toBe(422);
-    expect((await api.call("PATCH", `/rooms/${id}`, "operator", { tickMs: 500 })).status).toBe(403);
+    expect((await api.call("PATCH", `/rooms/${id}`, "admin", { tickMs: 1 }, IF0)).status).toBe(422);
+    expect((await api.call("PATCH", `/rooms/${id}`, "operator", { tickMs: 500 }, IF0)).status).toBe(
+      403,
+    );
   });
   it("publish pushes to Redis; dirty tracks draft vs snapshot", async () => {
     const id = await mkRoom();
@@ -244,7 +250,7 @@ describe("room PATCH / If-Match / publish / dirty", () => {
     let d = (await api.call("GET", `/rooms/${id}`, "viewer")).body;
     expect(d).toMatchObject({ status: "published", publishedVersion: 1, dirty: false });
     expect(d.publishedAt).toBeTruthy();
-    await api.call("PATCH", `/rooms/${id}`, "roomEditor", { outflowPerMin: 700 });
+    await api.call("PATCH", `/rooms/${id}`, "roomEditor", { outflowPerMin: 700 }, IF0);
     d = (await api.call("GET", `/rooms/${id}`, "viewer")).body;
     expect(d.dirty).toBe(true);
     const pub2 = await api.call("POST", `/rooms/${id}/publish`, "roomEditor");
@@ -272,7 +278,8 @@ describe("room PATCH / If-Match / publish / dirty", () => {
       publish: async () => 1,
     } as unknown as Redis;
     const log = { info: () => undefined, warn: () => undefined, error: () => undefined };
-    const pub = new RoomPublisher(pool, flaky, api.cfg, log as never);
+    const router = { forRoom: async () => flaky } as unknown as RedisRouter;
+    const pub = new RoomPublisher(pool, router, api.cfg, log as never);
     const r = await pub.publishDraft(id, "rana");
     expect(r).toMatchObject({ version: 1, redisPushed: false });
     failing = false;
@@ -321,9 +328,23 @@ describe("live view", () => {
     expect(r.body.lastTickAt).toBeGreaterThan(0);
     expect(r.body.tickAgeMs).toBeLessThan(10_000);
   });
-  it("404 when the room has no live state", async () => {
+  it("room without state hash → zeros, statePublished=false; unknown room → 404", async () => {
     const id = await mkRoom();
-    expect((await api.call("GET", `/rooms/${id}/live`, "viewer")).status).toBe(404);
+    const r = await api.call("GET", `/rooms/${id}/live`, "viewer");
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({
+      rid: id,
+      redisInstance: "default",
+      statePublished: false,
+      phase: "idle",
+      theta: 0,
+      waiting: 0,
+      controller: null,
+      lastTickAt: null,
+      tickAgeMs: null,
+      t0At: null,
+    });
+    expect((await api.call("GET", "/rooms/nope-room/live", "viewer")).status).toBe(404);
   });
 });
 
@@ -358,9 +379,13 @@ describe("commands, outflow, broadcast", () => {
     const id = await mkRoom();
     await api.call("POST", `/rooms/${id}/publish`, "roomEditor");
     // an unpublished draft edit by an editor
-    await api.call("PATCH", `/rooms/${id}`, "roomEditor", {
-      displayName: { en: "Draft only", ar: "مسودة" },
-    });
+    await api.call(
+      "PATCH",
+      `/rooms/${id}`,
+      "roomEditor",
+      { displayName: { en: "Draft only", ar: "مسودة" } },
+      IF0,
+    );
     const r = await api.call("PUT", `/rooms/${id}/outflow`, "operator", { perMin: 1500 });
     expect(r.status).toBe(200);
     expect(r.body).toMatchObject({ version: 2, redisPushed: true });
@@ -428,8 +453,8 @@ describe("stats and audit", () => {
   });
   it("writes audit rows (actor, before/after) in the same transaction as each change", async () => {
     const id = await mkRoom();
-    await api.call("PATCH", `/rooms/${id}`, "admin", { outflowPerMin: 321 });
-    await api.call("PATCH", `/rooms/${id}`, "admin", { tickMs: 1 }); // rejected: no audit row
+    await api.call("PATCH", `/rooms/${id}`, "admin", { outflowPerMin: 321 }, IF0);
+    await api.call("PATCH", `/rooms/${id}`, "admin", { tickMs: 1 }, IF1); // rejected: no audit row
     await api.call("POST", `/rooms/${id}/publish`, "roomEditor");
     const a = (await api.call("GET", `/audit?entity=room&entityId=${id}`, "admin")).body;
     expect(a.items.map((e: { action: string }) => e.action)).toEqual([

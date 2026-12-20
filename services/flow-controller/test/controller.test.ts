@@ -1,4 +1,5 @@
 import { verifyState } from "@flowgate/protocol/node";
+import type { RedisPool } from "@flowgate/redis-pool";
 import { enqueue, roomKeys } from "@flowgate/redis-scripts";
 import type { Redis } from "ioredis";
 import type pg from "pg";
@@ -7,21 +8,23 @@ import type { Controller } from "../src/controller.ts";
 import {
   cleanupRoom,
   connectPg,
-  connectRedis,
   keyring,
   makeController,
+  makeRedisPool,
   seedRoom,
   sleep,
   waitFor,
 } from "./harness.ts";
 
+let redisPool: RedisPool;
 let redis: Redis;
 let pool: pg.Pool;
 const rooms: string[] = [];
 const controllers: Controller[] = [];
 
 beforeAll(async () => {
-  redis = connectRedis();
+  redisPool = makeRedisPool();
+  redis = redisPool.get("default");
   pool = await connectPg();
   // Leftovers of crashed earlier runs would otherwise be discovered and led too.
   await pool.query("DELETE FROM room_checkpoint WHERE room_id LIKE 'fc-%'");
@@ -37,7 +40,7 @@ afterEach(async () => {
 
 afterAll(async () => {
   for (const rid of rooms) await cleanupRoom(redis, pool, rid);
-  redis.disconnect();
+  await redisPool.quit();
   await pool.end();
 });
 
@@ -48,7 +51,7 @@ async function seed(o: Parameters<typeof seedRoom>[2] = {}) {
 }
 
 function start(id: string, over: Parameters<typeof makeController>[3] = {}) {
-  const c = makeController(redis, pool, id, over);
+  const c = makeController(redisPool, pool, id, over);
   controllers.push(c);
   return c;
 }
@@ -114,7 +117,43 @@ describe("flow controller (real Valkey + PostgreSQL)", () => {
     const final = await readDoc(rid);
     expect(final?.theta).toBeGreaterThan(0);
     expect(c.roomsLed()).toContain(rid);
-    expect(c.metrics.render()).toContain(`flowgate_controller_theta{room="${rid}"}`);
+    expect(c.metrics.render()).toContain(`flowgate_room_theta{rid="${rid}"}`);
+  });
+
+  it("runs a room pinned to 'second' on that instance only (lease, ticks, reveal key, metrics)", async () => {
+    const second = redisPool.get("second");
+    const s = await seedRoom(second, pool, { startInMs: 200, instance: "second" });
+    rooms.push(s.rid);
+    const c = start("ctl-second");
+    await c.start();
+    await waitFor(() => c.roomsLed().includes(s.rid));
+    const phase = await waitFor(async () => {
+      const p = await second.hget(roomKeys(s.rid).state, "phase");
+      return p === "queue" ? p : null;
+    });
+    expect(phase).toBe("queue");
+    expect(await second.get(roomKeys(s.rid).lease)).toMatch(/^ctl-second:/);
+    expect(await second.get(roomKeys(s.rid).stateJws)).not.toBeNull();
+    expect(await second.get(roomKeys(s.rid).reveal)).not.toBeNull();
+    // Nothing was written to the default instance.
+    expect(
+      await redis.exists(roomKeys(s.rid).state, roomKeys(s.rid).lease, roomKeys(s.rid).reveal),
+    ).toBe(0);
+    const text = c.metrics.render();
+    expect(text).toContain(`flowgate_controller_leading{rid="${s.rid}"} 1`);
+    expect(text).toMatch(
+      /flowgate_redis_command_duration_seconds_count\{instance="second",script="tick"\} [1-9]/,
+    );
+  });
+
+  it("skips a room pinned to an unconfigured instance and keeps serving the others", async () => {
+    const bad = await seedRoom(redis, pool, { instance: "nowhere" });
+    rooms.push(bad.rid);
+    const good = await seed({ startInMs: 200 });
+    const c = start("ctl-unknown-instance");
+    await c.start();
+    await waitFor(() => c.roomsLed().includes(good.rid));
+    expect(c.runner(bad.rid)).toBeUndefined();
   });
 
   it("writes checkpoint rows (latest + history)", async () => {
@@ -157,7 +196,7 @@ describe("flow controller (real Valkey + PostgreSQL)", () => {
     const ticksBefore = Number((await stateOf(rid)).sv);
     expect(ticksBefore).toBeGreaterThan(2);
     // The follower never ticks.
-    expect(other.metrics.render()).not.toContain(`flowgate_controller_theta{room="${rid}"}`);
+    expect(other.metrics.render()).not.toContain(`flowgate_room_theta{rid="${rid}"}`);
 
     await holder.stop(); // "kill": loops stop, lease is left to expire
     const killedAt = Date.now();

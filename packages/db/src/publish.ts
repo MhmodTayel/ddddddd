@@ -8,7 +8,7 @@ import { type Keyring, signJws } from "@flowgate/protocol/node";
 import { CONFIG_CHANNEL, roomKeys } from "@flowgate/redis-scripts";
 import type { Redis } from "ioredis";
 import type { Pool } from "pg";
-import { getIntegration, getRoom, writeAudit } from "./repos.ts";
+import { type Db, getIntegration, getRoom, writeAudit } from "./repos.ts";
 import { buildRoomSnapshot, ConfigValidationError, type RoomRow, sha256Hex } from "./snapshot.ts";
 
 export class PublishError extends Error {
@@ -52,15 +52,26 @@ async function tryPush(redis: Redis, snapshot: RoomConfigSnapshot) {
   }
 }
 
+export interface PublishRoomOptions {
+  /**
+   * The RoomDraft at publish time, stored in `room_config_version.draft` (the console diffs against
+   * it). A function is called inside the publish transaction after the room row is locked, so the
+   * stored draft matches the published snapshot exactly. Omitted → null (older callers).
+   */
+  draft?: object | ((db: Db) => Promise<object>);
+}
+
 /**
  * Publishes the room's next config version. PostgreSQL first (one transaction), Redis after
  * commit, so PostgreSQL is never behind Redis. On Redis failure the result says so.
+ * `redis` must be the connection of the room's own Valkey instance.
  */
 export async function publishRoom(
   pool: Pool,
   redis: Redis,
   rid: string,
   actor: string,
+  opts: PublishRoomOptions = {},
 ): Promise<PublishRoomResult> {
   const client = await pool.connect();
   let snapshot: RoomConfigSnapshot;
@@ -75,10 +86,11 @@ export async function publishRoom(
     snapshot = buildRoomSnapshot(room, version);
     const json = JSON.stringify(snapshot);
     hash = sha256Hex(json);
+    const draft = typeof opts.draft === "function" ? await opts.draft(client) : opts.draft;
     await client.query(
-      `INSERT INTO room_config_version (room_id, version, snapshot, hash, published_by)
-       VALUES ($1,$2,$3::jsonb,$4,$5)`,
-      [rid, version, json, hash, actor],
+      `INSERT INTO room_config_version (room_id, version, snapshot, hash, published_by, draft)
+       VALUES ($1,$2,$3::jsonb,$4,$5,$6::jsonb)`,
+      [rid, version, json, hash, actor, draft === undefined ? null : JSON.stringify(draft)],
     );
     await client.query(
       "UPDATE room SET version = $2, status = 'published', updated_at = now() WHERE id = $1",
@@ -89,6 +101,7 @@ export async function publishRoom(
       action: "room.publish",
       entity: "room",
       entityId: rid,
+      tenantId: room.tenantId,
       before: { version: room.version, status: room.status },
       after: { version, status: "published", hash },
     });
@@ -206,6 +219,7 @@ export async function publishIntegration(
       action: "integration.publish",
       entity: "integration",
       entityId: iid,
+      tenantId: integ.tenantId,
       after: { version, hash },
     });
     await client.query("COMMIT");

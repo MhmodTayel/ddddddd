@@ -1,0 +1,151 @@
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { DecisionRecord } from "@flowgate/connector-core";
+import type { IntegrationConfigSnapshot } from "@flowgate/protocol";
+import { All, Controller, type INestApplication, Module, type Type } from "@nestjs/common";
+import { NestFactory } from "@nestjs/core";
+import { ExpressAdapter } from "@nestjs/platform-express";
+import { FastifyAdapter } from "@nestjs/platform-fastify";
+import request from "supertest";
+import vectors from "../../connector-core/test/vectors/decisions.json" with { type: "json" };
+import { FlowGateModule, type FlowGateModuleOptions } from "../src/index.ts";
+
+export { vectors };
+export type Platform = "express" | "fastify";
+export const PLATFORMS: Platform[] = ["express", "fastify"];
+export const APP_MARKER = "app-handler-reached";
+
+/** Fake Front API whose answers are set per test case. */
+export interface FrontApiState {
+  consume: "ok" | "already_used" | "unavailable" | "forbidden";
+  cancel: boolean;
+  consumed: string[];
+  cancelled: Array<{ rid: string; qid: string }>;
+}
+export interface FakeFrontApi {
+  url: string;
+  state: FrontApiState;
+  reset(ports?: { consume?: string; cancel?: boolean }): void;
+  close(): Promise<void>;
+}
+
+export async function startFrontApi(): Promise<FakeFrontApi> {
+  const state: FrontApiState = { consume: "ok", cancel: true, consumed: [], cancelled: [] };
+  const consumeStatus = { ok: 204, already_used: 409, unavailable: 503, forbidden: 403 };
+  const server: Server = createServer((req, res) => {
+    const m = /^\/v1\/admissions\/([^/]+)\/consume$/.exec(req.url ?? "");
+    const c = /^\/v1\/rooms\/([^/]+)\/tickets\/([^/]+)\/cancel$/.exec(req.url ?? "");
+    req.resume();
+    if (m) {
+      state.consumed.push(decodeURIComponent(m[1] as string));
+      res.statusCode = consumeStatus[state.consume];
+    } else if (c) {
+      state.cancelled.push({
+        rid: decodeURIComponent(c[1] as string),
+        qid: decodeURIComponent(c[2] as string),
+      });
+      res.statusCode = state.cancel ? 204 : 500;
+    } else res.statusCode = 404;
+    res.end();
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    state,
+    reset(ports = {}) {
+      state.consume = (ports.consume ?? "ok") as FrontApiState["consume"];
+      state.cancel = ports.cancel ?? true;
+      state.consumed = [];
+      state.cancelled = [];
+    },
+    close: () => new Promise((r) => server.close(() => r())),
+  };
+}
+
+@Controller()
+class CatchAllExpress {
+  @All("{*path}")
+  any(): string {
+    return APP_MARKER;
+  }
+}
+
+@Controller()
+class CatchAllFastify {
+  @All("*")
+  any(): string {
+    return APP_MARKER;
+  }
+}
+
+export interface Harness {
+  app: INestApplication;
+  records: DecisionRecord[];
+  send(req: (typeof vectors.cases)[number]["request"]): Promise<request.Response>;
+  close(): Promise<void>;
+}
+
+export const USER_HEADER = "x-test-user";
+
+export const baseOptions = (
+  frontApiUrl: string,
+  records: DecisionRecord[],
+): FlowGateModuleOptions => ({
+  integrationId: "tz-web",
+  configUrl: "http://127.0.0.1:1/v1/integrations/tz-web/config",
+  readKey: "read",
+  jwksUrl: "http://127.0.0.1:1/jwks.json",
+  integrationKeys: vectors.keys.integrationKeys as FlowGateModuleOptions["integrationKeys"],
+  pepper: Buffer.from(vectors.keys.pepperHex, "hex"),
+  bootstrapConfig: vectors.snapshot as unknown as IntegrationConfigSnapshot,
+  pinnedJwks: vectors.keys.admission.jwks.keys,
+  frontApiBaseUrl: frontApiUrl,
+  poll: false,
+  logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
+  onDecision: (r) => records.push(r),
+  getUserId: (req) => {
+    const h = req.headers[USER_HEADER];
+    return typeof h === "string" ? h : undefined;
+  },
+});
+
+export async function startNest(
+  platform: Platform,
+  options: FlowGateModuleOptions,
+  records: DecisionRecord[],
+  rootModule?: Type<unknown>,
+): Promise<Harness> {
+  @Module({
+    imports: [rootModule ?? FlowGateModule.forRoot(options)],
+    controllers: [platform === "express" ? CatchAllExpress : CatchAllFastify],
+  })
+  class AppModule {}
+  const app =
+    platform === "express"
+      ? await NestFactory.create(AppModule, new ExpressAdapter(), { logger: false })
+      : await NestFactory.create(AppModule, new FastifyAdapter({ trustProxy: true }), {
+          logger: false,
+        });
+  if (platform === "express") {
+    (app as unknown as { set(k: string, v: unknown): void }).set("trust proxy", true);
+  }
+  await app.init();
+  if (platform === "fastify") await app.getHttpAdapter().getInstance().ready();
+  return {
+    app,
+    records,
+    async send(r) {
+      const u = new URL(r.url);
+      let t = request(app.getHttpServer()).get(`${u.pathname}${u.search}`);
+      t = t.set("host", u.host).set("x-forwarded-proto", u.protocol.slice(0, -1));
+      const headers = r.headers as unknown as Record<string, string>;
+      for (const [k, v] of Object.entries(headers)) t = t.set(k, v);
+      if (r.userId) t = t.set(USER_HEADER, r.userId);
+      const cookies = Object.entries(r.cookies as Record<string, string>);
+      if (cookies.length) t = t.set("cookie", cookies.map(([k, v]) => `${k}=${v}`).join("; "));
+      t = t.redirects(0);
+      return t;
+    },
+    close: () => app.close(),
+  };
+}

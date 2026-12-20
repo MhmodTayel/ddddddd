@@ -1,4 +1,5 @@
 import { createSign, generateKeyPairSync, type KeyObject } from "node:crypto";
+import { newKeyringEntry } from "@flowgate/protocol/node";
 import { describe, expect, it } from "vitest";
 import { OidcVerifier } from "../src/auth/oidc.ts";
 import { loadConfig } from "../src/config.ts";
@@ -144,10 +145,15 @@ describe("loadConfig", () => {
   });
   it("oidc mode needs an issuer and ignores dev tokens", () => {
     expect(() => loadConfig({ ADMIN_AUTH_MODE: "oidc" })).toThrow(/ISSUER/);
-    const c = loadConfig({
+    const prod = {
       NODE_ENV: "production",
       ADMIN_AUTH_MODE: "oidc",
       ADMIN_OIDC_ISSUER: `${ISS}/`,
+    };
+    expect(() => loadConfig(prod)).toThrow(/FLOWGATE_KEYS_SNAPSHOT/);
+    const c = loadConfig({
+      ...prod,
+      FLOWGATE_KEYS_SNAPSHOT: JSON.stringify([newKeyringEntry("snap-1")]),
       ADMIN_DEV_TOKENS: '{"t":{"id":"x","roles":["admin"]}}',
     });
     expect(c.devTokens).toEqual({});

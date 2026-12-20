@@ -1,12 +1,12 @@
 import "reflect-metadata";
 import multipart from "@fastify/multipart";
-import { makePool, migrate, upsertTenant } from "@flowgate/db";
+import { makePool, migrate, runWithAuditContext, upsertTenant } from "@flowgate/db";
 import { LAYOUT_LIMITS } from "@flowgate/protocol";
+import { RedisPool } from "@flowgate/redis-pool";
 import { registerScripts } from "@flowgate/redis-scripts";
 import { Inject, Module, type OnApplicationBootstrap, type OnModuleDestroy } from "@nestjs/common";
 import { APP_FILTER, APP_GUARD, NestFactory } from "@nestjs/core";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
-import { Redis } from "ioredis";
 import type { Pool } from "pg";
 import { type Logger, pino } from "pino";
 import { AssetsController } from "./assets/assets.controller.ts";
@@ -14,20 +14,25 @@ import { AssetsService } from "./assets/assets.service.ts";
 import { AuthGuard } from "./auth/auth.guard.ts";
 import type { AdminConfig } from "./config.ts";
 import { ProblemFilter } from "./errors.ts";
+import { IntegrationsController } from "./integrations/integrations.controller.ts";
+import { IntegrationsService } from "./integrations/integrations.service.ts";
 import { LayoutsController } from "./layouts/layouts.controller.ts";
 import { LayoutsService } from "./layouts/layouts.service.ts";
 import { MiscController } from "./misc.controller.ts";
+import { RedisRouter } from "./redis/redis-router.ts";
 import { RoomPublisher } from "./rooms/publisher.ts";
 import { RoomsController } from "./rooms/rooms.controller.ts";
 import { RoomsService } from "./rooms/rooms.service.ts";
 import { ObjectStore } from "./storage.ts";
-import { CONFIG, LOGGER, POOL, REDIS } from "./tokens.ts";
+import { CONFIG, LOGGER, POOL, REDIS_POOL } from "./tokens.ts";
+import { VisitorsController } from "./visitors/visitors.controller.ts";
+import { VisitorsService } from "./visitors/visitors.service.ts";
 
 @Module({})
 class Lifecycle implements OnApplicationBootstrap, OnModuleDestroy {
   constructor(
     @Inject(POOL) private readonly pool: Pool,
-    @Inject(REDIS) private readonly redis: Redis,
+    @Inject(REDIS_POOL) private readonly redis: RedisPool,
     @Inject(CONFIG) private readonly cfg: AdminConfig,
     @Inject(ObjectStore) private readonly store: ObjectStore,
     @Inject(LayoutsService) private readonly layouts: LayoutsService,
@@ -46,27 +51,38 @@ class Lifecycle implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
-    this.redis.disconnect();
+    await this.redis.quit();
     await this.pool.end().catch(() => undefined);
   }
 }
 
 export function buildModule(cfg: AdminConfig, log: Logger) {
   @Module({
-    controllers: [RoomsController, LayoutsController, AssetsController, MiscController],
+    controllers: [
+      RoomsController,
+      LayoutsController,
+      AssetsController,
+      MiscController,
+      VisitorsController,
+      IntegrationsController,
+    ],
     providers: [
       { provide: CONFIG, useValue: cfg },
       { provide: LOGGER, useValue: log },
       { provide: POOL, useFactory: () => makePool(cfg.databaseUrl, 8) },
       {
-        provide: REDIS,
-        useFactory: () => {
-          const r = new Redis(cfg.redisUrl, { maxRetriesPerRequest: 2 });
-          r.on("error", (err) => log.warn({ err }, "redis error"));
-          registerScripts(r);
-          return r;
-        },
+        provide: REDIS_POOL,
+        useFactory: () =>
+          new RedisPool(cfg.redisInstances, {
+            onConnect: (r, name) => {
+              r.on("error", (err) => log.warn({ err, instance: name }, "redis error"));
+              registerScripts(r);
+            },
+          }),
       },
+      RedisRouter,
+      VisitorsService,
+      IntegrationsService,
       ObjectStore,
       RoomPublisher,
       RoomsService,
@@ -90,9 +106,16 @@ export async function buildApp(
 ): Promise<NestFastifyApplication> {
   const app = await NestFactory.create<NestFastifyApplication>(
     buildModule(cfg, log),
-    new FastifyAdapter({ trustProxy: true }),
+    new FastifyAdapter({ trustProxy: cfg.trustProxy }),
     { logger: false },
   );
+  // Every audit row carries the client IP (behind the trusted proxy) and the tenant (#52).
+  app
+    .getHttpAdapter()
+    .getInstance()
+    .addHook("onRequest", (req, _reply, done) => {
+      runWithAuditContext({ ip: req.ip, tenantId: cfg.tenantId }, done);
+    });
   await app.register(multipart as never, {
     limits: { fileSize: LAYOUT_LIMITS.backgroundBytes, files: 1, fields: 5 },
   });
