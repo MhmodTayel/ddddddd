@@ -120,6 +120,7 @@ export function loadConfig(env: Env = process.env): FrontConfig {
       errors.push("TAZKARTI_JWKS_URL is not a URL");
     }
   }
-  if (errors.length > 0) throw new Error(`Invalid front-api configuration:\n - ${errors.join("\n - ")}`);
+  if (errors.length > 0)
+    throw new Error(`Invalid front-api configuration:\n - ${errors.join("\n - ")}`);
   return cfg;
 }

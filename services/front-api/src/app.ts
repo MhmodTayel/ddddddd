@@ -1,0 +1,713 @@
+import { randomBytes, randomInt } from "node:crypto";
+import {
+  type AdmissionClaims,
+  API_ERROR_STATUS,
+  type ApiErrorCode,
+  b64uEncode,
+  type ChallengeClaims,
+  type ChallengeResponse,
+  type EnqueuePhase,
+  type EnqueueRequest,
+  type EnqueueResponse,
+  FIFO_BASE,
+  HEADERS,
+  QUERY_TOKEN,
+  type RedeemResponse,
+  type RoomInfo,
+  type TicketClaims,
+  type TicketStatusResponse,
+} from "@flowgate/protocol";
+import {
+  CONNECTOR_AUTH_HEADERS,
+  decryptKey,
+  deterministicQid,
+  encryptKey,
+  hashIdentity,
+  hashIpPrefix,
+  randomCohortKey,
+  randomQid,
+  signAdmission,
+  signChallenge,
+  signTicket,
+  verifyChallenge,
+  verifyConnectorRequest,
+  verifyPow,
+  verifyTicket,
+} from "@flowgate/protocol/node";
+import { cancel, consume, enqueue, redeem, roomKeys, ticketStatus } from "@flowgate/redis-scripts";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import type { Redis } from "ioredis";
+import type { Pool } from "pg";
+import type { CaptchaVerifier } from "./captcha.ts";
+import type { FrontConfig } from "./config.ts";
+import { HttpError, toProblem } from "./errors.ts";
+import type { IdentityVerifier } from "./identity.ts";
+import { IntegrationConfigStore } from "./integrationConfig.ts";
+import { Outbox } from "./outbox.ts";
+import { KeyedRateLimiter } from "./rateLimit.ts";
+import { type CachedRoom, RoomConfigCache } from "./roomConfig.ts";
+
+declare module "fastify" {
+  interface FastifyRequest {
+    /** Raw JSON body, kept for connector request signature verification. */
+    rawBody?: string;
+  }
+  interface FastifyInstance {
+    outbox: Outbox;
+  }
+}
+
+export interface AppDeps {
+  redis: Redis;
+  pg: Pick<Pool, "query">;
+  config: FrontConfig;
+  /** Epoch ms. Used for token timestamps and in-memory limits (never for queue decisions). */
+  clock?: () => number;
+  captcha: CaptchaVerifier;
+  identity: IdentityVerifier | null;
+  logger?: boolean | { level: string };
+  /** Set false to skip the pub/sub subscriber (tests). */
+  subscribeConfig?: boolean;
+  roomConfigRefreshMs?: number;
+  outboxIntervalMs?: number;
+}
+
+const RID = "^[a-z0-9][a-z0-9-]{1,62}$";
+const QID = "^[A-Za-z0-9_-]{22}$";
+const MAX_JWS = 4096;
+const STATE_CACHE = "public, max-age=1, stale-while-revalidate=2, stale-if-error=30";
+
+const ridParams = {
+  type: "object",
+  required: ["rid"],
+  properties: { rid: { type: "string", pattern: RID } },
+} as const;
+const ridQidParams = {
+  type: "object",
+  required: ["rid", "qid"],
+  properties: { rid: { type: "string", pattern: RID }, qid: { type: "string", pattern: QID } },
+} as const;
+
+const scriptCode = (code: string): ApiErrorCode =>
+  code in API_ERROR_STATUS ? (code as ApiErrorCode) : "INTERNAL";
+
+function headerString(req: FastifyRequest, name: string): string | undefined {
+  const v = req.headers[name];
+  return typeof v === "string" ? v : undefined;
+}
+
+function bearer(req: FastifyRequest): string | undefined {
+  const h = headerString(req, "authorization");
+  const m = h ? /^Bearer\s+(\S+)$/i.exec(h) : null;
+  return m?.[1];
+}
+
+/** `https` absolute URL (http only for localhost in dev) starting with an allowlisted prefix. */
+export function targetAllowed(target: string, allowlist: string[], dev: boolean): boolean {
+  let u: URL;
+  try {
+    u = new URL(target);
+  } catch {
+    return false;
+  }
+  if (u.username || u.password) return false;
+  const localhost = u.hostname === "localhost" || u.hostname === "127.0.0.1";
+  if (u.protocol !== "https:" && !(dev && localhost && u.protocol === "http:")) return false;
+  return allowlist.some((prefix) => {
+    try {
+      const p = new URL(prefix);
+      // Same origin (so "https://a.com" cannot match "https://a.com.evil"), then path prefix.
+      return (
+        u.origin === p.origin && u.pathname.startsWith(p.pathname) && target.startsWith(prefix)
+      );
+    } catch {
+      return false;
+    }
+  });
+}
+
+export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
+  const { redis, config: cfg } = deps;
+  const clock = deps.clock ?? Date.now;
+  const nowSec = () => Math.floor(clock() / 1000);
+
+  const app = Fastify({
+    logger: deps.logger ?? { level: process.env.LOG_LEVEL ?? "info" },
+    bodyLimit: 4096,
+    disableRequestLogging: true, // the default serializer logs client IPs; we log rid/qid only
+    ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
+  });
+
+  const rooms = new RoomConfigCache(redis, app.log, {
+    refreshMs: deps.roomConfigRefreshMs,
+    subscribe: deps.subscribeConfig,
+  });
+  const outbox = new Outbox(deps.pg, app.log, { intervalMs: deps.outboxIntervalMs });
+  const integrations = new IntegrationConfigStore(deps.pg, clock);
+  const ticketLimiter = new KeyedRateLimiter(30_000, 100_000, clock);
+  await rooms.start();
+  outbox.start();
+  app.addHook("onClose", async () => {
+    await rooms.close();
+    await outbox.close();
+  });
+  app.decorate("outbox", outbox);
+
+  // ---------- plumbing ----------
+  app.addContentTypeParser(
+    "application/json",
+    { parseAs: "string", bodyLimit: 4096 },
+    (req, body, done) => {
+      const raw = typeof body === "string" ? body : body.toString("utf8");
+      req.rawBody = raw;
+      if (raw === "") return done(null, undefined);
+      try {
+        done(null, JSON.parse(raw));
+      } catch {
+        done(Object.assign(new Error("invalid JSON"), { statusCode: 400 }), undefined);
+      }
+    },
+  );
+
+  const corsAny = cfg.corsOrigins.includes("*");
+  app.addHook("onRequest", async (req, reply) => {
+    const origin = headerString(req, "origin");
+    if (origin && (corsAny || cfg.corsOrigins.includes(origin))) {
+      reply.header("access-control-allow-origin", corsAny ? "*" : origin);
+      if (!corsAny) reply.header("vary", "Origin");
+      reply.header("access-control-expose-headers", "Retry-After, ETag");
+      if (req.method === "OPTIONS") {
+        return reply
+          .header("access-control-allow-methods", "GET, POST, OPTIONS")
+          .header(
+            "access-control-allow-headers",
+            `content-type, authorization, ${HEADERS.ticket}, if-none-match`,
+          )
+          .header("access-control-max-age", "600")
+          .code(204)
+          .send();
+      }
+    }
+  });
+  app.addHook("onSend", async (_req, reply) => {
+    reply.header("referrer-policy", "no-referrer");
+    reply.header("x-content-type-options", "nosniff");
+  });
+  app.addHook("onResponse", async (req, reply) => {
+    const p = req.params as { rid?: string; qid?: string } | undefined;
+    req.log.info(
+      {
+        route: req.routeOptions?.url,
+        rid: p?.rid,
+        qid: p?.qid,
+        status: reply.statusCode,
+        ms: Math.round(reply.elapsedTime),
+      },
+      "request",
+    );
+  });
+
+  const problem = (reply: FastifyReply, e: HttpError) => {
+    if (e.retryAfterSec !== undefined) reply.header("retry-after", String(e.retryAfterSec));
+    return reply
+      .code(e.status)
+      .header("content-type", "application/problem+json")
+      .send(JSON.stringify(toProblem(e)));
+  };
+  app.setErrorHandler((err: Error & { statusCode?: number; validation?: unknown }, req, reply) => {
+    if (err instanceof HttpError) return problem(reply, err);
+    if (err.validation || (err.statusCode && err.statusCode < 500)) {
+      return problem(
+        reply,
+        new HttpError("BAD_REQUEST", {
+          message: err.validation ? "invalid request" : err.message,
+          status: err.validation ? 400 : (err.statusCode ?? 400),
+        }),
+      );
+    }
+    req.log.error({ err: err.message }, "unhandled error");
+    return problem(reply, new HttpError("INTERNAL", { message: "internal error" }));
+  });
+  app.setNotFoundHandler((_req, reply) =>
+    problem(reply, new HttpError("BAD_REQUEST", { message: "not found", status: 404 })),
+  );
+
+  // Routes with an optional body get `{}` so strict body schemas still apply.
+  const defaultBody = async (req: FastifyRequest) => {
+    if (req.body === undefined) req.body = {};
+  };
+
+  // ---------- helpers ----------
+  const clientIp = (req: FastifyRequest): string => {
+    const cf = cfg.trustProxy ? headerString(req, "cf-connecting-ip") : undefined;
+    const ip = cf ?? req.socket.remoteAddress;
+    if (!ip) throw new HttpError("BAD_REQUEST", { message: "client address unavailable" });
+    return ip;
+  };
+  const ipHash = (ip: string): string => {
+    try {
+      return hashIpPrefix(cfg.hashPepper, ip);
+    } catch {
+      throw new HttpError("BAD_REQUEST", { message: "invalid client address" });
+    }
+  };
+  const requireRoom = async (rid: string): Promise<CachedRoom> => {
+    const room = await rooms.get(rid);
+    if (!room) throw new HttpError("ROOM_NOT_FOUND");
+    return room;
+  };
+  const checkTicket = (raw: string, rid: string): TicketClaims => {
+    try {
+      if (raw.length > MAX_JWS) throw new Error("too long");
+      const t = verifyTicket(raw, { keys: cfg.keyrings.ticket.verify, nowSec: nowSec() });
+      if (t.rid !== rid) throw new Error("rid mismatch");
+      return t;
+    } catch {
+      throw new HttpError("INVALID_TICKET");
+    }
+  };
+  const readTicket = (req: FastifyRequest, rid: string): TicketClaims => {
+    const raw = headerString(req, HEADERS.ticket);
+    if (!raw) throw new HttpError("INVALID_TICKET", { message: "missing ticket" });
+    return checkTicket(raw, rid);
+  };
+  const ticketKey = async (rid: string, t: TicketClaims): Promise<number> => {
+    if (t.k !== undefined) {
+      if (!Number.isSafeInteger(t.k) || t.k < FIFO_BASE) throw new HttpError("INVALID_TICKET");
+      return t.k;
+    }
+    if (!t.ke) throw new HttpError("INVALID_TICKET");
+    const key = (await rooms.get(rid))?.revealKey ?? (await rooms.revealKey(rid));
+    if (!key) throw new HttpError("NOT_YET_ELIGIBLE");
+    try {
+      return decryptKey(t.ke, key);
+    } catch {
+      throw new HttpError("INVALID_TICKET");
+    }
+  };
+  const signTicketFor = async (
+    room: CachedRoom,
+    p: { qid: string; k: number; ph: EnqueuePhase; tgt: string; idh?: string; iph?: string },
+  ): Promise<string> => {
+    const iat = nowSec();
+    const claims: TicketClaims = {
+      rid: room.config.rid,
+      qid: p.qid,
+      tgt: p.tgt,
+      iat,
+      exp: iat + room.config.itemTtlSec,
+      ph: p.ph,
+      ...(p.idh ? { idh: p.idh } : {}),
+      ...(p.iph ? { iph: p.iph } : {}),
+    };
+    if (p.ph === "pre") {
+      const key = room.revealKey ?? (await rooms.revealKey(room.config.rid));
+      if (!key) throw new HttpError("INTERNAL", { message: "room reveal key missing" });
+      claims.ke = encryptKey(p.k, key);
+    } else {
+      claims.k = p.k;
+    }
+    return signTicket(claims, cfg.keyrings.ticket.active);
+  };
+  const connectorAuth = (req: FastifyRequest) => {
+    const headers: Record<string, string | undefined> = {};
+    for (const h of Object.values(CONNECTOR_AUTH_HEADERS)) headers[h] = headerString(req, h);
+    const r = verifyConnectorRequest(
+      {
+        method: req.method,
+        pathWithQuery: req.raw.url ?? req.url,
+        body: req.rawBody ?? "",
+        headers,
+      },
+      cfg.integrationKeys,
+      nowSec(),
+    );
+    if (!r.ok) throw new HttpError("INVALID_TICKET", { message: "bad connector signature" });
+    return r;
+  };
+
+  // ---------- health ----------
+  app.get("/healthz", async () => ({ ok: true }));
+  app.get("/readyz", async (_req, reply) => {
+    const within = <T>(p: Promise<T>) =>
+      Promise.race([
+        p,
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), 1000).unref()),
+      ]);
+    try {
+      await Promise.all([within(redis.ping()), within(deps.pg.query("SELECT 1"))]);
+      return { ready: true };
+    } catch {
+      return reply.code(503).send({ ready: false });
+    }
+  });
+
+  // ---------- challenge ----------
+  app.post<{ Params: { rid: string } }>(
+    "/v1/rooms/:rid/challenge",
+    {
+      schema: { params: ridParams, body: { type: "object", additionalProperties: false } },
+      preValidation: defaultBody,
+    },
+    async (req, reply): Promise<ChallengeResponse> => {
+      const room = await requireRoom(req.params.rid);
+      const claims: ChallengeClaims = {
+        rid: room.config.rid,
+        nonce: b64uEncode(randomBytes(16)),
+        ipp: ipHash(clientIp(req)),
+        diff: room.config.pow.enabled ? room.config.pow.diff : 0,
+        algo: "scrypt-lz",
+        exp: nowSec() + 120,
+      };
+      reply.header("cache-control", "no-store");
+      return {
+        challenge: signChallenge(claims, cfg.keyrings.challenge.active),
+        algo: "scrypt-lz",
+      };
+    },
+  );
+
+  // ---------- enqueue ----------
+  app.post<{ Params: { rid: string }; Body: EnqueueRequest }>(
+    "/v1/rooms/:rid/enqueue",
+    {
+      schema: {
+        params: ridParams,
+        body: {
+          type: "object",
+          required: ["challenge", "solution", "target", "idempotencyKey"],
+          additionalProperties: false,
+          properties: {
+            challenge: { type: "string", maxLength: MAX_JWS },
+            solution: { type: "string", maxLength: 32 },
+            captchaToken: { type: "string", maxLength: 2048 },
+            target: { type: "string", maxLength: 2048 },
+            idempotencyKey: { type: "string", minLength: 1, maxLength: 128 },
+            locale: { enum: ["ar", "en"] },
+          },
+        },
+      },
+    },
+    async (req, reply): Promise<EnqueueResponse> => {
+      const rid = req.params.rid;
+      const body = req.body;
+      const room = await requireRoom(rid);
+      const rc = room.config;
+      const ip = clientIp(req);
+
+      let ch: ChallengeClaims;
+      try {
+        ch = verifyChallenge(body.challenge, {
+          keys: cfg.keyrings.challenge.verify,
+          nowSec: nowSec(),
+        });
+      } catch {
+        throw new HttpError("CHALLENGE_FAILED", { message: "invalid or expired challenge" });
+      }
+      if (ch.rid !== rid || ch.ipp !== ipHash(ip)) {
+        throw new HttpError("CHALLENGE_FAILED", { message: "challenge does not match caller" });
+      }
+
+      if (!targetAllowed(body.target, rc.targetAllowlist, cfg.dev)) {
+        throw new HttpError("BAD_REQUEST", { message: "target not allowed" });
+      }
+
+      let idh: string | undefined;
+      if (rc.identityPolicy !== "none") {
+        const token = bearer(req);
+        const id = token && deps.identity ? await deps.identity.verify(token) : null;
+        if (id) idh = hashIdentity(cfg.hashPepper, id.userId);
+        else if (rc.identityPolicy === "required") throw new HttpError("ROOM_REQUIRES_LOGIN");
+      }
+
+      const diff = Math.max(ch.diff, rc.pow.enabled ? rc.pow.diff : 0);
+      if (!verifyPow(ch.nonce, body.solution, diff)) {
+        throw new HttpError("CHALLENGE_FAILED", { message: "proof of work rejected" });
+      }
+
+      // TODO(wave3): captcha.mode === "risk" is treated as off until the risk engine exists.
+      if (rc.captcha.mode === "always") {
+        if (!body.captchaToken || !(await deps.captcha.verify(body.captchaToken, ip))) {
+          throw new HttpError("CAPTCHA_REQUIRED");
+        }
+      }
+
+      const qid = idh ? deterministicQid(cfg.roomSecret, rid, idh) : randomQid();
+      const res = await enqueue(redis, {
+        rid,
+        qid,
+        kRand: randomCohortKey(),
+        tgt: body.target,
+        idh,
+        iph: ch.ipp,
+        itemTtlMs: rc.itemTtlSec * 1000,
+        pow: rc.pow.enabled
+          ? { nonce: ch.nonce, ttlMs: Math.max(1, ch.exp - nowSec() + 5) * 1000 }
+          : undefined,
+      });
+      let existing = false;
+      if (!res.ok) {
+        if (res.code !== "ALREADY_IN_QUEUE") throw new HttpError(scriptCode(res.code));
+        existing = true;
+      }
+      if (!("k" in res)) throw new HttpError("INTERNAL");
+      const ticket = await signTicketFor(room, {
+        qid,
+        k: res.k,
+        ph: res.ph,
+        tgt: body.target,
+        idh,
+        iph: ch.ipp,
+      });
+      reply.code(existing ? 200 : 201).header("cache-control", "no-store");
+      return {
+        ticket,
+        qid,
+        phase: res.ph,
+        stateUrl: `${cfg.publicBaseUrl}/v1/rooms/${rid}/state`,
+        existing,
+      };
+    },
+  );
+
+  // ---------- state / info ----------
+  app.get<{ Params: { rid: string } }>(
+    "/v1/rooms/:rid/state",
+    { schema: { params: ridParams } },
+    async (req, reply) => {
+      const jws = await redis.get(roomKeys(req.params.rid).stateJws);
+      if (!jws) {
+        // Fail closed: never invent a state.
+        reply.header("retry-after", "2").header("cache-control", "max-age=1");
+        throw new HttpError("INTERNAL", { message: "room state unavailable", status: 503 });
+      }
+      return reply
+        .header("content-type", "application/jose")
+        .header("cache-control", STATE_CACHE)
+        .send(jws);
+    },
+  );
+
+  app.get<{ Params: { rid: string } }>(
+    "/v1/rooms/:rid/info",
+    { schema: { params: ridParams } },
+    async (req, reply): Promise<RoomInfo> => {
+      const c = (await requireRoom(req.params.rid)).config;
+      reply.header("cache-control", "public, max-age=60");
+      return {
+        rid: c.rid,
+        title: c.title,
+        venue: c.venue,
+        startsAt: c.startAt,
+        defaultLocale: c.defaultLocale,
+        identityPolicy: c.identityPolicy,
+        captcha:
+          c.captcha.mode !== "off" && c.captcha.siteKey
+            ? { provider: "turnstile", siteKey: c.captcha.siteKey }
+            : null,
+        bookingWindowSec: c.queueNumberValiditySec,
+        configVersion: c.version,
+        showUsersAhead: c.showUsersAhead,
+      };
+    },
+  );
+
+  // ---------- ticket status ----------
+  app.get<{ Params: { rid: string; qid: string } }>(
+    "/v1/rooms/:rid/tickets/:qid",
+    { schema: { params: ridQidParams } },
+    async (req, reply): Promise<TicketStatusResponse> => {
+      const { rid, qid } = req.params;
+      const t = readTicket(req, rid);
+      if (t.qid !== qid) throw new HttpError("INVALID_TICKET");
+      const wait = ticketLimiter.hit(qid);
+      if (wait > 0) {
+        throw new HttpError("RATE_LIMITED", { status: 429, retryAfterSec: Math.ceil(wait / 1000) });
+      }
+      const room = await requireRoom(rid);
+      const s = await ticketStatus(redis, {
+        rid,
+        qid,
+        validityMs: room.config.queueNumberValiditySec * 1000,
+      });
+      if (!s.ok) throw new HttpError(scriptCode(s.code));
+      reply.header("cache-control", "no-store");
+      return {
+        status: s.status,
+        eligible: s.eligible,
+        usersAhead: s.ahead,
+        eligibleUntil: s.eligibleUntil,
+      };
+    },
+  );
+
+  // ---------- redeem ----------
+  app.post<{ Params: { rid: string }; Body: { ticket: string } }>(
+    "/v1/rooms/:rid/redeem",
+    {
+      schema: {
+        params: ridParams,
+        body: {
+          type: "object",
+          required: ["ticket"],
+          additionalProperties: false,
+          properties: { ticket: { type: "string", maxLength: MAX_JWS } },
+        },
+      },
+    },
+    async (req, reply): Promise<RedeemResponse> => {
+      const rid = req.params.rid;
+      const t = checkTicket(req.body.ticket, rid);
+      const room = await requireRoom(rid);
+      const rc = room.config;
+      if (!targetAllowed(t.tgt, rc.targetAllowlist, cfg.dev)) {
+        throw new HttpError("BAD_REQUEST", { message: "target not allowed" });
+      }
+      const k = await ticketKey(rid, t);
+      const r = await redeem(redis, {
+        rid,
+        qid: t.qid,
+        ticketK: k,
+        validityMs: rc.queueNumberValiditySec * 1000,
+        maxRedirects: rc.maxRedirects,
+      });
+      if (!r.ok) {
+        if (r.code === "RATE_LIMITED") {
+          const retryAfterSec = Math.ceil(r.retryAfterMs / 1000) + randomInt(0, 3);
+          throw new HttpError("RATE_LIMITED", { retryAfterSec });
+        }
+        throw new HttpError(scriptCode(r.code));
+      }
+      const iat = nowSec();
+      const claims: AdmissionClaims = {
+        rid,
+        qid: t.qid,
+        rt: "queue",
+        iat,
+        exp: iat + rc.admissionTtlSec,
+        tgt: t.tgt,
+        sv: rc.sessionValidityMin,
+        sm: rc.sessionMode,
+        jti: b64uEncode(randomBytes(16)),
+        ...(t.idh ? { idh: t.idh } : {}),
+        ...(t.iph ? { iph: t.iph } : {}),
+      };
+      const admissionToken = signAdmission(claims, cfg.keyrings.admission.active);
+      if (r.first) {
+        outbox.push({ rid, qid: t.qid, status: "redeemed", redirects: r.redirects, at: clock() });
+      }
+      const url = new URL(t.tgt);
+      url.searchParams.set(QUERY_TOKEN, admissionToken);
+      reply.header("cache-control", "no-store");
+      return { redirectUrl: url.toString(), admissionToken, expiresIn: rc.admissionTtlSec };
+    },
+  );
+
+  // ---------- consume ----------
+  app.post<{ Params: { jti: string }; Body: { rid: string } }>(
+    "/v1/admissions/:jti/consume",
+    {
+      schema: {
+        params: {
+          type: "object",
+          required: ["jti"],
+          properties: { jti: { type: "string", pattern: QID } },
+        },
+        body: {
+          type: "object",
+          required: ["rid"],
+          additionalProperties: false,
+          properties: { rid: { type: "string", pattern: RID } },
+        },
+      },
+    },
+    async (req, reply) => {
+      connectorAuth(req);
+      const room = await requireRoom(req.body.rid);
+      const r = await consume(redis, {
+        rid: req.body.rid,
+        jti: req.params.jti,
+        ttlMs: room.config.admissionTtlSec * 1000 + 60_000,
+      });
+      if (!r.ok) throw new HttpError("ALREADY_USED");
+      return reply.code(204).send();
+    },
+  );
+
+  // ---------- cancel ----------
+  app.post<{ Params: { rid: string; qid: string }; Body: { reason?: "completed" | "cancelled" } }>(
+    "/v1/rooms/:rid/tickets/:qid/cancel",
+    {
+      schema: {
+        params: ridQidParams,
+        body: {
+          type: "object",
+          additionalProperties: false,
+          properties: { reason: { enum: ["completed", "cancelled"] } },
+        },
+      },
+      preValidation: defaultBody,
+    },
+    async (req, reply) => {
+      const { rid, qid } = req.params;
+      let reason: "completed" | "cancelled" = "cancelled";
+      if (headerString(req, CONNECTOR_AUTH_HEADERS.signature)) {
+        connectorAuth(req);
+        if (!req.body.reason) throw new HttpError("BAD_REQUEST", { message: "reason required" });
+        reason = req.body.reason;
+      } else {
+        const t = readTicket(req, rid);
+        if (t.qid !== qid) throw new HttpError("INVALID_TICKET");
+      }
+      const r = await cancel(redis, { rid, qid, reason });
+      if (!r.ok) throw new HttpError(scriptCode(r.code));
+      outbox.push({ rid, qid, status: reason, redirects: 0, at: clock() });
+      return reply.code(204).send();
+    },
+  );
+
+  // ---------- JWKS ----------
+  app.get("/.well-known/flowgate-jwks.json", async (_req, reply) => {
+    reply.header("cache-control", "public, max-age=3600");
+    return {
+      keys: [
+        ...cfg.keyrings.state.publicJwks,
+        ...cfg.keyrings.admission.publicJwks,
+        ...cfg.keyrings.snapshot.publicJwks,
+      ],
+    };
+  });
+
+  // ---------- integration config ----------
+  app.get<{ Params: { iid: string } }>(
+    "/v1/integrations/:iid/config",
+    {
+      schema: {
+        params: {
+          type: "object",
+          required: ["iid"],
+          properties: { iid: { type: "string", pattern: "^[A-Za-z0-9_-]{1,64}$" } },
+        },
+      },
+    },
+    async (req, reply) => {
+      const key = bearer(req);
+      const row = key ? await integrations.get(req.params.iid) : null;
+      const ok = row && key && IntegrationConfigStore.readKeyMatches(key, row.readKeyHash);
+      if (!row || !ok) {
+        reply.header("www-authenticate", "Bearer");
+        throw new HttpError("INVALID_TICKET", { message: "unauthorized" });
+      }
+      const etag = `"v${row.version}"`;
+      reply.header("etag", etag).header("cache-control", "private, no-cache");
+      const inm = headerString(req, "if-none-match");
+      const matches =
+        inm !== undefined &&
+        (inm.trim() === "*" || inm.split(",").some((v) => v.trim().replace(/^W\//, "") === etag));
+      if (matches) return reply.code(304).send();
+      return reply.header("content-type", "application/jose").send(row.jws);
+    },
+  );
+
+  return app;
+}
