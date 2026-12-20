@@ -10,15 +10,21 @@ import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   ConfigValidationError,
+  getIntegration,
   getRoom,
   insertIntegrationIfAbsent,
   insertRoomIfAbsent,
   listAudit,
+  listIntegrations,
   listPublishedRooms,
   publishIntegration,
   publishRoom,
   republishRoom,
+  runWithAuditContext,
+  setIntegrationReadKeyHash,
+  updateIntegration,
   upsertTenant,
+  writeAudit,
 } from "../src/index.ts";
 import { migrate } from "../src/migrate.ts";
 import type { NewRoom } from "../src/repos.ts";
@@ -211,5 +217,97 @@ describe("publishIntegration", () => {
     });
     const kr = parseKeyring(JSON.stringify([newKeyringEntry("s")]), "T");
     await expect(publishIntegration(pool, iid, "a", kr)).rejects.toMatchObject({ code: "INVALID" });
+  });
+});
+
+describe("wave 4: publish-time draft and audit context", () => {
+  it("publishRoom stores the draft (value or provider run in the transaction); omitted → null", async () => {
+    const rid = await mkRoom();
+    await publishRoom(pool, redis, rid, "alice");
+    await publishRoom(pool, redis, rid, "alice", { draft: { id: rid, marker: "value" } });
+    await publishRoom(pool, redis, rid, "alice", {
+      draft: async (db) => {
+        const { rows } = await db.query("SELECT outflow_per_min FROM room WHERE id = $1", [rid]);
+        return { id: rid, outflow: rows[0].outflow_per_min };
+      },
+    });
+    const { rows } = await pool.query(
+      "SELECT version, draft FROM room_config_version WHERE room_id = $1 ORDER BY version",
+      [rid],
+    );
+    expect(rows.map((r) => r.draft)).toEqual([
+      null,
+      { id: rid, marker: "value" },
+      { id: rid, outflow: 600 },
+    ]);
+  });
+
+  it("audit rows get tenant_id from the room and ip/tenant from the ambient context", async () => {
+    const rid = await mkRoom();
+    await publishRoom(pool, redis, rid, "alice");
+    await runWithAuditContext({ ip: "198.51.100.4", tenantId: "ctx-tenant" }, async () => {
+      await publishRoom(pool, redis, rid, "alice");
+      await writeAudit(pool, { actor: "a", action: "x", entity: "room", entityId: rid });
+      await writeAudit(pool, {
+        actor: "a",
+        action: "y",
+        entity: "room",
+        entityId: rid,
+        ip: "192.0.2.1",
+        tenantId: "explicit",
+      });
+    });
+    const { rows } = await pool.query(
+      "SELECT action, host(ip) AS ip, tenant_id FROM audit_log WHERE entity_id = $1 ORDER BY id",
+      [rid],
+    );
+    expect(rows).toEqual([
+      { action: "room.publish", ip: null, tenant_id: tenant },
+      { action: "room.publish", ip: "198.51.100.4", tenant_id: tenant },
+      { action: "x", ip: "198.51.100.4", tenant_id: "ctx-tenant" },
+      { action: "y", ip: "192.0.2.1", tenant_id: "explicit" },
+    ]);
+  });
+});
+
+describe("wave 4: integration repos", () => {
+  const rowFor = (id: string) => ({
+    id,
+    tenantId: tenant,
+    name: "I",
+    hmacKid: "k1",
+    readKeyHash: "h",
+    rules: [],
+    queueBaseUrl: "https://q.example.com",
+    cookieDomain: null,
+    updatedBy: "alice",
+  });
+
+  it("insert records updated_by/revision; list is tenant-scoped; update bumps revision with CAS", async () => {
+    const id = uid("integ");
+    expect(await insertIntegrationIfAbsent(pool, rowFor(id))).toBe(true);
+    const got = await getIntegration(pool, id);
+    expect(got).toMatchObject({ revision: 1, updatedBy: "alice" });
+    expect((await listIntegrations(pool, tenant)).map((i) => i.id)).toContain(id);
+    expect((await listIntegrations(pool, "nobody")).map((i) => i.id)).not.toContain(id);
+
+    expect(await updateIntegration(pool, id, { name: "J" }, "bob", 1)).toBe(2);
+    expect(await updateIntegration(pool, id, { name: "K" }, "bob", 1)).toBeNull(); // stale
+    expect(
+      await updateIntegration(pool, id, { cookieDomain: ".x.com", rules: [] }, "bob", null),
+    ).toBe(3);
+    const after = await getIntegration(pool, id);
+    expect(after).toMatchObject({
+      name: "J",
+      cookieDomain: ".x.com",
+      updatedBy: "bob",
+      revision: 3,
+    });
+
+    await setIntegrationReadKeyHash(pool, id, "newhash", "carol");
+    expect(await getIntegration(pool, id)).toMatchObject({
+      readKeyHash: "newhash",
+      updatedBy: "carol",
+    });
   });
 });

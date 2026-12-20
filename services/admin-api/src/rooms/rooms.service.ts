@@ -23,9 +23,11 @@ import type { Redis } from "ioredis";
 import type { Pool } from "pg";
 import type { AdminConfig } from "../config.ts";
 import { AdminError, issue, validationFailed } from "../errors.ts";
-import { CONFIG, POOL, REDIS } from "../tokens.ts";
-import { decodeCursor, encodeCursor, inTx, PAGE_SIZE } from "../util.ts";
+import { RedisRouter } from "../redis/redis-router.ts";
+import { CONFIG, POOL } from "../tokens.ts";
+import { decodeCursor, encodeCursor, inTx, PAGE_SIZE, parseIfMatch } from "../util.ts";
 import {
+  BUCKET_CAPACITY,
   checkDraftFields,
   crossCheckDraft,
   DRAFT_DEFAULTS,
@@ -46,7 +48,7 @@ const num = (v: string | undefined): number => (v === undefined ? 0 : Number(v) 
 export class RoomsService {
   constructor(
     @Inject(POOL) private readonly pool: Pool,
-    @Inject(REDIS) private readonly redis: Redis,
+    @Inject(RedisRouter) private readonly redisRouter: RedisRouter,
     @Inject(CONFIG) private readonly cfg: AdminConfig,
     @Inject(RoomPublisher) private readonly publisher: RoomPublisher,
   ) {}
@@ -61,9 +63,23 @@ export class RoomsService {
     return rows[0];
   }
 
-  /** Draft differs from the latest published snapshot (ignoring version and publishedAt). */
-  private async isDirty(rid: string, publishedVersion: number): Promise<boolean> {
+  private redisFor(row: Raw): Redis {
+    return this.redisRouter.instance(row.redis_instance as string);
+  }
+
+  /**
+   * Draft differs from what was published: against the stored publish-time draft when there is
+   * one, else (versions published before `draft` was stored) against the published snapshot,
+   * ignoring version and publishedAt.
+   */
+  private async isDirty(
+    rid: string,
+    publishedVersion: number,
+    draft: RoomDraft,
+    publishedDraft: RoomDraft | null,
+  ): Promise<boolean> {
     if (publishedVersion === 0) return true;
+    if (publishedDraft) return !isDeepStrictEqual(draft, publishedDraft);
     const room = await getRoom(this.pool, rid);
     const { rows } = await this.pool.query(
       "SELECT snapshot FROM room_config_version WHERE room_id = $1 AND version = $2",
@@ -88,20 +104,24 @@ export class RoomsService {
   private async toDetail(x: Raw): Promise<RoomDetail> {
     const version = x.version as number;
     let publishedAt: string | null = null;
+    let publishedDraft: RoomDraft | null = null;
     if (version > 0) {
       const { rows } = await this.pool.query(
-        "SELECT published_at FROM room_config_version WHERE room_id = $1 AND version = $2",
+        "SELECT published_at, draft FROM room_config_version WHERE room_id = $1 AND version = $2",
         [x.id, version],
       );
       publishedAt = rows[0] ? (rows[0].published_at as Date).toISOString() : null;
+      publishedDraft = (rows[0]?.draft as RoomDraft | null) ?? null;
     }
+    const draft = rowToDraft(x);
     return {
-      draft: rowToDraft(x),
+      draft,
       status: x.status,
       revision: x.revision,
       publishedVersion: version > 0 ? version : null,
       publishedAt,
-      dirty: await this.isDirty(x.id, version),
+      dirty: await this.isDirty(x.id, version, draft, publishedDraft),
+      publishedDraft,
       updatedAt: (x.updated_at as Date).toISOString(),
       updatedBy: x.updated_by ?? x.created_by,
     };
@@ -138,9 +158,7 @@ export class RoomsService {
     );
     const more = rows.length > PAGE_SIZE;
     const slice = rows.slice(0, PAGE_SIZE);
-    const pipe = this.redis.pipeline();
-    for (const r of slice) pipe.hget(roomKeys(r.id).state, "phase");
-    const phases = (await pipe.exec().catch(() => null)) ?? [];
+    const phases = await this.phasesOf(slice);
     const items: RoomSummary[] = slice.map((r, i) => ({
       id: r.id,
       displayName: { en: r.display_name_en, ar: r.display_name_ar },
@@ -149,11 +167,34 @@ export class RoomsService {
       startAt: r.start_at ? (r.start_at as Date).toISOString() : null,
       outflowPerMin: r.outflow_per_min,
       publishedVersion: r.version > 0 ? r.version : null,
-      phase: ((phases[i]?.[1] as string | null) ?? null) as RoomPhase | null,
+      phase: phases[i] ?? null,
       updatedAt: (r.updated_at as Date).toISOString(),
     }));
     const last = slice[slice.length - 1];
     return { items, nextCursor: more && last ? encodeCursor({ id: last.id }) : null };
+  }
+
+  /** Live phase of each room, one pipeline per Valkey instance; null when unreadable. */
+  private async phasesOf(rows: Raw[]): Promise<(RoomPhase | null)[]> {
+    const out: (RoomPhase | null)[] = rows.map(() => null);
+    const byInstance = new Map<string, number[]>();
+    for (const [i, r] of rows.entries()) {
+      const name = r.redis_instance as string;
+      byInstance.set(name, [...(byInstance.get(name) ?? []), i]);
+    }
+    await Promise.all(
+      [...byInstance].map(async ([name, idx]) => {
+        try {
+          const pipe = this.redisRouter.instance(name).pipeline();
+          for (const i of idx) pipe.hget(roomKeys((rows[i] as Raw).id).state, "phase");
+          const res = (await pipe.exec()) ?? [];
+          for (const [j, i] of idx.entries()) out[i] = (res[j]?.[1] as RoomPhase | null) ?? null;
+        } catch {
+          // instance down: phases stay null
+        }
+      }),
+    );
+    return out;
   }
 
   // ---------- writes ----------
@@ -170,8 +211,24 @@ export class RoomsService {
       .map((id) => issue("layoutId", "unknown_layout", `layout ${id} does not exist`));
   }
 
+  private checkInstance(d: RoomDraft): ValidationIssue[] {
+    return this.redisRouter.pool.has(d.redisInstance)
+      ? []
+      : [
+          issue(
+            "redisInstance",
+            "unknown_instance",
+            `"${d.redisInstance}" is not a configured Valkey instance (${this.redisRouter.pool.names().join(", ")})`,
+          ),
+        ];
+  }
+
   private async validateFull(d: RoomDraft): Promise<void> {
-    const issues = [...crossCheckDraft(d), ...(await this.checkLayouts(d))];
+    const issues = [
+      ...crossCheckDraft(d),
+      ...(await this.checkLayouts(d)),
+      ...this.checkInstance(d),
+    ];
     if (hasErrors(issues)) throw validationFailed(issues);
   }
 
@@ -210,11 +267,13 @@ export class RoomsService {
     ifMatch: string | undefined,
     actor: string,
   ): Promise<RoomDetail> {
+    const expected = parseIfMatch(ifMatch);
+    if (expected === null)
+      throw new AdminError("PRECONDITION_REQUIRED", 'If-Match: "<revision>" is required');
     const { value, issues } = checkDraftFields(input);
     if ("id" in value && value.id !== rid)
       issues.push(issue("id", "immutable", "the room id cannot change"));
     if (hasErrors(issues)) throw validationFailed(issues);
-    const expected = parseIfMatch(ifMatch);
     await inTx(this.pool, async (c) => {
       const { rows } = await c.query(
         "SELECT * FROM room WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
@@ -222,12 +281,13 @@ export class RoomsService {
       );
       const cur = rows[0];
       if (!cur) throw new AdminError("NOT_FOUND", `room ${rid} not found`);
-      if (expected !== null && expected !== cur.revision)
+      if (expected !== cur.revision)
         throw new AdminError("CONFLICT", `stale revision: current is ${cur.revision}`);
       if (cur.status === "archived") throw new AdminError("CONFLICT", "room is archived");
       const before = rowToDraft(cur);
       const next = { ...before, ...value } as RoomDraft;
       await this.validateFull(next);
+      if (next.redisInstance !== before.redisInstance) await this.assertMovable(cur);
       const cols = draftColumns(next);
       const sets = cols.map(([n], i) => `${n} = $${i + 3}`);
       sets.push("revision = revision + 1", "updated_by = $2", "updated_at = now()");
@@ -246,6 +306,25 @@ export class RoomsService {
       });
     });
     return this.get(rid);
+  }
+
+  /**
+   * Moving a published room whose queue is live would split its state across two instances: only
+   * rooms that are unpublished, or whose phase is idle/post (or has no state), may move.
+   */
+  private async assertMovable(cur: Raw): Promise<void> {
+    if (cur.status !== "published") return;
+    let phase: string | null;
+    try {
+      phase = await this.redisFor(cur).hget(roomKeys(cur.id as string).state, "phase");
+    } catch {
+      throw new AdminError("CONFLICT", "cannot verify the room phase: its Valkey instance is down");
+    }
+    if (phase !== null && phase !== "idle" && phase !== "post")
+      throw new AdminError(
+        "CONFLICT",
+        `cannot change redisInstance while the room is published and live (phase ${phase})`,
+      );
   }
 
   async publish(rid: string, actor: string): Promise<PublishRoomResponse> {
@@ -270,16 +349,17 @@ export class RoomsService {
 
   // ---------- operate ----------
   async live(rid: string): Promise<RoomLive> {
-    await this.loadRow(rid);
+    const row = await this.loadRow(rid);
+    const redis = this.redisFor(row);
     const k = roomKeys(rid);
-    const [state, seq, bucket, lease, time] = await Promise.all([
-      this.redis.hgetall(k.state),
-      this.redis.get(k.seq),
-      this.redis.hgetall(k.bucket),
-      this.redis.get(k.lease),
-      this.redis.time(),
+    const [state, seq, bucket, lease, time, statePublished] = await Promise.all([
+      redis.hgetall(k.state),
+      redis.get(k.seq),
+      redis.hgetall(k.bucket),
+      redis.get(k.lease),
+      redis.time(),
+      redis.exists(k.stateJws),
     ]);
-    if (!state.phase) throw new AdminError("NOT_FOUND", `room ${rid} has no live state`);
     const nowMs = Number(time[0]) * 1000 + Math.floor(Number(time[1]) / 1000);
     const admittedCohort = num(state.admittedCohort);
     const admittedSeq = num(state.admittedSeq);
@@ -287,9 +367,12 @@ export class RoomsService {
     const seqN = num(seq ?? undefined);
     const updatedAt = num(state.updatedAt);
     const holderEpoch = lease ? lease.lastIndexOf(":") : -1;
+    // A room that exists but has no state hash yet reads as idle with zeros (not 404).
     return {
       rid,
-      phase: state.phase as RoomPhase,
+      redisInstance: row.redis_instance as string,
+      statePublished: statePublished > 0,
+      phase: (state.phase ?? "idle") as RoomPhase,
       theta: num(state.theta),
       cohortN,
       admittedCohort,
@@ -312,7 +395,7 @@ export class RoomsService {
   }
 
   async command(rid: string, body: unknown, user: { id: string; canEnd: boolean }): Promise<void> {
-    await this.loadRow(rid);
+    const row = await this.loadRow(rid);
     const b = (body ?? {}) as Obj;
     if (typeof b.cmd !== "string" || !(COMMANDS as readonly string[]).includes(b.cmd))
       throw validationFailed([issue("cmd", "invalid", COMMANDS.join(" | "))]);
@@ -322,7 +405,7 @@ export class RoomsService {
     if (req.cmd === "post" && !user.canEnd)
       throw new AdminError("FORBIDDEN", "ending a room needs rooms.end");
     const msg = { cmd: req.cmd, by: user.id, at: Date.now(), reason: req.reason ?? null };
-    await this.redis.rpush(roomKeys(rid).cmds, JSON.stringify(msg));
+    await this.redisFor(row).rpush(roomKeys(rid).cmds, JSON.stringify(msg));
     await writeAudit(this.pool, {
       actor: user.id,
       action: "room.command",
@@ -337,6 +420,14 @@ export class RoomsService {
     if (!Number.isInteger(perMin) || (perMin as number) < 1 || (perMin as number) > 1_000_000)
       throw validationFailed([issue("perMin", "invalid", "integer in 1..1000000")]);
     const row = await this.loadRow(rid);
+    if ((row.bucket_burst_sec as number) * (perMin as number) < 60)
+      throw validationFailed([
+        issue(
+          "perMin",
+          BUCKET_CAPACITY,
+          `bucketBurstSec (${row.bucket_burst_sec}) × perMin must be >= 60`,
+        ),
+      ]);
     return this.publisher.publishPatched(
       rid,
       actor,
@@ -357,6 +448,7 @@ export class RoomsService {
           after: { perMin },
         });
       },
+      { outflowPerMin: perMin as number },
     );
   }
 
@@ -392,6 +484,7 @@ export class RoomsService {
           after: msg,
         });
       },
+      { message: msg ?? null },
     );
   }
 
@@ -417,12 +510,4 @@ export class RoomsService {
       outflowEff: r.outflow_eff,
     }));
   }
-}
-
-/** `If-Match: "3"` (quotes optional, weak prefix tolerated) → 3; absent → null. */
-export function parseIfMatch(h: string | undefined): number | null {
-  if (h === undefined) return null;
-  const m = /^(?:W\/)?"?(\d+)"?$/.exec(h.trim());
-  if (!m) throw validationFailed([issue("If-Match", "invalid", 'expected "<revision>"')]);
-  return Number(m[1]);
 }

@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { issue, validationFailed } from "./errors.ts";
 
 /** Runs `fn` in one transaction (BEGIN/COMMIT, ROLLBACK on error). */
 export async function inTx<T>(pool: Pool, fn: (c: PoolClient) => Promise<T>): Promise<T> {
@@ -33,4 +34,12 @@ export function decodeCursor<T>(c: string | undefined): T | null {
   } catch {
     return null;
   }
+}
+
+/** `If-Match: "3"` (quotes optional, weak prefix tolerated) → 3; absent → null. */
+export function parseIfMatch(h: string | undefined): number | null {
+  if (h === undefined) return null;
+  const m = /^(?:W\/)?"?(\d+)"?$/.exec(h.trim());
+  if (!m) throw validationFailed([issue("If-Match", "invalid", 'expected "<revision>"')]);
+  return Number(m[1]);
 }

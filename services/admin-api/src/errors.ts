@@ -7,6 +7,7 @@ const STATUS: Record<AdminErrorCode, number> = {
   FORBIDDEN: 403,
   NOT_FOUND: 404,
   CONFLICT: 409,
+  PRECONDITION_REQUIRED: 428,
   VALIDATION_FAILED: 422,
   PAYLOAD_TOO_LARGE: 413,
   UNSUPPORTED_MEDIA: 415,
@@ -18,6 +19,7 @@ const TITLE: Record<AdminErrorCode, string> = {
   FORBIDDEN: "Forbidden",
   NOT_FOUND: "Not found",
   CONFLICT: "Conflict",
+  PRECONDITION_REQUIRED: "Precondition required",
   VALIDATION_FAILED: "Validation failed",
   PAYLOAD_TOO_LARGE: "Payload too large",
   UNSUPPORTED_MEDIA: "Unsupported media type",
@@ -57,6 +59,8 @@ const codeForStatus = (s: number): AdminErrorCode => {
       return "NOT_FOUND";
     case 409:
       return "CONFLICT";
+    case 428:
+      return "PRECONDITION_REQUIRED";
     case 413:
       return "PAYLOAD_TOO_LARGE";
     case 415:

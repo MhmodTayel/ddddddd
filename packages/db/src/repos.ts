@@ -1,5 +1,6 @@
 import type { IntegrationRule } from "@flowgate/protocol";
 import type { Pool, PoolClient } from "pg";
+import { currentAuditContext } from "./audit-context.ts";
 import type { RoomRow } from "./snapshot.ts";
 
 /** Anything that can run a query: a Pool or a transaction's PoolClient. */
@@ -146,9 +147,18 @@ export interface IntegrationRow {
   rules: IntegrationRule[];
   queueBaseUrl: string | null;
   cookieDomain: string | null;
+  /** Recorded as `updated_by` on insert. */
+  updatedBy?: string;
 }
 
-const rowToIntegration = (x: Raw): IntegrationRow => ({
+/** A stored integration: the insertable fields plus editing metadata (migration 0005). */
+export interface IntegrationRecord extends IntegrationRow {
+  revision: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const rowToIntegration = (x: Raw): IntegrationRecord => ({
   id: x.id,
   tenantId: x.tenant_id,
   name: x.name,
@@ -157,13 +167,17 @@ const rowToIntegration = (x: Raw): IntegrationRow => ({
   rules: x.rules,
   queueBaseUrl: x.queue_base_url,
   cookieDomain: x.cookie_domain,
+  updatedBy: x.updated_by ?? undefined,
+  revision: x.revision,
+  createdAt: x.created_at,
+  updatedAt: x.updated_at,
 });
 
 export async function getIntegration(
   db: Db,
   iid: string,
   lock = false,
-): Promise<IntegrationRow | null> {
+): Promise<IntegrationRecord | null> {
   const { rows } = await db.query(
     `SELECT * FROM integration WHERE id = $1${lock ? " FOR UPDATE" : ""}`,
     [iid],
@@ -174,8 +188,8 @@ export async function getIntegration(
 /** Inserts the integration if absent. Returns true when created. */
 export async function insertIntegrationIfAbsent(db: Db, i: IntegrationRow): Promise<boolean> {
   const res = await db.query(
-    `INSERT INTO integration (id, tenant_id, name, hmac_kid, read_key_hash, rules, queue_base_url, cookie_domain)
-     VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8) ON CONFLICT (id) DO NOTHING`,
+    `INSERT INTO integration (id, tenant_id, name, hmac_kid, read_key_hash, rules, queue_base_url, cookie_domain, updated_by)
+     VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9) ON CONFLICT (id) DO NOTHING`,
     [
       i.id,
       i.tenantId,
@@ -185,9 +199,74 @@ export async function insertIntegrationIfAbsent(db: Db, i: IntegrationRow): Prom
       JSON.stringify(i.rules),
       i.queueBaseUrl,
       i.cookieDomain,
+      i.updatedBy ?? null,
     ],
   );
   return (res.rowCount ?? 0) > 0;
+}
+
+export async function listIntegrations(db: Db, tenantId: string): Promise<IntegrationRecord[]> {
+  const { rows } = await db.query("SELECT * FROM integration WHERE tenant_id = $1 ORDER BY id", [
+    tenantId,
+  ]);
+  return rows.map(rowToIntegration);
+}
+
+export interface IntegrationUpdate {
+  name?: string;
+  hmacKid?: string;
+  queueBaseUrl?: string | null;
+  cookieDomain?: string | null;
+  rules?: IntegrationRule[];
+}
+
+/**
+ * Applies an edit and bumps `revision` when `expectedRevision` still matches (null = no check).
+ * Returns the new revision, or null when the row is missing or the revision is stale.
+ */
+export async function updateIntegration(
+  db: Db,
+  iid: string,
+  patch: IntegrationUpdate,
+  actor: string,
+  expectedRevision: number | null,
+): Promise<number | null> {
+  const sets: string[] = [];
+  const args: unknown[] = [iid];
+  const add = (col: string, v: unknown, cast = "") => {
+    args.push(v);
+    sets.push(`${col} = $${args.length}${cast}`);
+  };
+  if (patch.name !== undefined) add("name", patch.name);
+  if (patch.hmacKid !== undefined) add("hmac_kid", patch.hmacKid);
+  if (patch.queueBaseUrl !== undefined) add("queue_base_url", patch.queueBaseUrl);
+  if (patch.cookieDomain !== undefined) add("cookie_domain", patch.cookieDomain);
+  if (patch.rules !== undefined) add("rules", JSON.stringify(patch.rules), "::jsonb");
+  args.push(actor);
+  sets.push(`updated_by = $${args.length}`, "updated_at = now()", "revision = revision + 1");
+  let where = "id = $1";
+  if (expectedRevision !== null) {
+    args.push(expectedRevision);
+    where += ` AND revision = $${args.length}`;
+  }
+  const res = await db.query(
+    `UPDATE integration SET ${sets.join(", ")} WHERE ${where} RETURNING revision`,
+    args,
+  );
+  return res.rows[0] ? Number(res.rows[0].revision) : null;
+}
+
+/** Replaces the config read key hash (rotation). */
+export async function setIntegrationReadKeyHash(
+  db: Db,
+  iid: string,
+  hash: string,
+  actor: string,
+): Promise<void> {
+  await db.query(
+    "UPDATE integration SET read_key_hash = $2, updated_by = $3, updated_at = now() WHERE id = $1",
+    [iid, hash, actor],
+  );
 }
 
 export async function setIntegrationRules(
@@ -353,13 +432,16 @@ export interface AuditEntry {
   entityId: string;
   before?: unknown;
   after?: unknown;
+  /** Defaults to the ambient request context (`runWithAuditContext`). */
   ip?: string | null;
+  tenantId?: string | null;
 }
 
 export async function writeAudit(db: Db, e: AuditEntry): Promise<void> {
+  const ctx = currentAuditContext();
   await db.query(
-    `INSERT INTO audit_log (actor, action, entity, entity_id, before, after, ip)
-     VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7)`,
+    `INSERT INTO audit_log (actor, action, entity, entity_id, before, after, ip, tenant_id)
+     VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8)`,
     [
       e.actor,
       e.action,
@@ -367,7 +449,8 @@ export async function writeAudit(db: Db, e: AuditEntry): Promise<void> {
       e.entityId,
       e.before === undefined ? null : JSON.stringify(e.before),
       e.after === undefined ? null : JSON.stringify(e.after),
-      e.ip ?? null,
+      e.ip ?? ctx?.ip ?? null,
+      e.tenantId ?? ctx?.tenantId ?? null,
     ],
   );
 }
@@ -391,5 +474,6 @@ export async function listAudit(
     before: x.before,
     after: x.after,
     ip: x.ip,
+    tenantId: x.tenant_id,
   }));
 }
