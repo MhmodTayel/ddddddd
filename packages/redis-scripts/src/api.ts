@@ -177,6 +177,8 @@ export interface TickParams {
   autoPreAtMs?: number | null;
   autoT0AtMs?: number | null;
   autoEndAtMs?: number | null;
+  /** Wave 6: effective AIMD outflow (per minute), persisted as the state field `dynOutflow`. Omit = unchanged. */
+  dynOutflowPerMin?: number | null;
 }
 export interface RoomStateSnapshot {
   phase: RoomPhase;
@@ -238,6 +240,7 @@ export async function tick(redis: Redis, p: TickParams): Promise<TickResult> {
       p.autoPreAtMs ?? "",
       p.autoT0AtMs ?? "",
       p.autoEndAtMs ?? "",
+      p.dynOutflowPerMin == null ? "" : String(p.dynOutflowPerMin),
     ],
   );
   if (r.status !== "OK") return fail(r);
@@ -447,3 +450,30 @@ export async function deleteRoom(redis: Redis, rid: string): Promise<void> {
 }
 
 export { FIFO_BASE };
+
+// ---------- notify-pop (wave 6; controller only) ----------
+export interface NotifyPopped {
+  qid: string;
+  /** Tazkarti user id; "" when the item expired before the pop. */
+  uid: string;
+  k: number;
+}
+
+/** Pops opt-ins with `k ≤ horizon` (at most `max` ≤ 500) from the room's notify ZSET. */
+export async function notifyPop(
+  redis: Redis,
+  p: { rid: string; horizon: number | string | bigint; max: number },
+): Promise<NotifyPopped[]> {
+  const k = roomKeys(p.rid);
+  const raw = await runScript(redis, "notify-pop", [
+    k.notify,
+    k.state,
+    typeof p.horizon === "number" ? p.horizon.toFixed(0) : String(p.horizon),
+    Math.min(500, p.max),
+  ]);
+  const out: NotifyPopped[] = [];
+  for (let i = 1; i + 2 < raw.length; i += 3) {
+    out.push({ qid: raw[i] as string, uid: raw[i + 1] as string, k: Number(raw[i + 2]) });
+  }
+  return out;
+}

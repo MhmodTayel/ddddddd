@@ -412,6 +412,9 @@ importers:
 
   services/flow-controller:
     dependencies:
+      '@flowgate/db':
+        specifier: workspace:*
+        version: link:../../packages/db
       '@flowgate/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol

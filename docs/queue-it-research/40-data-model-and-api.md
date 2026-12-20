@@ -143,7 +143,7 @@ All signed artefacts are **JWS compact, `alg: EdDSA` (Ed25519)**, with header `{
   "cohortN": 1850000,
   "admittedCohort": 412000,
   "admittedSeq": 0,
-  "rateTargetPerMin": 6000,
+  "rateTargetPerMin": 6000,     // the outflow in force: with dynamic outflow (wave 6) the effective AIMD value, not the configured start value
   "rateObservedPerMin": 5870,   // for ETA
   "usersAheadCap": null,
   "pollAfterSec": 15,           // server-directed poll interval (Queue-it parity, R4); client uses min(this, ETA/2, validity/3)

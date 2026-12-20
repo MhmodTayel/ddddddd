@@ -247,8 +247,24 @@ each qid `HGET q:{qid} uid` and `ZREM notify qid`; returns `[qid, uid, k, ...]`.
 `flowgate.visitor.notify` row per entry into `event_outbox` (PostgreSQL), so a crash after the pop loses at most
 that batch's notifications (accepted: notifications are best-effort, the queue page remains the source of truth).
 
+**notify-pop.lua as built (wave 6):** the reply is `{"OK", qid, uid, k, qid, uid, k, ...}` (a flat triple list after
+the status, not key/value pairs; `k` comes from the ZSET score, exact below 2^53). `uid` is `""` when the item
+hash is gone (the entry is still removed). The room prefix is derived from `KEYS[2]` (`…:state`) to read
+`q:{qid}`. `max` is capped at 500; the controller loops while a pop returns a full batch. TS wrapper:
+`notifyPop(redis, {rid, horizon, max})`. The controller computes the horizon outside Lua: cohort part = score at
+rank `admittedCohort + n − 1` (`ZRANGE`) while the cohort is intact, `floor((admittedCohort+n)/cohortN × 2^52)`
+when `cohortQuantile = 1`; FIFO part = `FIFO_BASE + admittedSeq + (n − cohort remaining)`; `n = floor(leadSec × perMin / 60)`;
+never below θ.
+
 ### Dynamic outflow (controller)
 
 Effective outflow is persisted in the room state hash as `dynOutflow` (per minute, decimal string) by the tick
 (new optional tick ARGV 12 `dynOutflow`, "" = unchanged). On leadership the controller reads it back; when absent,
 it starts from `outflowPerMin` clamped to `[minPerMin, maxPerMin]`.
+
+**As built:** tick ARGV 12 is `dynOutflow` (decimal string, per minute; `""`/absent = leave the field alone). The
+controller passes it on every tick of a `dynamicOutflow` room (the value that tick used) and `RoomStateDoc.rateTargetPerMin`,
+the bucket refill and cap, and `flowgate_room_outflow_target_per_min` all use that effective value. A newly
+published `outflowPerMin` (operator `PUT /outflow`) seen while leading is clamped and becomes the AIMD start; a
+new leader cannot tell a changed `outflowPerMin` from the stored one (only `dynOutflow` is persisted), so
+an outflow edit made while no one leads is picked up only by the next edit.

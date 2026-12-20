@@ -176,6 +176,8 @@ only for rooms that exist (unknown ids are counted under `rid="_unknown"`).
 | `flowgate_safetynet_inflow` | gauge | `rid` | Controller (safety-net rooms: try-pass calls over the last 60 s, the activation signal) |
 | `flowgate_safetynet_transitions_total` | counter | `rid`, `to` (`active`, `dormant`) | Controller |
 | `flowgate_try_pass_total` | counter | `rid`, `decision` (`pass`, `queue`) | Front API |
+| `flowgate_dynamic_outflow_per_min` | gauge | `rid` | Controller (wave 6; rooms with `dynamicOutflow` only: the effective AIMD outflow, also what `/state` reports as `rateTargetPerMin` and `flowgate_room_outflow_target_per_min`) |
+| `flowgate_dynamic_outflow_stale` | gauge (0/1) | `rid` | Controller (wave 6; rooms with `dynamicOutflow` only: 1 while `backend_health` is missing or older than `staleAfterSec`, AIMD holds) |
 
 Alerts (PrometheusRule in the Helm chart) implement the SLOs above: tick lag > 3 s for 30 s; effective
 outflow off target by > 15 % for 2 min; enqueue p99 > 300 ms for 5 min; any `flowgate_fail_closed_total`

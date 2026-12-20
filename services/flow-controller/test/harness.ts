@@ -1,6 +1,12 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
-import type { RoomConfigSnapshot, SafetyNetConfig } from "@flowgate/protocol";
+import { ringOf } from "@flowgate/db";
+import type {
+  DynamicOutflowConfig,
+  NotifyConfig,
+  RoomConfigSnapshot,
+  SafetyNetConfig,
+} from "@flowgate/protocol";
 import { newKeyringEntry, parseKeyring } from "@flowgate/protocol/node";
 import { RedisPool } from "@flowgate/redis-pool";
 import { deleteRoom, registerScripts, roomKeys } from "@flowgate/redis-scripts";
@@ -54,6 +60,10 @@ export interface SeedOptions {
   validitySec?: number;
   /** Makes it a `safety_net` room (starts dormant, no schedule). */
   safetyNet?: SafetyNetConfig;
+  dynamicOutflow?: DynamicOutflowConfig;
+  notify?: NotifyConfig;
+  /** `room.tazkarti_event_id` (wave 6). */
+  tazkartiEventId?: string;
 }
 
 /** Inserts a published room in PostgreSQL and its config snapshot in Redis. */
@@ -66,6 +76,12 @@ export async function seedRoom(redis: Redis, pool: pg.Pool, o: SeedOptions = {})
      VALUES ($1,'t-fc','Test','اختبار','published',$2,$3,'test',$4)`,
     [rid, outflowPerMin, tickMs, o.instance ?? "default"],
   );
+  if (o.tazkartiEventId) {
+    await pool.query("UPDATE room SET tazkarti_event_id = $2 WHERE id = $1", [
+      rid,
+      o.tazkartiEventId,
+    ]);
+  }
   const cfg: RoomConfigSnapshot = {
     v: 1,
     rid,
@@ -103,9 +119,9 @@ export async function seedRoom(redis: Redis, pool: pg.Pool, o: SeedOptions = {})
     accessRules: [],
     attestedPowDiff: null,
     access: "public",
-    dynamicOutflow: null,
+    dynamicOutflow: o.dynamicOutflow ?? null,
     concurrencyCap: null,
-    notify: { enabled: false, leadSec: 0 },
+    notify: o.notify ?? { enabled: false, leadSec: 0 },
     publishedAt: new Date().toISOString(),
   };
   await redis.set(roomKeys(rid).config, JSON.stringify(cfg));
@@ -117,6 +133,10 @@ export async function cleanupRoom(redis: Redis, pool: pg.Pool, rid: string) {
   await pool.query("DELETE FROM room_checkpoint WHERE room_id=$1", [rid]);
   await pool.query("DELETE FROM room_checkpoint_latest WHERE room_id=$1", [rid]);
   await pool.query("DELETE FROM room_secret WHERE room_id=$1", [rid]);
+  await pool.query("DELETE FROM room_stats_minute WHERE room_id=$1", [rid]);
+  await pool.query("DELETE FROM queue_item_archive WHERE room_id=$1", [rid]);
+  await pool.query("DELETE FROM queue_item_outcome WHERE room_id=$1", [rid]);
+  await pool.query("DELETE FROM event_outbox WHERE payload->'data'->>'roomId' = $1", [rid]);
   await pool.query("DELETE FROM room_config_version WHERE room_id=$1", [rid]);
   await pool.query("DELETE FROM room WHERE id=$1", [rid]);
 }
@@ -133,7 +153,7 @@ export function makeController(
     pool,
     log: pino({ level: process.env.TEST_LOG ?? "silent" }),
     stateKeyring: keyring,
-    kek: testKek,
+    kek: ringOf(testKek),
     leaseTtlMs: 1000,
     waitReplicas: 0,
     restoreSeqMargin: 1000,
