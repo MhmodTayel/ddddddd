@@ -1,0 +1,9 @@
+apiVersion: v2
+name: flowgate
+description: FlowGate, Tazkarti's virtual waiting room (front-api, flow-controller, admin-api, queue page, admin UI)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.28.0-0"
+# Platform dependencies (Valkey + Sentinel, CloudNativePG, MinIO, external-secrets, Vault, ingress controller)
+# are NOT vendored: see ../../k8s/platform/ and ../../README.md.

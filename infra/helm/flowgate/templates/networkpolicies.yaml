@@ -1,0 +1,145 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+{{- $name := .Release.Name }}
+{{- /* helper snippets as named templates would need a context dict; kept inline for readability */}}
+---
+# 1) default deny for every pod of this release
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-default-deny
+  labels:
+    {{- include "fg.labels" (dict "root" . "name" "netpol") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/part-of: flowgate, app.kubernetes.io/instance: {{ $name }}}
+  policyTypes: [Ingress, Egress]
+---
+# 2) DNS for everyone
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-allow-dns
+  labels:
+    {{- include "fg.labels" (dict "root" . "name" "netpol") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/part-of: flowgate, app.kubernetes.io/instance: {{ $name }}}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $np.dns.namespace }}}}
+          podSelector:
+            matchLabels:
+              {{- toYaml $np.dns.podLabels | nindent 14 }}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+{{- /* component policies */}}
+{{- $targets := dict "valkey" $np.valkey "postgres" $np.postgres "s3" $np.s3 }}
+{{- range $comp := list
+      (dict "name" "front-api" "enabled" $.Values.frontApi.enabled "port" $.Values.frontApi.port "from" "ingress" "to" (list "valkey" "postgres") "ext" $np.frontApiExternalEgress)
+      (dict "name" "flow-controller" "enabled" $.Values.flowController.enabled "port" $.Values.flowController.port "from" "monitoring" "to" (list "valkey" "postgres") "ext" (dict "enabled" false))
+      (dict "name" "admin-api" "enabled" $.Values.adminApi.enabled "port" $.Values.adminApi.port "from" "adminIngress" "to" (list "postgres" "valkey" "s3") "ext" $np.adminApiExternalEgress)
+      (dict "name" "queue-page" "enabled" $.Values.queuePage.enabled "port" $.Values.queuePage.port "from" "ingress" "to" (list) "ext" (dict "enabled" false))
+      (dict "name" "admin" "enabled" $.Values.admin.enabled "port" $.Values.admin.port "from" "adminIngress" "to" (list) "ext" (dict "enabled" false)) }}
+{{- if $comp.enabled }}
+{{- $from := index $np $comp.from }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-{{ $comp.name }}
+  labels:
+    {{- include "fg.labels" (dict "root" $ "name" $comp.name) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fg.selector" (dict "root" $ "name" $comp.name) | nindent 6 }}
+  policyTypes: [Ingress{{ if or $comp.to $comp.ext.enabled }}, Egress{{ end }}]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $from.namespace }}}}
+          podSelector:
+            matchLabels:
+              {{- toYaml $from.podLabels | nindent 14 }}
+        {{- if and (eq $comp.name "front-api") $.Values.cloudflared.enabled }}
+        - podSelector: {matchLabels: {app.kubernetes.io/component: cloudflared, app.kubernetes.io/instance: {{ $name }}}}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: {{ $comp.port }}}
+  {{- if or $comp.to $comp.ext.enabled }}
+  egress:
+    {{- range $t := $comp.to }}
+    {{- $tt := index $targets $t }}
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $tt.namespace }}}}
+          podSelector:
+            matchLabels:
+              {{- toYaml $tt.podLabels | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: {{ $tt.port }}}
+    {{- end }}
+    {{- if $comp.ext.enabled }}
+    - to:
+        {{- range $cidr := $comp.ext.cidrs }}
+        - ipBlock: {cidr: {{ $cidr | quote }}}
+        {{- end }}
+      ports:
+        {{- range $p := $comp.ext.ports }}
+        - {protocol: TCP, port: {{ $p }}}
+        {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- if .Values.migrate.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-migrate
+  labels:
+    {{- include "fg.labels" (dict "root" . "name" "migrate") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fg.selector" (dict "root" . "name" "migrate") | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $np.postgres.namespace }}}}
+          podSelector:
+            matchLabels:
+              {{- toYaml $np.postgres.podLabels | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: {{ $np.postgres.port }}}
+{{- end }}
+{{- if .Values.cloudflared.enabled }}
+---
+# cloudflared: outbound to Cloudflare's edge (7844 TCP/UDP, 443) and to the queue ingress controller only. No ingress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-cloudflared
+  labels:
+    {{- include "fg.labels" (dict "root" . "name" "cloudflared") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fg.selector" (dict "root" . "name" "cloudflared") | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $np.ingress.namespace }}}}
+          podSelector:
+            matchLabels:
+              {{- toYaml $np.ingress.podLabels | nindent 14 }}
+    - to:
+        - ipBlock: {cidr: 0.0.0.0/0}
+      ports:
+        - {protocol: TCP, port: 7844}
+        - {protocol: UDP, port: 7844}
+        - {protocol: TCP, port: 443}
+{{- end }}
+{{- end }}

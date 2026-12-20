@@ -1,0 +1,53 @@
+# Runs the FlowGate application images next to the local stack (infra/docker-compose.yml). Not a production topology.
+#   infra/docker/build.sh                       # builds flowgate/<image>:dev
+#   cp .env.example .env  &&  edit the keys     # `pnpm --filter @flowgate/protocol keygen` prints keyrings
+#   docker compose -f infra/docker-compose.yml -f infra/docker-compose.app.yml --env-file .env up -d
+# Front API: http://localhost:8080 · Controller: http://localhost:9100 · Queue page: http://localhost:8081
+name: flowgate
+x-service-env: &service-env # In-network endpoints override the localhost values from .env.
+  REDIS_URL: redis://valkey:6379
+  DATABASE_URL: postgres://flowgate:flowgate@postgres:5432/flowgate
+  NODE_ENV: production
+  LOG_LEVEL: info
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+services:
+  db-migrate:
+    image: flowgate/db-migrate:${TAG:-dev}
+    <<: *hardening
+    environment:
+      DATABASE_URL: postgres://flowgate:flowgate@postgres:5432/flowgate
+    depends_on: [postgres]
+    restart: "no"
+    healthcheck: { disable: true }
+  front-api:
+    image: flowgate/front-api:${TAG:-dev}
+    <<: *hardening
+    env_file: [../.env]
+    environment:
+      <<: *service-env
+      FRONT_PUBLIC_BASE_URL: http://localhost:8080
+      FRONT_TRUST_PROXY: "false"
+    ports: ["8080:8080"]
+    depends_on:
+      db-migrate: { condition: service_completed_successfully }
+      valkey: { condition: service_started }
+  flow-controller:
+    image: flowgate/flow-controller:${TAG:-dev}
+    <<: *hardening
+    env_file: [../.env]
+    environment:
+      <<: *service-env
+      CONTROLLER_ID: controller-compose-1
+    ports: ["9100:9100"]
+    depends_on:
+      db-migrate: { condition: service_completed_successfully }
+      valkey: { condition: service_started }
+  queue-page:
+    image: flowgate/queue-page:${TAG:-dev}
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    ports: ["8081:8080"]

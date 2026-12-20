@@ -1,0 +1,3 @@
+account_id = "00000000000000000000000000000000"
+zone_id    = "00000000000000000000000000000000"
+# tunnel_secret: pass via TF_VAR_tunnel_secret (never commit): export TF_VAR_tunnel_secret=$(openssl rand -base64 32)

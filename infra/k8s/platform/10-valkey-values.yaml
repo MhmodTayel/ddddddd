@@ -1,0 +1,74 @@
+# Valkey + Sentinel for the room Redis pool (ADR-0015 §3, doc 60 §1.3, ADR-0003).
+#
+# One pair = one room Redis instance: 1 primary + 1 replica in DIFFERENT failure domains, 3 Sentinels per pool
+# (each in its own domain; with only 2 domains the third voter must live elsewhere: D16).
+# Not Redis Cluster (ADR-0003). Add one release per extra pool (e.g. `valkey-mega` on reserved nodes for a mega room).
+#
+# Installation options (platform team decides; all give Sentinel failover):
+#   a) Bitnami-style `valkey` Helm chart, `architecture: replication` + `sentinel.enabled: true`  <- these values.
+#      NOTE: since Aug 2025 Bitnami's free image catalogue is restricted: mirror images into the private registry
+#      or use `global.security.allowInsecureImages` with a self-built image. Check the licence before choosing.
+#   b) A Valkey/Redis operator with a Sentinel CRD (e.g. Opstree redis-operator `RedisReplication` + `RedisSentinel`,
+#      or Hyperspike valkey-operator). Same settings apply (see `commonConfiguration`).
+#
+# IMPORTANT (app gap, see infra/README.md): the Front API / Flow Controller read a single REDIS_URL. They do
+# NOT speak the Sentinel protocol yet (`REDIS_SENTINELS` in .env.example is unused). Until ioredis `sentinels`
+# support lands, REDIS_URL must point at a Service that always routes to the CURRENT primary (an operator-provided
+# `-master` Service, or HAProxy/Envoy health-checking `role:master` in front of the pair).
+#
+# helm install valkey-default oci://<mirror>/valkey -n valkey -f 10-valkey-values.yaml
+architecture: replication
+fullnameOverride: valkey-default
+auth:
+  enabled: true
+  existingSecret: valkey-default-auth # created by ExternalSecret from Vault (platform team); key: valkey-password
+  existingSecretPasswordKey: valkey-password
+replica:
+  replicaCount: 2 # primary + 1 replica
+  persistence:
+    enabled: true
+    size: 20Gi # AOF everysec on replicas only (below); primary is memory-first
+  resources:
+    requests: { cpu: "4", memory: 16Gi }
+    limits: { memory: 16Gi } # NO cpu limit: avoids CFS throttling (doc 60 §1.3)
+  nodeSelector: { flowgate.tazkarti.com/pool: valkey }
+  tolerations:
+    - { key: flowgate.tazkarti.com/pool, operator: Equal, value: valkey, effect: NoSchedule }
+  podAntiAffinityPreset: hard # never two Valkey pods on one node
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone # D16: failure-domain label
+      whenUnsatisfiable: DoNotSchedule
+      labelSelector:
+        matchLabels: { app.kubernetes.io/name: valkey }
+  podLabels: { app.kubernetes.io/name: valkey } # selected by the FlowGate NetworkPolicies
+  priorityClassName: flowgate-data-plane
+sentinel:
+  enabled: true
+  quorum: 2
+  masterSet: flowgate-default # REDIS_SENTINEL_NAME
+  downAfterMilliseconds: 3000
+  failoverTimeout: 10000
+  automateClusterRecovery: true
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+commonConfiguration: |-
+  # Durability / safety (doc 60 §1.3)
+  min-replicas-to-write 1
+  min-replicas-max-lag 5
+  appendonly no
+  save ""
+  maxmemory-policy noeviction
+  # Hot-path friendliness
+  tcp-keepalive 30
+  timeout 0
+  latency-monitor-threshold 50
+  slowlog-log-slower-than 5000
+# AOF everysec on the REPLICA only (so the primary never blocks on fsync): configure it through the chart's
+# replica-specific configuration (e.g. `replica.configuration: |-` with `appendonly yes` / `appendfsync everysec`).
+networkPolicy:
+  enabled: true
+  allowExternal: false
+  ingressNSMatchLabels: { kubernetes.io/metadata.name: flowgate }
+metrics:
+  enabled: true

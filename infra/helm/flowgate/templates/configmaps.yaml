@@ -1,0 +1,23 @@
+{{- range $c := (include "fg.components" . | fromYamlArray) }}
+{{- $v := index $.Values $c.key }}
+{{- if $v.enabled }}
+{{- $ctx := dict "root" $ "name" $c.name "key" $c.key }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "fg.fullname" $ctx }}
+  labels:
+    {{- include "fg.labels" $ctx | nindent 4 }}
+data:
+  {{- if $c.portEnv }}
+  {{ $c.portEnv }}: {{ $v.port | quote }}
+  {{- end }}
+  {{- if ne $c.name "queue-page" }}{{ if ne $c.name "admin" }}
+  NODE_ENV: production
+  {{- end }}{{ end }}
+  {{- range $k, $val := $v.env }}
+  {{ $k }}: {{ $val | quote }}
+  {{- end }}
+{{- end }}
+{{- end }}

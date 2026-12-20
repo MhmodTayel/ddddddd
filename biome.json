@@ -7,7 +7,14 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!docs", "!**/dist", "!**/node_modules", "!**/public"]
+    "includes": [
+      "**",
+      "!docs",
+      "!**/dist",
+      "!**/node_modules",
+      "!**/public",
+      "!infra/helm/**/templates"
+    ]
   },
   "formatter": {
     "enabled": true,

@@ -1,0 +1,70 @@
+# CloudNativePG cluster for FlowGate (ADR-0003, doc 60 §1.3): primary + synchronous standby (+ optional read replica),
+# spread over failure domains, WAL archive + base backups to MinIO. Requires the CNPG operator (>= 1.25).
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: flowgate-pg
+  namespace: postgres
+spec:
+  instances: 3 # 1 primary + 1 sync standby + 1 async/read replica
+  imageName: ghcr.io/cloudnative-pg/postgresql:17 # mirror to the private registry in the DC
+  primaryUpdateStrategy: unsupervised
+  enableSuperuserAccess: false
+  postgresql:
+    parameters:
+      max_connections: "300" # front-api/controller/admin pools (pg.Pool max 10/5/..) x replicas, with headroom
+      shared_buffers: 2GB
+      wal_compression: "on"
+      log_min_duration_statement: "500"
+    synchronous: # CNPG >= 1.25: quorum sync replication, 1 sync standby
+      method: any
+      number: 1
+      dataDurability: required
+  bootstrap:
+    initdb:
+      database: flowgate
+      owner: flowgate
+      secret: { name: flowgate-pg-app } # basic-auth Secret (username/password), from Vault via ExternalSecret
+      # The schema is owned by the chart's pre-install migration Job (packages/db). A separate DDL role for it
+      # (`flowgate_migrate`) and a DML-only role for the services can be added with `managed.roles` (platform decision).
+  storage:
+    size: 100Gi
+    storageClass: fast-local # TODO(platform): local NVMe or replicated block storage in the DC
+  walStorage:
+    size: 30Gi
+    storageClass: fast-local
+  resources:
+    requests: { cpu: "4", memory: 8Gi }
+    limits: { memory: 8Gi }
+  affinity:
+    enablePodAntiAffinity: true
+    podAntiAffinityType: required
+    topologyKey: topology.kubernetes.io/zone # D16: failure-domain label
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone
+      whenUnsatisfiable: DoNotSchedule
+      labelSelector:
+        matchLabels: { cnpg.io/cluster: flowgate-pg }
+  monitoring:
+    enablePodMonitor: true
+  backup:
+    retentionPolicy: 14d
+    barmanObjectStore: # in-tree barman support; on CNPG >= 1.26 migrate to the Barman Cloud plugin
+      destinationPath: s3://flowgate-pg-backups/
+      endpointURL: http://flowgate-hl.minio.svc.cluster.local:9000
+      s3Credentials:
+        accessKeyId: { name: flowgate-pg-backup-s3, key: ACCESS_KEY_ID } # Secrets from Vault (ExternalSecret)
+        secretAccessKey: { name: flowgate-pg-backup-s3, key: SECRET_ACCESS_KEY }
+      wal: { compression: gzip, maxParallel: 4 }
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: flowgate-pg-daily
+  namespace: postgres
+spec:
+  schedule: "0 0 2 * * *" # CNPG uses 6 fields (seconds first): 02:00 daily
+  backupOwnerReference: self
+  cluster: { name: flowgate-pg }
+  method: barmanObjectStore

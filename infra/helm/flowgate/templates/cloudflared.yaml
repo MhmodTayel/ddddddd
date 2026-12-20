@@ -1,0 +1,59 @@
+{{- if .Values.cloudflared.enabled }}
+{{- $ctx := dict "root" . "name" "cloudflared" "key" "cloudflared" }}
+{{- $v := .Values.cloudflared }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fg.fullname" $ctx }}
+  labels:
+    {{- include "fg.labels" $ctx | nindent 4 }}
+spec:
+  replicas: {{ $v.replicas }}
+  selector:
+    matchLabels:
+      {{- include "fg.selector" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "fg.selector" $ctx | nindent 8 }}
+        app.kubernetes.io/part-of: flowgate
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      {{- include "fg.imagePullSecrets" . | nindent 6 }}
+      {{- include "fg.scheduling" $ctx | nindent 6 }}
+      containers:
+        - name: cloudflared
+          image: "{{ $v.image.repository }}:{{ $v.image.tag }}"
+          # Remotely-managed tunnel: hostname -> service routing is defined in Cloudflare (Terraform), not here.
+          args: ["tunnel", "--no-autoupdate", "--metrics", "0.0.0.0:2000", "run"]
+          envFrom:
+            - secretRef: {name: {{ include "fg.fullname" $ctx }}}   # TUNNEL_TOKEN
+          ports:
+            - {name: metrics, containerPort: 2000}
+          livenessProbe:
+            httpGet: {path: /ready, port: metrics}
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: {path: /ready, port: metrics}
+            periodSeconds: 5
+          securityContext:
+            {{- include "fg.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml $v.resources | nindent 12 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "fg.fullname" $ctx }}
+  labels:
+    {{- include "fg.labels" $ctx | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- include "fg.selector" $ctx | nindent 6 }}
+{{- end }}

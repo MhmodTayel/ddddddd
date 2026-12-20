@@ -7,7 +7,8 @@
   "scripts": {
     "smoke": "tsx src/smoke.ts",
     "test": "echo 'run pnpm --filter @flowgate/e2e smoke (needs the local stack)'",
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "bundle-smoke": "tsx src/bundle-smoke.ts"
   },
   "dependencies": {
     "@flowgate/connector-core": "workspace:*",

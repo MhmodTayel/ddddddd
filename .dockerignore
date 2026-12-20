@@ -1,0 +1,14 @@
+**/node_modules
+**/dist
+**/.git
+.git
+.claude
+.env
+.env.*
+!.env.example
+docs
+**/screenshots
+**/*.log
+infra/helm
+infra/k8s
+infra/cloudflare

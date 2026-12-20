@@ -1,0 +1,41 @@
+# MinIO Operator Tenant (S3-compatible object storage, doc 60 §1.3): layout assets and published layouts (ADR-0018),
+# snapshot mirror, archives, PostgreSQL backups. Needs the MinIO Operator. The code speaks the plain S3 API, so Huawei
+# OceanStor S3 is a drop-in alternative (change S3_ENDPOINT).
+apiVersion: minio.min.io/v2
+kind: Tenant
+metadata:
+  name: flowgate
+  namespace: minio
+spec:
+  image: quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z # pin; mirror to the private registry
+  imagePullPolicy: IfNotPresent
+  configuration:
+    name: flowgate-minio-env-config # Secret with config.env (MINIO_ROOT_USER/PASSWORD): from Vault via ExternalSecret
+  pools:
+    - name: pool-0
+      servers: 4
+      volumesPerServer: 2
+      volumeClaimTemplate:
+        metadata: { name: data }
+        spec:
+          accessModes: [ReadWriteOnce]
+          storageClassName: fast-local # TODO(platform)
+          resources: { requests: { storage: 200Gi } }
+      resources:
+        requests: { cpu: "1", memory: 4Gi }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone # D16
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels: { v1.min.io/tenant: flowgate }
+  buckets:
+    - name: flowgate-assets # layouts + uploaded images (admin-api writes; Cloudflare reads via the assets origin)
+    - name: flowgate-pg-backups # CNPG WAL/base backups
+  requestAutoCert: false # TLS terminated by the platform (service mesh / cert-manager): decide with the platform team
+  features:
+    bucketDNS: false
+  prometheusOperator: false
+# Public read of `flowgate-assets` (only the published/ and uploads/ prefixes, never the bucket root listing) is
+# what lets Cloudflare serve it at ASSETS_PUBLIC_BASE_URL. Prefer fronting MinIO with an ingress that exposes ONLY
+# GET on those prefixes, instead of an anonymous bucket policy, and cache it in Cloudflare (see infra/cloudflare).

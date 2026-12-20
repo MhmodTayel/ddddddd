@@ -1,0 +1,73 @@
+{{- if .Values.ingress.enabled }}
+{{- $fa := dict "root" . "name" "front-api" "key" "frontApi" }}
+{{- $qp := dict "root" . "name" "queue-page" "key" "queuePage" }}
+{{- $aa := dict "root" . "name" "admin-api" "key" "adminApi" }}
+{{- $ad := dict "root" . "name" "admin" "key" "admin" }}
+{{- if and .Values.frontApi.enabled .Values.queuePage.enabled }}
+---
+# Public hostname (queue.tazkarti.com). Internal ingress class: the origin is reachable only through Cloudflare
+# (Tunnel, or an IP allowlist + Authenticated Origin Pulls configured on the ingress controller, D17).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "fg.fullname" (dict "root" . "name" "queue") }}
+  labels:
+    {{- include "fg.labels" (dict "root" . "name" "queue") | nindent 4 }}
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "30"
+    nginx.ingress.kubernetes.io/proxy-body-size: 64k
+    {{- with .Values.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  {{- if .Values.ingress.tls.queueSecretName }}
+  tls:
+    - hosts: [{{ .Values.ingress.queueHost | quote }}]
+      secretName: {{ .Values.ingress.tls.queueSecretName }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.queueHost | quote }}
+      http:
+        paths:
+          - path: /v1
+            pathType: Prefix
+            backend: {service: {name: {{ include "fg.fullname" $fa }}, port: {name: http}}}
+          - path: /.well-known
+            pathType: Prefix
+            backend: {service: {name: {{ include "fg.fullname" $fa }}, port: {name: http}}}
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: {{ include "fg.fullname" $qp }}, port: {name: http}}}
+{{- end }}
+{{- if and .Values.adminApi.enabled .Values.admin.enabled }}
+---
+# Admin: internal ingress class ONLY. Never published through Cloudflare; NetworkPolicy also admits only that class' controller.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "fg.fullname" (dict "root" . "name" "admin") }}
+  labels:
+    {{- include "fg.labels" (dict "root" . "name" "admin") | nindent 4 }}
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 12m    # layout asset uploads
+    {{- with .Values.ingress.adminAnnotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.adminClassName }}
+  tls:
+    - hosts: [{{ .Values.ingress.adminHost | quote }}]
+      secretName: {{ .Values.ingress.tls.adminSecretName }}
+  rules:
+    - host: {{ .Values.ingress.adminHost | quote }}
+      http:
+        paths:
+          - path: /admin/v1
+            pathType: Prefix
+            backend: {service: {name: {{ include "fg.fullname" $aa }}, port: {name: http}}}
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: {{ include "fg.fullname" $ad }}, port: {name: http}}}
+{{- end }}
+{{- end }}

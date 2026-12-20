@@ -1,0 +1,40 @@
+{{- if .Values.migrate.enabled }}
+{{- $ctx := dict "root" . "name" "migrate" "key" "migrate" }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "fg.fullname" $ctx }}-{{ .Release.Revision }}
+  labels:
+    {{- include "fg.labels" $ctx | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ .Values.migrate.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migrate.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        {{- include "fg.selector" $ctx | nindent 8 }}
+        app.kubernetes.io/part-of: flowgate
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "fg.podSecurityContext" (dict "uid" 10001) | nindent 8 }}
+      {{- include "fg.imagePullSecrets" . | nindent 6 }}
+      containers:
+        - name: migrate
+          # Bundled equivalent of `pnpm --filter @flowgate/db migrate` (packages/db/dist/migrate.mjs).
+          # Idempotent and advisory-locked: safe to run on every upgrade.
+          image: {{ include "fg.image" $ctx | quote }}
+          command: ["node", "dist/main.mjs"]
+          envFrom:
+            - secretRef: {name: {{ include "fg.fullname" $ctx }}}
+          securityContext:
+            {{- include "fg.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.migrate.resources | nindent 12 }}
+{{- end }}

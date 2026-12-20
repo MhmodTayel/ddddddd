@@ -1,0 +1,44 @@
+# Namespaces. `kubernetes.io/metadata.name` (set automatically) is what the chart's NetworkPolicies select on.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: flowgate
+  labels:
+    pod-security.kubernetes.io/enforce: restricted # the chart's pods comply (non-root, seccomp, no caps)
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: valkey
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: postgres
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: minio
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+---
+# Data-plane node pool convention (doc 60 §1.2, no node autoscaling on-prem):
+#   kubectl label node <n> flowgate.tazkarti.com/pool=data-plane
+#   kubectl taint node <n> flowgate.tazkarti.com/pool=data-plane:NoSchedule
+# Valkey nodes are a separate pool (dedicated nodes, no CPU limits, anti-affinity by failure domain):
+#   kubectl label node <n> flowgate.tazkarti.com/pool=valkey ; taint likewise.
+# Failure-domain label (D16 OPEN): the manifests use topology.kubernetes.io/zone. If racks/halls are labelled
+# differently (e.g. topology.tazkarti.com/rack), change `global.topologyKey` in the chart and the keys below.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: flowgate-data-plane
+value: 100000
+globalDefault: false
+description: "FlowGate Front API / Flow Controller: must not be evicted by batch work during an on-sale."

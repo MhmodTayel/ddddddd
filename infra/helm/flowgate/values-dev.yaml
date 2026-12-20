@@ -1,0 +1,48 @@
+# Development / staging overlay: small, no pre-provisioned pool, relaxed spreading.
+global:
+  imageRegistry: registry.tazkarti.local/flowgate
+  imageTag: dev
+  topologySpreadPolicy: ScheduleAnyway
+  dataPlane: { enabled: false }
+
+externalSecrets:
+  vaultPathPrefix: flowgate/dev
+
+ingress:
+  queueHost: queue.dev.tazkarti.internal
+  adminHost: flowgate-admin.dev.tazkarti.internal
+  tls: { queueSecretName: "", adminSecretName: "" }
+
+frontApi:
+  replicas: 1
+  autoscaling: { enabled: false }
+  pdb: null
+  resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { memory: 512Mi } }
+  env:
+    FRONT_PUBLIC_BASE_URL: https://queue.dev.tazkarti.internal
+    FRONT_CORS_ORIGINS: https://flowgate-admin.dev.tazkarti.internal
+    LOG_LEVEL: debug
+
+flowController:
+  replicas: 2 # still 2: exercises lease takeover
+  pdb: null
+  resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 256Mi } }
+  env: { REDIS_WAIT_REPLICAS: "0", LOG_LEVEL: debug }
+
+adminApi:
+  replicas: 1
+  pdb: null
+  resources: { requests: { cpu: 50m, memory: 192Mi }, limits: { memory: 512Mi } }
+  env:
+    ADMIN_AUTH_MODE: oidc
+    ADMIN_CORS_ORIGINS: https://flowgate-admin.dev.tazkarti.internal
+    ASSETS_PUBLIC_BASE_URL: https://assets.queue.dev.tazkarti.internal
+    S3_ENDPOINT: http://minio.minio.svc.cluster.local:9000
+    LOG_LEVEL: debug
+
+queuePage: { replicas: 1, pdb: null }
+admin: { replicas: 1, pdb: null }
+
+networkPolicy:
+  frontApiExternalEgress: { enabled: true, cidrs: ["0.0.0.0/0"], ports: [443] }
+  adminApiExternalEgress: { enabled: true, cidrs: ["0.0.0.0/0"], ports: [443] }
