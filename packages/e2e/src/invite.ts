@@ -7,7 +7,7 @@
  * Invite hashes are written straight into the room's Redis `invites` set (admin-api builds that path).
  */
 import { createHmac, createPublicKey, type KeyObject } from "node:crypto";
-import { makePool, migrate, republishRoom } from "@flowgate/db";
+import { INVITES_LOADED, makePool, migrate, republishRoom } from "@flowgate/db";
 import {
   b64uEncode,
   type EnqueueResponse,
@@ -149,7 +149,9 @@ async function main() {
   const c3 = await enqueue({ code: "PRE-0002" });
   check(c3.status === 201, `third enqueue ${c3.status} ${c3.text}`);
   tickets.push(c3.body);
-  check((await redis.scard(k.invites)) === 1, "one unused invite left");
+  // The publish rebuild adds the INVITES_LOADED marker (review #118); count real invites only.
+  const left = (await redis.smembers(k.invites)).filter((m) => m !== INVITES_LOADED);
+  check(left.length === 1, `one unused invite left (got ${left.length})`);
   ok("third visitor admitted to the pre-queue; 1 unused invite remains");
 
   // Wait for T0 and for all three to be eligible (redeem answers NOT_YET_ELIGIBLE before that).

@@ -396,3 +396,16 @@ Merged the admin-API wave 6 work (real validation for the wave 6 room fields, in
 | 120 | RabbitMQ 4 quorum queues did not count AMQP 0-9-1 requeues toward `x-delivery-limit` on the local 4.4.2 broker (builder observed > 1,800 redeliveries) | note | The bridge enforces 5 redeliveries from `x-acquired-count`; `x-delivery-limit` stays as a safety net. Verify on Tazkarti's broker version |
 | 121 | `order.completed` without `flowgateQid` or `userId` cannot be applied (anonymous visitors' qids are not derivable) | note | Messages without a room reference or identity go to the DLX. Tazkarti must send `flowgateQid` for anonymous checkouts (integration guide to say so in wave 7) |
 | 122 | Helm changes for event-bridge could not be rendered (`helm` is not installed here) | go-live gate | `helm lint`/`template` in CI or on the cluster |
+
+## Wave 6 review: flow controller (architect) — 2026-12-20
+
+Merged AIMD dynamic outflow (shared health cache read off the tick path, steps in Redis time, persisted as `dynOutflow`), the notification sweep (`notify-pop.lua` → `flowgate.visitor.notify` outbox rows), `flowgate.room.phase_changed` events, the per-minute stats writer (`room_stats_minute` + `flowgate.room.stats.minute`), archiving of ended rooms into `queue_item_archive`, and the KEK keyring with a `rekey` tool (runbook F11). Architect rerun after merging all wave 6 back-end branches: redis-scripts 84, db 47, flow-controller 51, front-api 111, event-bridge 27, admin-api 132 tests; e2e smoke 15/15, safetynet 13/13, invite 16/16, browser 9/9.
+
+| # | Finding | Severity | Resolution |
+|---|---------|----------|------------|
+| 123 | The invite e2e counted the `invites` set with `SCARD`, which includes the admin-api `!loaded` marker (#118) | minor | **Fixed**: the suite counts real invites only (`INVITES_LOADED` exported from `@flowgate/db`) |
+| 124 | Items rebuilt at redeem (#81) have no `enqAt`, so they are skipped by the archive and wait-time stats | minor | Open → wave 7: pass the ticket's enqueue time into the rebuild |
+| 125 | An item that expires from Redis before the 10-minute archive grace is lost from `queue_item_archive` | minor | Open → wave 7: admin validation `itemTtlSec ≥ queueNumberValiditySec + archive grace`, documented |
+| 126 | A `PUT /outflow` made while no controller leads is picked up only at the next edit (only `dynOutflow` is persisted) | minor | Open → wave 7: persist the published `outflowPerMin` alongside `dynOutflow` so a new leader can detect the change |
+| 127 | Controller tests and other suites leave published rooms in the shared dev DB (257 archived again today), and every local controller leads them all | minor (dev hygiene) | Open → wave 7: test harnesses archive their rooms on cleanup; `pnpm dev:clean` script |
+| 128 | `notify-pop.lua` replies with `{"OK", qid, uid, k, …}`; phase-event ids include `updatedAt` so a second pause/resume in one epoch is not swallowed | note | Accepted; SPEC updated by the builder |

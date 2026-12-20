@@ -20,6 +20,9 @@ export interface RoomGauges {
   safetyNetActive: number | null;
   /** Safety-net rooms only: try-pass inflow over the last window (as seen by the last tick). */
   safetyNetInflow: number | null;
+  /** Dynamic-outflow rooms only (wave 6): the effective AIMD value, and 1 while health is stale. */
+  dynamicOutflowPerMin: number | null;
+  dynamicOutflowStale: number | null;
 }
 
 const EMPTY: RoomGauges = {
@@ -34,6 +37,8 @@ const EMPTY: RoomGauges = {
   phase: "unknown",
   safetyNetActive: null,
   safetyNetInflow: null,
+  dynamicOutflowPerMin: null,
+  dynamicOutflowStale: null,
 };
 
 const esc = (s: string) => s.replace(/[\\"\n]/g, (c) => (c === "\n" ? "\\n" : `\\${c}`));
@@ -189,6 +194,22 @@ export class Metrics {
     );
     for (const t of this.safetyTransitions.values())
       out.push(`flowgate_safetynet_transitions_total${lbl({ rid: t.rid, to: t.to })} ${t.n}`);
+    head(
+      "flowgate_dynamic_outflow_per_min",
+      "Dynamic-outflow rooms: the effective (AIMD) outflow per minute",
+      "gauge",
+    );
+    for (const [rid, g] of this.rooms)
+      if (g.leading && g.dynamicOutflowPerMin !== null)
+        out.push(`flowgate_dynamic_outflow_per_min${lbl({ rid })} ${g.dynamicOutflowPerMin}`);
+    head(
+      "flowgate_dynamic_outflow_stale",
+      "Dynamic-outflow rooms: 1 while checkout health is missing or older than staleAfterSec (AIMD holds)",
+      "gauge",
+    );
+    for (const [rid, g] of this.rooms)
+      if (g.leading && g.dynamicOutflowStale !== null)
+        out.push(`flowgate_dynamic_outflow_stale${lbl({ rid })} ${g.dynamicOutflowStale}`);
     head("flowgate_controller_leading", "1 while this replica leads the room", "gauge");
     for (const [rid, g] of this.rooms)
       out.push(`flowgate_controller_leading${lbl({ rid })} ${g.leading ? 1 : 0}`);

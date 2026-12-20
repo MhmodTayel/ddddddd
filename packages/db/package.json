@@ -11,6 +11,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "migrate": "tsx scripts/migrate.ts",
     "seed:dev": "tsx scripts/seed-dev.ts",
+    "rekey": "tsx scripts/rekey.ts",
     "build": "node ../../scripts/bundle.mjs scripts/migrate.ts dist/migrate.mjs"
   },
   "dependencies": {

@@ -181,6 +181,8 @@ only for rooms that exist (unknown ids are counted under `rid="_unknown"`).
 | `flowgate_outbox_published_total` | counter | — | Event Bridge (rows relayed from `event_outbox` to exchange `flowgate`) |
 | `flowgate_outbox_lag_seconds` | gauge | — | Event Bridge (age of the oldest unsent `event_outbox` row; 0 when empty) |
 | `flowgate_outbox_errors_total` | counter | — | Event Bridge (failed relay attempts: broker or PostgreSQL errors) |
+| `flowgate_dynamic_outflow_per_min` | gauge | `rid` | Controller (wave 6; rooms with `dynamicOutflow` only: the effective AIMD outflow, also what `/state` reports as `rateTargetPerMin` and `flowgate_room_outflow_target_per_min`) |
+| `flowgate_dynamic_outflow_stale` | gauge (0/1) | `rid` | Controller (wave 6; rooms with `dynamicOutflow` only: 1 while `backend_health` is missing or older than `staleAfterSec`, AIMD holds) |
 
 Alerts (PrometheusRule in the Helm chart) implement the SLOs above: tick lag > 3 s for 30 s; effective
 outflow off target by > 15 % for 2 min; enqueue p99 > 300 ms for 5 min; any `flowgate_fail_closed_total`

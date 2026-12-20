@@ -1,7 +1,8 @@
 -- tick.lua: controller tick (fenced). See SPEC.md.
 -- KEYS: state, lease, thetalog, bucket, cohort, seq
 -- ARGV: controllerId, epoch, advanceN, refillTokens, bucketCap, ratePerMs, phaseCmd, maxLogEntries,
---       [autoPreAtMs, autoT0AtMs, autoEndAtMs]  (wave 2, optional, "" = off)
+--       [autoPreAtMs, autoT0AtMs, autoEndAtMs]  (wave 2, optional, "" = off),
+--       [dynOutflow]  (wave 6, optional: effective AIMD outflow per minute, persisted in the state hash; "" = unchanged)
 local FIFO_BASE = 4503599627370496
 
 local function fmt(n)
@@ -153,6 +154,9 @@ local tokens = math.min(tonumber(ARGV[5]), (tonumber(bk[1]) or 0) + tonumber(ARG
 local tokStr = string.format("%.6f", tokens)
 redis.call("HSET", KEYS[4], "tokens", tokStr, "cap", ARGV[5], "refilledAt", fmt(now), "ratePerMs", ARGV[6])
 
+if ARGV[12] and ARGV[12] ~= "" then
+  redis.call("HSET", KEYS[1], "dynOutflow", ARGV[12])
+end
 redis.call("HSET", KEYS[1], "updatedAt", fmt(now))
 redis.call("HINCRBY", KEYS[1], "sv", 1)
 local out = { "OK" }

@@ -14,6 +14,7 @@
     "build": "node ../../scripts/bundle.mjs src/main.ts --lua"
   },
   "dependencies": {
+    "@flowgate/db": "workspace:*",
     "@flowgate/protocol": "workspace:*",
     "@flowgate/redis-pool": "workspace:*",
     "@flowgate/redis-scripts": "workspace:*",

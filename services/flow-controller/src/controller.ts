@@ -5,6 +5,8 @@ import type pg from "pg";
 import type { Logger } from "pino";
 import { PgCheckpointStore } from "./checkpoint.ts";
 import type { ControllerConfig } from "./config.ts";
+import { HealthCache } from "./dynamicOutflow.ts";
+import { OutboxWriter } from "./events.ts";
 import { Metrics } from "./metrics.ts";
 import { RoomRunner } from "./roomRunner.ts";
 
@@ -26,12 +28,16 @@ export class Controller {
   readonly metrics = new Metrics();
   private readonly runners = new Map<string, RoomRunner>();
   private readonly store: PgCheckpointStore;
+  private readonly health: HealthCache;
+  readonly outbox: OutboxWriter;
   private subs: Redis[] = [];
   private timers: NodeJS.Timeout[] = [];
   private stopped = false;
 
   constructor(private readonly o: ControllerOptions) {
     this.store = new PgCheckpointStore(o.pool);
+    this.health = new HealthCache(o.pool, o.log, o.healthTtlMs ?? 5000);
+    this.outbox = new OutboxWriter(o.pool, o.log);
   }
 
   get controllerId(): string {
@@ -103,6 +109,11 @@ export class Controller {
       pool: this.o.pool,
       kek: this.o.kek,
       store: this.store,
+      health: this.health,
+      outbox: this.outbox,
+      queuePageUrl: this.o.queuePageUrl ?? "http://localhost:5173",
+      archiveAfterMs: this.o.archiveAfterMs ?? 600_000,
+      statsMinuteMs: this.o.statsMinuteMs ?? 60_000,
       metrics: this.metrics,
       log: this.o.log,
       stateKeyring: this.o.stateKeyring,

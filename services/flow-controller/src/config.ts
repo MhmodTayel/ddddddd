@@ -1,3 +1,4 @@
+import { type KekRing, loadKekRing } from "@flowgate/db";
 import { b64uDecode } from "@flowgate/protocol";
 import { type Keyring, parseKeyring } from "@flowgate/protocol/node";
 import { parseRedisInstances, type RedisInstances } from "@flowgate/redis-pool";
@@ -13,8 +14,16 @@ export interface ControllerConfig {
   /** `REDIS_WAIT_REPLICAS`: applied to each instance a room runs on. */
   waitReplicas: number;
   stateKeyring: Keyring;
-  /** Key-encryption key for room secrets in PostgreSQL (`FLOWGATE_KEK`, `FLOWGATE_KEK_ID`). */
-  kek: Kek;
+  /** KEK keyring for room secrets in PostgreSQL (`FLOWGATE_KEKS`, or legacy `FLOWGATE_KEK` + `FLOWGATE_KEK_ID`). */
+  kek: KekRing;
+  /** Queue page origin or template (`CONTROLLER_QUEUE_PAGE_URL`); `resumeUrl` = `<origin>/r/<rid>`, or the template with `{rid}` replaced. */
+  queuePageUrl?: string;
+  /** How long a room stays in `post` before its items are archived to PostgreSQL (default 10 min). */
+  archiveAfterMs?: number;
+  /** `backend_health` cache lifetime (≤ 5000, the default; only tests shrink it). */
+  healthTtlMs?: number;
+  /** Length of a stats "minute" (60000; only tests shrink it). */
+  statsMinuteMs?: number;
   restoreSeqMargin: number;
   discoveryIntervalMs: number;
   configRefreshMs: number;
@@ -63,7 +72,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ControllerConf
     leaseTtlMs: int(env.CONTROLLER_LEASE_TTL_MS, 3000),
     waitReplicas: int(env.REDIS_WAIT_REPLICAS, 0),
     stateKeyring: parseKeyring(env.FLOWGATE_KEYS_STATE, "FLOWGATE_KEYS_STATE"),
-    kek: loadKek(env),
+    kek: loadKekRing(env),
+    queuePageUrl: env.CONTROLLER_QUEUE_PAGE_URL ?? "http://localhost:5173",
+    archiveAfterMs: int(env.CONTROLLER_ARCHIVE_AFTER_MS, 600_000),
     restoreSeqMargin: int(env.CONTROLLER_RESTORE_SEQ_MARGIN, 100_000),
     discoveryIntervalMs: 5000,
     configRefreshMs: 5000,

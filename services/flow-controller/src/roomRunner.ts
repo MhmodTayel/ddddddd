@@ -1,4 +1,9 @@
-import type { RoomConfigSnapshot, RoomPhase, RoomStateDoc } from "@flowgate/protocol";
+import type {
+  RoomConfigSnapshot,
+  RoomPhase,
+  RoomPhaseChangedEvent,
+  RoomStateDoc,
+} from "@flowgate/protocol";
 import { type Keyring, signState } from "@flowgate/protocol/node";
 import {
   acquireLease,
@@ -14,10 +19,15 @@ import {
 import type { Redis } from "ioredis";
 import type pg from "pg";
 import type { Logger } from "pino";
+import { archiveRoomItems } from "./archive.ts";
 import type { CheckpointStore } from "./checkpoint.ts";
 import { computeTick, ewmaRate, FlowTracker } from "./computeTick.ts";
+import { aimdStep, clampOutflow, type HealthCache, isStale } from "./dynamicOutflow.ts";
+import { envelope, eventId, type OutboxWriter } from "./events.ts";
 import type { Metrics } from "./metrics.ts";
-import { ensureRevealKey, type Kek, restoreConfigIfMissing } from "./roomSecrets.ts";
+import { type NotifyView, sweepNotify } from "./notify.ts";
+import { ensureRevealKey, type KekRing, restoreConfigIfMissing } from "./roomSecrets.ts";
+import { closeMinute, type MinuteGauges, minuteOf } from "./stats.ts";
 
 export interface RunnerOptions {
   controllerId: string;
@@ -26,8 +36,18 @@ export interface RunnerOptions {
   /** Name of that instance (metrics label, logs). */
   instance: string;
   pool: pg.Pool;
-  kek: Kek;
+  kek: KekRing;
   store: CheckpointStore;
+  /** Shared `backend_health` reader (≤ 1 query per 5 s for all rooms). */
+  health: HealthCache;
+  /** Domain events (`event_outbox`). */
+  outbox: OutboxWriter;
+  /** `CONTROLLER_QUEUE_PAGE_URL`. */
+  queuePageUrl: string;
+  /** Time in `post` before the room's items are archived. */
+  archiveAfterMs: number;
+  /** Length of a stats "minute" (60000; only tests shrink it). */
+  statsMinuteMs: number;
   metrics: Metrics;
   log: Logger;
   stateKeyring: Keyring;
@@ -126,6 +146,25 @@ export class RoomRunner {
   private lastTickPhase: RoomPhase | null = null;
   private endMarked = false;
 
+  // wave 6: dynamic outflow (AIMD)
+  private dynOutflow: number | null = null;
+  private lastAimdAt: number | null = null;
+  // wave 6: domain events / notifications / stats / archive
+  /** Last phase written to the outbox by this leader; undefined = read it from the state hash first. */
+  private lastEmittedPhase: RoomPhase | null | undefined = undefined;
+  private createdThisSetup = false;
+  private tazkartiId: { v: string | null; at: number } | null = null;
+  private lastNotifyAt = 0;
+  private notifyBusy = false;
+  private statsMinute: number | null = null;
+  private minuteGauges: MinuteGauges | null = null;
+  private statsJobs: { minuteMs: number; gauges: MinuteGauges; seq: number }[] = [];
+  private statsBusy = false;
+  private archived = false;
+  private archiving = false;
+  private postAt: number | null = null;
+  private postAtLookup = false;
+
   constructor(
     readonly rid: string,
     private readonly o: RunnerOptions,
@@ -159,6 +198,7 @@ export class RoomRunner {
     this.term++;
     this.hold.wake?.();
     while (this.looping || this.leaseBusy) await new Promise((r) => setTimeout(r, 10));
+    await this.o.outbox.flush().catch(() => undefined);
     this.o.metrics.removeRoom(this.rid);
   }
 
@@ -167,12 +207,74 @@ export class RoomRunner {
       const raw = await this.o.redis.get(roomKeys(this.rid).config);
       const c = parseRoomConfig(this.rid, raw);
       if (c) {
-        this.config = c;
+        this.applyConfig(c);
         this.tracker.setValidityMs(c.queueNumberValiditySec * 1000);
       }
     } catch (err) {
       this.o.log.warn({ rid: this.rid, err }, "room config unreadable; keeping the previous one");
     }
+  }
+
+  /**
+   * Installs a new config snapshot. With dynamic outflow, a newly published `outflowPerMin` (operator
+   * `PUT /outflow`) is clamped into [min, max] and becomes the new AIMD starting point; a changed range
+   * only clamps the current value.
+   */
+  private applyConfig(c: RoomConfigSnapshot): void {
+    const prev = this.config;
+    this.config = c;
+    const d = c.dynamicOutflow;
+    if (!d) {
+      this.dynOutflow = null;
+      this.lastAimdAt = null;
+      return;
+    }
+    if (prev && prev.outflowPerMin !== c.outflowPerMin) {
+      this.dynOutflow = clampOutflow(c.outflowPerMin, d);
+      this.lastAimdAt = null;
+    } else if (this.dynOutflow !== null) {
+      this.dynOutflow = clampOutflow(this.dynOutflow, d);
+    }
+  }
+
+  /** The outflow (per minute) the tick, the bucket, `/state` and the metrics use right now. */
+  private outflowNow(cfg: RoomConfigSnapshot): number {
+    const d = cfg.dynamicOutflow;
+    if (!d) return cfg.outflowPerMin;
+    return this.dynOutflow ?? clampOutflow(cfg.outflowPerMin, d);
+  }
+
+  /** One AIMD step every `stepSec` of Redis time while the queue runs; stale health holds. */
+  private aimdMaybeStep(cfg: RoomConfigSnapshot, s: RoomStateSnapshot): void {
+    const d = cfg.dynamicOutflow;
+    if (!d) return;
+    const cur = this.outflowNow(cfg);
+    this.dynOutflow = cur;
+    const health = this.o.health.peek(d.backend);
+    const stale = isStale(d, health);
+    this.o.metrics.updateRoom(this.rid, {
+      dynamicOutflowPerMin: cur,
+      dynamicOutflowStale: stale ? 1 : 0,
+    });
+    if (s.phase !== "queue") {
+      this.lastAimdAt = null; // paused/pre: the next step is a full stepSec after resuming
+      return;
+    }
+    if (this.lastAimdAt === null) {
+      this.lastAimdAt = s.updatedAt;
+      return;
+    }
+    if (s.updatedAt - this.lastAimdAt < d.stepSec * 1000) return;
+    this.lastAimdAt = s.updatedAt;
+    const r = aimdStep(cur, d, health);
+    this.dynOutflow = r.value;
+    if (r.action !== "stale" && r.action !== "hold") {
+      this.o.log.info(
+        { rid: this.rid, action: r.action, from: cur, to: r.value, p95: health?.p95Ms },
+        "dynamic outflow adjusted",
+      );
+    }
+    this.o.metrics.updateRoom(this.rid, { dynamicOutflowPerMin: r.value });
   }
 
   // ---------- lease ----------
@@ -274,7 +376,9 @@ export class RoomRunner {
     }
     const { redis, log } = this.o;
     const keys = roomKeys(this.rid);
+    this.createdThisSetup = false;
     if (!(await redis.exists(keys.state))) {
+      this.createdThisSetup = true;
       // PostgreSQL errors propagate: without knowing about a checkpoint we must not create an empty room.
       const cp = await this.o.store.latest(this.rid);
       const cap = (cfg.outflowPerMin / 60) * cfg.bucketBurstSec;
@@ -316,6 +420,47 @@ export class RoomRunner {
     this.ready = true;
   }
 
+  /**
+   * On every takeover: read back what the previous leader persisted (`dynOutflow`, `archivedAt`), the
+   * phase baseline for phase events, and the stats baseline. Failures fall back to safe defaults.
+   */
+  private async initLeaderState(_term: number): Promise<void> {
+    const { redis, log } = this.o;
+    const cfg = this.config;
+    const keys = roomKeys(this.rid);
+    this.lastAimdAt = null;
+    this.lastEmittedPhase = undefined;
+    this.statsMinute = null;
+    this.minuteGauges = null;
+    this.statsJobs = [];
+    this.postAt = null;
+    this.postAtLookup = false;
+    try {
+      const [dyn, phase, archivedAt] = await Promise.all([
+        redis.hget(keys.state, "dynOutflow"),
+        redis.hget(keys.state, "phase"),
+        redis.hget(keys.state, "archivedAt"),
+      ]);
+      const d = cfg?.dynamicOutflow;
+      if (cfg && d) {
+        const v = Number(dyn);
+        this.dynOutflow =
+          dyn !== null && Number.isFinite(v) && v > 0
+            ? clampOutflow(v, d)
+            : clampOutflow(cfg.outflowPerMin, d);
+      } else {
+        this.dynOutflow = null;
+      }
+      this.archived = !!archivedAt;
+      this.lastEmittedPhase = this.createdThisSetup ? null : ((phase as RoomPhase | null) ?? null);
+      this.createdThisSetup = false;
+    } catch (err) {
+      log.warn({ rid: this.rid, err }, "could not read back leader state; using defaults");
+      if (cfg?.dynamicOutflow)
+        this.dynOutflow = clampOutflow(cfg.outflowPerMin, cfg.dynamicOutflow);
+    }
+  }
+
   private resetCounters(): void {
     this.prev = null;
     this.accAdvanceDtMs = 0;
@@ -329,6 +474,7 @@ export class RoomRunner {
     this.looping = true;
     try {
       this.resetCounters();
+      await this.initLeaderState(term);
       let nextAt = Date.now();
       while (!this.stopped && term === this.term && this.ready) {
         const cfg = this.config;
@@ -372,11 +518,12 @@ export class RoomRunner {
       if (net === "stop") return;
       const adv = this.accAdvanceDtMs;
       const sum = this.tracker.summary(this.prev?.updatedAt ?? 0);
+      const outflow = this.outflowNow(cfg);
       const t = computeTick({
         advanceDtMs: adv,
         refillDtMs: this.accRefillDtMs,
         tickMs: cfg.tickMs,
-        outflowPerMin: cfg.outflowPerMin,
+        outflowPerMin: outflow,
         bucketBurstSec: cfg.bucketBurstSec,
         carry: this.carry,
         noShow: cfg.noShow,
@@ -396,6 +543,7 @@ export class RoomRunner {
           autoPreAtMs: isoToMs(cfg.prequeueStartAt),
           autoT0AtMs: isoToMs(cfg.startAt),
           autoEndAtMs: isoToMs(cfg.endAt),
+          dynOutflowPerMin: cfg.dynamicOutflow ? outflow : null,
         }),
       );
       if (!res.ok) {
@@ -415,20 +563,25 @@ export class RoomRunner {
       this.accAdvanceDtMs = 0;
       this.accRefillDtMs = 0;
       const prevTheta = this.prev?.theta ?? res.state.theta;
-      this.absorb(res.state, cfg);
+      this.absorb(res.state, outflow);
+      this.observePhase(res.state, epoch);
+      this.aimdMaybeStep(cfg, res.state);
+      const nowOutflow = this.outflowNow(cfg);
       const win = this.tracker.summary(res.state.updatedAt);
-      await this.publish(res.state, res.seq, cfg);
+      await this.publish(res.state, res.seq, cfg, nowOutflow);
       if (res.state.theta > prevTheta) await this.waitReplicas();
       this.maybeCheckpoint(res.state, res.seq);
       this.lastTickPhase = res.state.phase;
       if (res.state.phase === "post") this.markEnded();
+      const waiting = Math.max(
+        0,
+        res.state.cohortN - res.state.admittedCohort + (res.seq - res.state.admittedSeq),
+      );
+      this.afterTick(cfg, res.state, res.seq, nowOutflow, waiting);
       metrics.updateRoom(this.rid, {
         theta: res.state.theta,
-        waiting: Math.max(
-          0,
-          res.state.cohortN - res.state.admittedCohort + (res.seq - res.state.admittedSeq),
-        ),
-        outflowTargetPerMin: cfg.outflowPerMin,
+        waiting,
+        outflowTargetPerMin: nowOutflow,
         outflowEffectivePerMin: Math.round(this.effectivePerMin * 100) / 100,
         noshowRatio:
           win.windowTarget > 0
@@ -504,8 +657,215 @@ export class RoomRunner {
     }
   }
 
+  // ---------- wave 6: domain events, notifications, stats, archive ----------
+
+  /** `room.tazkarti_event_id`, cached for a minute (it only changes when the room is edited). */
+  private async tazkartiEventId(): Promise<string | null> {
+    const c = this.tazkartiId;
+    if (c && Date.now() - c.at < 60_000) return c.v;
+    const r = await this.o.pool.query<{ tazkarti_event_id: string | null }>(
+      "SELECT tazkarti_event_id FROM room WHERE id = $1",
+      [this.rid],
+    );
+    const v = r.rows[0]?.tazkarti_event_id ?? null;
+    this.tazkartiId = { v, at: Date.now() };
+    return v;
+  }
+
+  /** Writes `flowgate.room.phase_changed` once per transition this leader observes (id is deterministic). */
+  private observePhase(s: RoomStateSnapshot, epoch: number): void {
+    const from = this.lastEmittedPhase;
+    const to = s.phase;
+    if (from === undefined) {
+      this.lastEmittedPhase = to; // takeover: the previous leader already announced this phase
+      return;
+    }
+    if (from === to) return;
+    this.lastEmittedPhase = to;
+    if (to === "post") this.postAt = s.updatedAt;
+    void this.emitPhaseChanged(from, to, s.updatedAt, epoch, s.t0At);
+  }
+
+  private async emitPhaseChanged(
+    from: RoomPhase | null,
+    to: RoomPhase,
+    atMs: number,
+    epoch: number,
+    t0At: number,
+  ): Promise<void> {
+    let tid: string | null = null;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        tid = await this.tazkartiEventId();
+        break;
+      } catch (err) {
+        if (attempt >= 5) {
+          this.o.log.error(
+            { rid: this.rid, err },
+            "room.tazkarti_event_id unreadable; emitting phase_changed with null",
+          );
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
+      }
+    }
+    const env: RoomPhaseChangedEvent = envelope(
+      eventId(`phase|${this.rid}|${epoch}|${to}|${t0At}|${atMs}`),
+      "flowgate.room.phase_changed",
+      atMs,
+      { roomId: this.rid, from, to, tazkartiEventId: tid },
+    );
+    this.o.outbox.add({ routingKey: "flowgate.room.phase_changed", envelope: env });
+    await this.o.outbox.flush();
+    this.o.log.info({ rid: this.rid, from, to, epoch }, "phase changed");
+  }
+
+  private afterTick(
+    cfg: RoomConfigSnapshot,
+    s: RoomStateSnapshot,
+    seq: number,
+    outflow: number,
+    waiting: number,
+  ): void {
+    this.observeMinute(s, seq, outflow, waiting);
+    this.maybeNotify(cfg, { state: s, seq }, outflow);
+    this.maybeArchive(s);
+    if (this.o.outbox.pending > 0) void this.o.outbox.flush();
+  }
+
+  /** Per-minute stats (runbook F17): closes finished minutes in the background, never on the tick path. */
+  private observeMinute(s: RoomStateSnapshot, seq: number, outflow: number, waiting: number): void {
+    const len = this.o.statsMinuteMs;
+    const m = minuteOf(s.updatedAt, len);
+    if (this.statsMinute === null) {
+      this.statsMinute = m;
+    } else if (m > this.statsMinute) {
+      const first = Math.max(this.statsMinute, m - 10 * len);
+      if (this.minuteGauges) {
+        for (let mm = first; mm < m; mm += len) {
+          this.statsJobs.push({ minuteMs: mm, gauges: this.minuteGauges, seq });
+        }
+      }
+      this.statsMinute = m;
+    }
+    this.minuteGauges = {
+      queueSize: waiting,
+      theta: s.theta,
+      outflowTargetPerMin: outflow,
+      outflowEffectivePerMin: Math.round(this.effectivePerMin * 100) / 100,
+    };
+    if (this.statsJobs.length > 0) void this.drainStats();
+  }
+
+  private async drainStats(): Promise<void> {
+    if (this.statsBusy) return;
+    this.statsBusy = true;
+    try {
+      while (this.statsJobs.length > 0) {
+        const job = this.statsJobs[0];
+        if (!job) break;
+        const zc = await this.o.redis.zcard(roomKeys(this.rid).cohort);
+        const ev = await closeMinute({
+          pool: this.o.pool,
+          redis: this.o.redis,
+          rid: this.rid,
+          minuteMs: job.minuteMs,
+          lengthMs: this.o.statsMinuteMs,
+          totalEnqueued: zc + job.seq,
+          gauges: job.gauges,
+        });
+        this.statsJobs.shift();
+        if (ev) {
+          this.o.outbox.add(ev);
+          await this.o.outbox.flush();
+        }
+      }
+    } catch (err) {
+      this.o.log.warn({ rid: this.rid, err }, "per-minute stats write failed; will retry");
+    } finally {
+      this.statsBusy = false;
+    }
+  }
+
+  /** Notification sweep (≤ once per second of Redis time), off the tick path. */
+  private maybeNotify(cfg: RoomConfigSnapshot, view: NotifyView, outflow: number): void {
+    const n = cfg.notify;
+    const s = view.state;
+    if (!n?.enabled || s.phase !== "queue" || this.notifyBusy) return;
+    if (s.updatedAt - this.lastNotifyAt < 1000) return;
+    this.lastNotifyAt = s.updatedAt;
+    this.notifyBusy = true;
+    void (async () => {
+      try {
+        const tid = await this.tazkartiEventId();
+        for (let i = 0; i < 20; i++) {
+          const r = await sweepNotify({
+            redis: this.o.redis,
+            rid: this.rid,
+            view,
+            perMin: outflow,
+            leadSec: n.leadSec,
+            queuePageUrl: this.o.queuePageUrl,
+            tazkartiEventId: tid,
+            nowMs: s.updatedAt,
+          });
+          for (const e of r.events) this.o.outbox.add(e);
+          await this.o.outbox.flush();
+          if (r.popped < 500) break;
+        }
+      } catch (err) {
+        this.o.log.warn({ rid: this.rid, err }, "notification sweep failed");
+      } finally {
+        this.notifyBusy = false;
+      }
+    })();
+  }
+
+  /** After `archiveAfterMs` in `post`: copy the room's items to PostgreSQL once, then mark `archivedAt`. */
+  private maybeArchive(s: RoomStateSnapshot): void {
+    if (s.raw.archivedAt) this.archived = true;
+    if (s.phase !== "post" || this.archived || this.archiving) return;
+    if (this.postAt === null) {
+      if (!this.postAtLookup) {
+        this.postAtLookup = true;
+        void this.resolvePostAt(s.updatedAt);
+      }
+      return;
+    }
+    if (s.updatedAt - this.postAt < this.o.archiveAfterMs) return;
+    this.archiving = true;
+    const markAt = s.updatedAt;
+    void (async () => {
+      try {
+        const n = await archiveRoomItems(this.o.pool, this.o.redis, this.rid);
+        await this.o.redis.hset(roomKeys(this.rid).state, "archivedAt", String(markAt));
+        this.archived = true;
+        this.o.log.info({ rid: this.rid, items: n }, "room items archived to PostgreSQL");
+      } catch (err) {
+        this.o.log.warn({ rid: this.rid, err }, "archive failed; will retry");
+      } finally {
+        this.archiving = false;
+      }
+    })();
+  }
+
+  /** Took over a room already in `post`: the end time is `room.end_at` (capped when it ended, #90). */
+  private async resolvePostAt(fallbackMs: number): Promise<void> {
+    try {
+      const r = await this.o.pool.query<{ ms: string | null }>(
+        "SELECT (EXTRACT(EPOCH FROM end_at) * 1000)::bigint AS ms FROM room WHERE id = $1",
+        [this.rid],
+      );
+      const ms = Number(r.rows[0]?.ms);
+      this.postAt = Number.isFinite(ms) && ms > 0 ? Math.min(ms, fallbackMs) : fallbackMs;
+    } catch (err) {
+      this.postAtLookup = false;
+      this.o.log.warn({ rid: this.rid, err }, "could not read room.end_at; will retry");
+    }
+  }
+
   /** Update counters/windows from a successful tick result (all times are Redis TIME). */
-  private absorb(s: RoomStateSnapshot, cfg: RoomConfigSnapshot): void {
+  private absorb(s: RoomStateSnapshot, outflowPerMin: number): void {
     const admittedTotal = s.admittedCohort + s.admittedSeq;
     const p = this.prev;
     if (p) {
@@ -518,7 +878,7 @@ export class RoomRunner {
         this.accAdvanceDtMs += interval;
         this.tracker.record({
           at: s.updatedAt,
-          target: (cfg.outflowPerMin / 60_000) * interval,
+          target: (outflowPerMin / 60_000) * interval,
           advanced: advancedDelta,
           redeemed: redeemedDelta,
         });
@@ -535,7 +895,11 @@ export class RoomRunner {
     };
   }
 
-  private buildDoc(s: RoomStateSnapshot, cfg: RoomConfigSnapshot): RoomStateDoc {
+  private buildDoc(
+    s: RoomStateSnapshot,
+    cfg: RoomConfigSnapshot,
+    outflowPerMin: number,
+  ): RoomStateDoc {
     const hidden = s.phase === "idle" || s.phase === "pre";
     return {
       v: s.sv,
@@ -547,7 +911,8 @@ export class RoomRunner {
       cohortN: s.cohortN,
       admittedCohort: s.admittedCohort,
       admittedSeq: s.admittedSeq,
-      rateTargetPerMin: cfg.outflowPerMin,
+      // With dynamic outflow this is the effective AIMD value, not the configured start value.
+      rateTargetPerMin: outflowPerMin,
       rateObservedPerMin: Math.round(this.observedPerMin * 100) / 100,
       usersAheadCap: cfg.usersAheadCap,
       pollAfterSec: cfg.pollAfterSec,
@@ -561,11 +926,15 @@ export class RoomRunner {
     s: RoomStateSnapshot,
     _seq: number,
     cfg: RoomConfigSnapshot,
+    outflowPerMin: number,
   ): Promise<void> {
     const epoch = this.epoch;
     if (epoch === null) return;
     const key = this.o.stateKeyring.active;
-    const jws = signState(this.buildDoc(s, cfg), { kid: key.kid, privateKey: key.privateKey });
+    const jws = signState(this.buildDoc(s, cfg, outflowPerMin), {
+      kid: key.kid,
+      privateKey: key.privateKey,
+    });
     const r = await this.o.metrics.timeScript(this.o.instance, "publish_state", () =>
       publishState(this.o.redis, {
         rid: this.rid,

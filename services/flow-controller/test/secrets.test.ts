@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { ringOf } from "@flowgate/db";
 import { b64uEncode } from "@flowgate/protocol";
 import { decryptKey, encryptKey, encryptSecret, generateRevealKey } from "@flowgate/protocol/node";
 import type { RedisPool } from "@flowgate/redis-pool";
@@ -27,6 +28,7 @@ let pool: pg.Pool;
 const rooms: string[] = [];
 const controllers: Controller[] = [];
 const log = pino({ level: "silent" });
+const ring = ringOf(testKek);
 
 beforeAll(async () => {
   redisPool = makeRedisPool();
@@ -59,7 +61,7 @@ describe("ensureRevealKey (finding #40)", () => {
   it("creates once, persists encrypted, and restores the same key after a Redis wipe", async () => {
     const rid = newRid();
     rooms.push(rid);
-    const k1 = await ensureRevealKey(pool, redis, rid, testKek, log);
+    const k1 = await ensureRevealKey(pool, redis, rid, ring, log);
     expect(await redis.get(roomKeys(rid).reveal)).toBe(k1);
     const row = await pool.query(
       "SELECT reveal_key_enc, kek_id FROM room_secret WHERE room_id=$1",
@@ -70,16 +72,16 @@ describe("ensureRevealKey (finding #40)", () => {
 
     await deleteRoom(redis, rid);
     expect(await redis.get(roomKeys(rid).reveal)).toBeNull();
-    expect(await ensureRevealKey(pool, redis, rid, testKek, log)).toBe(k1);
+    expect(await ensureRevealKey(pool, redis, rid, ring, log)).toBe(k1);
     expect(await redis.get(roomKeys(rid).reveal)).toBe(k1);
   });
 
   it("PostgreSQL wins when Redis holds a different key", async () => {
     const rid = newRid();
     rooms.push(rid);
-    const k1 = await ensureRevealKey(pool, redis, rid, testKek, log);
+    const k1 = await ensureRevealKey(pool, redis, rid, ring, log);
     await redis.set(roomKeys(rid).reveal, generateRevealKey());
-    expect(await ensureRevealKey(pool, redis, rid, testKek, log)).toBe(k1);
+    expect(await ensureRevealKey(pool, redis, rid, ring, log)).toBe(k1);
     expect(await redis.get(roomKeys(rid).reveal)).toBe(k1);
   });
 
@@ -88,16 +90,16 @@ describe("ensureRevealKey (finding #40)", () => {
     rooms.push(rid);
     const legacy = generateRevealKey();
     await redis.set(roomKeys(rid).reveal, legacy);
-    expect(await ensureRevealKey(pool, redis, rid, testKek, log)).toBe(legacy);
+    expect(await ensureRevealKey(pool, redis, rid, ring, log)).toBe(legacy);
     await deleteRoom(redis, rid);
-    expect(await ensureRevealKey(pool, redis, rid, testKek, log)).toBe(legacy);
+    expect(await ensureRevealKey(pool, redis, rid, ring, log)).toBe(legacy);
   });
 
   it("two racing controllers converge on one key", async () => {
     const rid = newRid();
     rooms.push(rid);
     const keys = await Promise.all(
-      Array.from({ length: 6 }, () => ensureRevealKey(pool, redis, rid, testKek, log)),
+      Array.from({ length: 6 }, () => ensureRevealKey(pool, redis, rid, ring, log)),
     );
     expect(new Set(keys).size).toBe(1);
     expect(await redis.get(roomKeys(rid).reveal)).toBe(keys[0]);
@@ -106,17 +108,17 @@ describe("ensureRevealKey (finding #40)", () => {
   it("never generates a new key when the KEK is wrong or the kek_id differs", async () => {
     const rid = newRid();
     rooms.push(rid);
-    const k1 = await ensureRevealKey(pool, redis, rid, testKek, log);
+    const k1 = await ensureRevealKey(pool, redis, rid, ring, log);
     const wrong = { key: new Uint8Array(randomBytes(32)), id: testKek.id };
-    await expect(ensureRevealKey(pool, redis, rid, wrong, log)).rejects.toThrow();
+    await expect(ensureRevealKey(pool, redis, rid, ringOf(wrong), log)).rejects.toThrow();
     await expect(
-      ensureRevealKey(pool, redis, rid, { ...testKek, id: "other" }, log),
+      ensureRevealKey(pool, redis, rid, ringOf({ ...testKek, id: "other" }), log),
     ).rejects.toThrow(/kek_id/);
     const row = await pool.query("SELECT count(*)::int AS n FROM room_secret WHERE room_id=$1", [
       rid,
     ]);
     expect(row.rows[0].n).toBe(1);
-    expect(await ensureRevealKey(pool, redis, rid, testKek, log)).toBe(k1);
+    expect(await ensureRevealKey(pool, redis, rid, ring, log)).toBe(k1);
     // A row encrypted for another room id does not decrypt (AAD).
     const other = newRid();
     rooms.push(other);
@@ -125,7 +127,33 @@ describe("ensureRevealKey (finding #40)", () => {
       "INSERT INTO room_secret (room_id, reveal_key_enc, kek_id) VALUES ($1,$2,$3)",
       [other, copied, testKek.id],
     );
-    await expect(ensureRevealKey(pool, redis, other, testKek, log)).rejects.toThrow();
+    await expect(ensureRevealKey(pool, redis, other, ring, log)).rejects.toThrow();
+  });
+});
+
+describe("KEK keyring (runbook F11)", () => {
+  it("decrypts a row under a retired KEK, encrypts new rows with the active one", async () => {
+    const oldKek = { key: new Uint8Array(randomBytes(32)), id: "kek-old" };
+    const newKek = { key: new Uint8Array(randomBytes(32)), id: "kek-new" };
+    const both = ringOf(newKek, [oldKek]);
+    const legacyRid = newRid();
+    const freshRid = newRid();
+    rooms.push(legacyRid, freshRid);
+    const underOld = await ensureRevealKey(pool, redis, legacyRid, ringOf(oldKek), log);
+    expect(await ensureRevealKey(pool, redis, legacyRid, both, log)).toBe(underOld);
+    const fresh = await ensureRevealKey(pool, redis, freshRid, both, log);
+    const rows = await pool.query<{ room_id: string; kek_id: string }>(
+      "SELECT room_id, kek_id FROM room_secret WHERE room_id = ANY($1)",
+      [[legacyRid, freshRid]],
+    );
+    const by = Object.fromEntries(rows.rows.map((r) => [r.room_id, r.kek_id]));
+    expect(by[legacyRid]).toBe("kek-old"); // reading never rewrites; `pnpm --filter @flowgate/db rekey` does
+    expect(by[freshRid]).toBe("kek-new");
+    expect(await ensureRevealKey(pool, redis, freshRid, both, log)).toBe(fresh);
+    // a ring without the retired KEK refuses the old row instead of generating a new key
+    await expect(ensureRevealKey(pool, redis, legacyRid, ringOf(newKek), log)).rejects.toThrow(
+      /not in the KEK keyring/,
+    );
   });
 });
 
