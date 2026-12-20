@@ -54,7 +54,8 @@ const cleanup = () => {
 process.on("exit", cleanup);
 
 const api = async (method, path, { body, headers } = {}) => {
-  const res = await fetch(`${API}${path}`, {
+  const res = await fetch(`${API}/admin/v1${path}`, {
+    // ADMIN_BASE_PATH
     method,
     headers: {
       authorization: `Bearer ${TOKEN}`,
@@ -182,8 +183,17 @@ try {
   await page.getByRole("heading", { name: new RegExp(`E2E ${id}`) }).waitFor({ timeout: 15000 });
   const live = await api("GET", `/rooms/${id}/live`);
   check("GET /rooms/:id/live responds", live.status === 200, `status ${live.status}`);
-  check("statePublished is true after publish", live.json.statePublished === true);
-  check("no state-unpublished banner", (await page.getByRole("alert").count()) === 0);
+  // The Flow Controller publishes the signed state; this script runs none, so the state is normally
+  // absent and the console must warn that the room is failing closed. With a controller running it
+  // flips to true and the banner must disappear. Either way the UI must agree with the API.
+  const banner = page.getByText(/failing closed|يرفض|unavailable/i);
+  if (live.json.statePublished !== true) await banner.first().waitFor({ timeout: 10000 });
+  const bannerShown = (await banner.count()) > 0;
+  check(
+    "fail-closed banner matches statePublished",
+    bannerShown === (live.json.statePublished !== true),
+    `statePublished=${live.json.statePublished} banner=${bannerShown}`,
+  );
   check("no uncaught page errors", pageErrors.length === 0, pageErrors.join(" | "));
   console.log(`\nAll ${checks.length} checks passed.`);
 } catch (e) {
