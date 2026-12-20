@@ -9,12 +9,15 @@
     "browser": "tsx src/browser.ts",
     "test": "echo 'run pnpm --filter @flowgate/e2e smoke (needs the local stack)'",
     "typecheck": "tsc -p tsconfig.json",
-    "bundle-smoke": "tsx src/bundle-smoke.ts"
+    "bundle-smoke": "tsx src/bundle-smoke.ts",
+    "drill:redis": "tsx src/drill-failover.ts",
+    "drill:controller": "tsx src/drill-controller-kill.ts"
   },
   "dependencies": {
     "@flowgate/connector-core": "workspace:*",
     "@flowgate/db": "workspace:*",
     "@flowgate/protocol": "workspace:*",
+    "@flowgate/redis-pool": "workspace:*",
     "@flowgate/redis-scripts": "workspace:*",
     "ioredis": "6.2.0",
     "pg": "8.16.3"
