@@ -1,0 +1,152 @@
+import type { AdminRole, AuditEntry, RoomDraft } from "@flowgate/protocol";
+import { defaultRoomDraft } from "../forms/roomForm.ts";
+
+const iso = (offsetMin: number, base = Date.now()) =>
+  new Date(base + offsetMin * 60_000).toISOString();
+
+export interface SeedRoom {
+  draft: RoomDraft;
+  status: "draft" | "published";
+  phase: "queue" | "pre" | "dormant" | null;
+  version: number | null;
+  updatedBy: string;
+}
+
+export function seedRooms(base = Date.now()): SeedRoom[] {
+  const a: RoomDraft = {
+    ...defaultRoomDraft("egypt-morocco"),
+    displayName: { en: "Egypt vs Morocco", ar: "مصر ضد المغرب" },
+    venue: {
+      en: "Cairo International Stadium",
+      ar: "استاد القاهرة الدولي",
+    },
+    outflowPerMin: 5000,
+    captcha: { mode: "risk", siteKey: "0x4AAAAAAA-demo-site-key" },
+    expectedPeak: 1_800_000,
+    layoutId: "layout-derby-night",
+    allowedLayoutIds: ["layout-derby-night", "layout-concert-hall"],
+    schedule: {
+      prequeueStartAt: iso(-90, base),
+      startAt: iso(-60, base),
+      endAt: iso(180, base),
+      timezone: "Africa/Cairo",
+    },
+    message: { en: "Gates open at 18:00.", ar: "تفتح البوابات الساعة 6 مساءً." },
+  };
+  const b: RoomDraft = {
+    ...defaultRoomDraft("ahly-zamalek"),
+    displayName: { en: "Al Ahly vs Zamalek", ar: "الأهلي ضد الزمالك" },
+    venue: { en: "Cairo International Stadium", ar: "استاد القاهرة الدولي" },
+    outflowPerMin: 3000,
+    identityPolicy: "optional",
+    layoutId: "layout-derby-night",
+    allowedLayoutIds: ["layout-derby-night"],
+    schedule: {
+      prequeueStartAt: iso(25, base),
+      startAt: iso(55, base),
+      endAt: iso(300, base),
+      timezone: "Africa/Cairo",
+    },
+  };
+  const c: RoomDraft = {
+    ...defaultRoomDraft("jazz-night"),
+    displayName: { en: "Cairo Jazz Night", ar: "ليلة الجاز في القاهرة" },
+    venue: { en: "Cairo Opera House", ar: "دار الأوبرا المصرية" },
+    mode: "safety_net",
+    outflowPerMin: 800,
+    pow: { enabled: false, diff: 16 },
+    captcha: { mode: "off", siteKey: null },
+    schedule: { prequeueStartAt: null, startAt: null, endAt: null, timezone: "Africa/Cairo" },
+  };
+  return [
+    { draft: a, status: "published", phase: "queue", version: 14, updatedBy: "mona.tarek" },
+    { draft: b, status: "published", phase: "pre", version: 3, updatedBy: "omar.hassan" },
+    { draft: c, status: "draft", phase: null, version: null, updatedBy: "mona.tarek" },
+  ];
+}
+
+export const ROLE_SETS: Record<string, AdminRole[]> = {
+  admin: ["admin"],
+  operator: ["operator"],
+  viewer: ["viewer"],
+  room_editor: ["room_editor"],
+  layout_editor: ["layout_editor"],
+};
+
+export function seedAudit(base = Date.now()): AuditEntry[] {
+  const e = (
+    n: number,
+    min: number,
+    actor: string,
+    action: string,
+    entity: string,
+    entityId: string,
+    before: unknown,
+    after: unknown,
+  ): AuditEntry => ({
+    id: `aud-${n}`,
+    actor,
+    action,
+    entity,
+    entityId,
+    before,
+    after,
+    at: iso(min, base),
+  });
+  return [
+    e(
+      1,
+      -7,
+      "mona.tarek",
+      "room.outflow",
+      "room",
+      "egypt-morocco",
+      { perMin: 4500 },
+      { perMin: 5000 },
+    ),
+    e(
+      2,
+      -42,
+      "mona.tarek",
+      "room.command",
+      "room",
+      "egypt-morocco",
+      { phase: "pre" },
+      { phase: "queue" },
+    ),
+    e(
+      3,
+      -95,
+      "omar.hassan",
+      "room.publish",
+      "room",
+      "egypt-morocco",
+      { version: 13 },
+      { version: 14 },
+    ),
+    e(
+      4,
+      -180,
+      "dina.samir",
+      "layout.publish",
+      "layout",
+      "layout-derby-night",
+      { version: 1 },
+      { version: 2 },
+    ),
+    e(
+      5,
+      -300,
+      "omar.hassan",
+      "room.update",
+      "room",
+      "ahly-zamalek",
+      { outflowPerMin: 2500 },
+      { outflowPerMin: 3000 },
+    ),
+    e(6, -1500, "dina.samir", "layout.create", "layout", "layout-concert-hall", null, {
+      presetId: "concert",
+    }),
+    e(7, -2900, "mona.tarek", "room.create", "room", "jazz-night", null, { mode: "safety_net" }),
+  ];
+}
