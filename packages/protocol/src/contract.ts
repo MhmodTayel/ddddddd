@@ -82,6 +82,9 @@ export interface RoomStateDoc {
 }
 
 /** PoW challenge payload (JWS typ flowgate-chal+jws). */
+/** PoW parameters (review finding #22: verify cost is bounded, ~1 ms server CPU). */
+export const POW_PARAMS = { N: 1024, r: 8, p: 1, dkLen: 32 } as const;
+
 export interface ChallengeClaims {
   rid: string;
   nonce: string; // base64url 16 bytes
@@ -121,6 +124,7 @@ export interface RedeemResponse {
 
 export type ApiErrorCode =
   | "ROOM_NOT_FOUND"
+  | "ROOM_NOT_OPEN"
   | "ROOM_ENDED"
   | "ROOM_PAUSED"
   | "ROOM_REQUIRES_LOGIN"
@@ -146,6 +150,7 @@ export interface ApiError {
 /** HTTP status for each error code (doc 40 §4). */
 export const API_ERROR_STATUS: Record<ApiErrorCode, number> = {
   ROOM_NOT_FOUND: 404,
+  ROOM_NOT_OPEN: 425,
   ROOM_ENDED: 410,
   ROOM_PAUSED: 423,
   ROOM_REQUIRES_LOGIN: 403,
