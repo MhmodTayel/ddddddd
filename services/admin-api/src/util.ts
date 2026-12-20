@@ -1,3 +1,4 @@
+import type { RepublishResult } from "@flowgate/protocol";
 import type { Pool, PoolClient } from "pg";
 import { issue, validationFailed } from "./errors.ts";
 
@@ -42,4 +43,10 @@ export function parseIfMatch(h: string | undefined): number | null {
   const m = /^(?:W\/)?"?(\d+)"?$/.exec(h.trim());
   if (!m) throw validationFailed([issue("If-Match", "invalid", 'expected "<revision>"')]);
   return Number(m[1]);
+}
+
+/** A change's result plus what happened to the rooms it republished (review #86, #117). */
+export interface WithRepublish<T> {
+  value: T;
+  republish: RepublishResult;
 }

@@ -22,6 +22,7 @@ import {
   type LayoutVersionSummary,
   type Page,
   type PublishLayoutResponse,
+  type RepublishResult,
   type ValidationIssue,
 } from "@flowgate/protocol";
 import { Inject, Injectable } from "@nestjs/common";
@@ -32,7 +33,7 @@ import { AdminError, issue, validationFailed } from "../errors.ts";
 import { RoomPublisher } from "../rooms/publisher.ts";
 import { ObjectStore } from "../storage.ts";
 import { CONFIG, LOGGER, POOL } from "../tokens.ts";
-import { decodeCursor, encodeCursor, inTx, PAGE_SIZE } from "../util.ts";
+import { decodeCursor, encodeCursor, inTx, PAGE_SIZE, type WithRepublish } from "../util.ts";
 import { defaultLayout } from "./defaults.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: raw pg row
@@ -317,7 +318,7 @@ export class LayoutsService {
   }
 
   // ---------- publish / rollback ----------
-  async publish(id: string, actor: string): Promise<PublishLayoutResponse> {
+  async publish(id: string, actor: string): Promise<WithRepublish<PublishLayoutResponse>> {
     const row = await this.loadRow(id);
     const result = validateLayout(row.draft, this.policy());
     const errors = result.issues.filter((i) => i.severity === "error");
@@ -338,7 +339,11 @@ export class LayoutsService {
     );
   }
 
-  async rollback(id: string, versionParam: string, actor: string): Promise<PublishLayoutResponse> {
+  async rollback(
+    id: string,
+    versionParam: string,
+    actor: string,
+  ): Promise<WithRepublish<PublishLayoutResponse>> {
     const version = Number(versionParam);
     if (!Number.isInteger(version) || version < 1)
       throw validationFailed([issue("version", "invalid", "positive integer")]);
@@ -364,7 +369,7 @@ export class LayoutsService {
     action: string,
     expectRevision: number | null,
     rolledBackTo?: number,
-  ): Promise<PublishLayoutResponse> {
+  ): Promise<WithRepublish<PublishLayoutResponse>> {
     const done = await inTx(this.pool, async (c) => {
       const { rows } = await c.query(
         "SELECT revision, published_version FROM layout WHERE id = $1 FOR UPDATE",
@@ -407,32 +412,55 @@ export class LayoutsService {
       await this.store.put(objectKey, json, "application/json");
       return { version, objectKey };
     });
-    await this.republishRooms(id, done.version, actor);
+    const republish = await this.republishRooms(id, done.version, actor);
     return {
-      version: done.version,
-      layoutRef: `${id}@${done.version}`,
-      url: `${this.cfg.assetsBaseUrl}/${done.objectKey}`,
+      value: {
+        version: done.version,
+        layoutRef: `${id}@${done.version}`,
+        url: `${this.cfg.assetsBaseUrl}/${done.objectKey}`,
+      },
+      republish,
     };
   }
 
-  /** Moves every published room that uses this layout to the new `layoutRef`. */
-  private async republishRooms(layoutId: string, version: number, actor: string): Promise<void> {
+  /**
+   * Moves every published room that uses this layout to the new `layoutRef`. A room whose publish
+   * fails, or whose new version is not yet in Redis, is reported in `failedRoomIds` and retried in
+   * the background (review #117); the layout version itself stays published.
+   */
+  private async republishRooms(
+    layoutId: string,
+    version: number,
+    actor: string,
+  ): Promise<RepublishResult> {
     const { rows } = await this.pool.query(
-      "SELECT id FROM room WHERE layout_id = $1 AND tenant_id = $2 AND status = 'published'",
+      "SELECT id FROM room WHERE layout_id = $1 AND tenant_id = $2 AND status = 'published' ORDER BY id",
       [layoutId, this.cfg.tenantId],
     );
+    const out: RepublishResult = { republishedRoomIds: [], failedRoomIds: [] };
     for (const r of rows) {
-      try {
-        await this.publisher.publishPatched(r.id, actor, "room.layout_republish", {
+      const rid = r.id as string;
+      const publish = () =>
+        this.publisher.publishPatched(rid, actor, "room.layout_republish", {
           layoutRef: `${layoutId}@${version}`,
         });
+      try {
+        // publishPatched schedules the Redis push retry itself when the push fails.
+        (await publish()).redisPushed
+          ? out.republishedRoomIds.push(rid)
+          : out.failedRoomIds.push(rid);
       } catch (err) {
-        // The layout version is already published; a failing room must not undo it.
+        out.failedRoomIds.push(rid);
         this.log.error(
-          { err, rid: r.id, layoutId, version },
-          "room republish after layout publish failed",
+          { err, rid, layoutId, version },
+          "room republish after layout publish failed; retrying in the background",
         );
+        this.publisher.retryInBackground(`layout ${layoutId}@${version} ${rid}`, async () => {
+          await publish();
+          return true;
+        });
       }
     }
+    return out;
   }
 }

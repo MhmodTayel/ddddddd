@@ -5,19 +5,16 @@ import {
   type ConnectorRoomConfig,
   cookieName,
   HEADERS,
+  IDENTITY_HANDOFF_FRAGMENT,
+  JWS_TYP,
   QUERY_TOKEN,
   queueUrl,
   type TryPassRequest,
 } from "@flowgate/protocol";
-import {
-  formatSessionCookie,
-  hashIdentity,
-  hashIpPrefix,
-  parseSessionCookie,
-  type SessionCookieFields,
-  verifyAdmission,
-} from "@flowgate/protocol/node";
+import type { SessionCookieFields } from "@flowgate/protocol/node";
+import { defaultCrypto } from "#default-crypto";
 import { clearCookie, serializeSetCookie } from "./cookie.ts";
+import type { ConnectorCrypto } from "./crypto.ts";
 import { type CompiledRules, compileRules, matchRule } from "./matcher.ts";
 import {
   type ConnectorContext,
@@ -30,6 +27,9 @@ import {
 } from "./types.ts";
 
 const NO_STORE = { "cache-control": "no-store" } as const;
+
+/** Lifetime of the web login hand-off appended to the queue URL (contract max is 600). */
+const IDENTITY_HANDOFF_TTL_SEC = 300;
 
 /** Linked-room pass (double-queue exemption, F15). */
 const EXEMPT_REASON: AdmissionReason = "exempt";
@@ -65,23 +65,26 @@ function readToken(req: ConnectorRequest, url: URL): string | undefined {
 interface Keys {
   activeKid: string;
   activeKey: Uint8Array;
+  /** The active secret as configured (base64url), for the identity hand-off. */
+  activeSecret: string;
   verify: Map<string, Uint8Array>;
 }
 function buildKeys(ctx: ConnectorContext): Keys {
   const verify = new Map<string, Uint8Array>();
-  let active: { kid: string; key: Uint8Array } | undefined;
+  let active: { kid: string; key: Uint8Array; secret: string } | undefined;
   for (const s of ctx.integrationKeys) {
     const key = b64uDecode(s.secret);
     verify.set(s.kid, key);
-    if (s.status === "active") active = { kid: s.kid, key };
+    if (s.status === "active") active = { kid: s.kid, key, secret: s.secret };
   }
   if (!active) throw new Error("integrationKeys has no active key");
-  return { activeKid: active.kid, activeKey: active.key, verify };
+  return { activeKid: active.kid, activeKey: active.key, activeSecret: active.secret, verify };
 }
 
 interface Env {
   req: ConnectorRequest;
   ctx: ConnectorContext;
+  crypto: ConnectorCrypto;
   url: URL;
   cleanUrl: string;
   keys: Keys;
@@ -93,21 +96,29 @@ interface Session {
   via: "cookie" | "header";
 }
 
-function identityOk(env: Env, room: ConnectorRoomConfig, idh: string | undefined): boolean {
+async function identityOk(
+  env: Env,
+  room: ConnectorRoomConfig,
+  idh: string | undefined,
+): Promise<boolean> {
   if (!room.identityRequired) return true;
   if (!env.req.userId || !idh) return false;
-  return idh === hashIdentity(env.ctx.pepper, env.req.userId);
+  return idh === (await env.crypto.hashIdentity(env.ctx.pepper, env.req.userId));
 }
 
-function readSession(env: Env, rid: string, room: ConnectorRoomConfig): Session | undefined {
+async function readSession(
+  env: Env,
+  rid: string,
+  room: ConnectorRoomConfig,
+): Promise<Session | undefined> {
   const candidates: Array<[string | undefined, Session["via"]]> = [
     [env.req.cookies[cookieName(rid)], "cookie"],
     [env.req.headers[HEADERS.session], "header"],
   ];
   for (const [value, via] of candidates) {
     if (!value) continue;
-    const r = parseSessionCookie(value, env.keys.verify, env.ctx.nowSec);
-    if (r.ok && r.fields.rid === rid && identityOk(env, room, r.fields.idh)) {
+    const r = await env.crypto.parseSessionCookie(value, env.keys.verify, env.ctx.nowSec);
+    if (r.ok && r.fields.rid === rid && (await identityOk(env, room, r.fields.idh))) {
       return { fields: r.fields, via };
     }
   }
@@ -118,7 +129,7 @@ function readSession(env: Env, rid: string, room: ConnectorRoomConfig): Session 
  * Issue a session for room `rid`: cookie, or the `x-flowgate-session` header for native/header sessions.
  * `over` replaces the room's validity/mode (the short `rt=timeout` session of a fail-open try-pass).
  */
-function issueSession(
+async function issueSession(
   env: Env,
   rid: string,
   room: ConnectorRoomConfig,
@@ -128,8 +139,8 @@ function issueSession(
     validityMin: room.sessionValidityMin,
     mode: room.sessionMode,
   },
-): { setCookies: string[]; responseHeaders: ResponseHeaders } {
-  const value = formatSessionCookie(
+): Promise<{ setCookies: string[]; responseHeaders: ResponseHeaders }> {
+  const value = await env.crypto.formatSessionCookie(
     {
       rid,
       qid: src.qid,
@@ -160,7 +171,36 @@ const pass = (
 ): Decision => ({ type: "pass", ...s });
 
 // ---------- queue ----------
-function toQueue(env: Env, rid: string, layoutId?: string, locale?: "ar" | "en"): Decision {
+/**
+ * `#idt=<token>` for the queue page (wave 7, review #112): who the visitor is, signed with the
+ * integration's active connector key. A URL fragment never reaches servers, CDNs or logs, and
+ * the page removes it right after reading. Native apps send their own bearer JWT instead.
+ */
+async function identityFragment(env: Env, rid: string, room: ConnectorRoomConfig): Promise<string> {
+  const sub = env.req.userId;
+  if (!room.identityHandoff || !sub || env.native) return "";
+  const token = await env.crypto.signIdentityHandoff({
+    iid: env.ctx.snapshot.iid,
+    kid: env.keys.activeKid,
+    secret: env.keys.activeSecret,
+    claims: {
+      v: 1,
+      rid,
+      sub,
+      iat: env.ctx.nowSec,
+      exp: env.ctx.nowSec + IDENTITY_HANDOFF_TTL_SEC,
+    },
+  });
+  return `#${IDENTITY_HANDOFF_FRAGMENT}=${token}`;
+}
+
+async function toQueue(
+  env: Env,
+  rid: string,
+  room: ConnectorRoomConfig,
+  layoutId?: string,
+  locale?: "ar" | "en",
+): Promise<Decision> {
   const ajaxHeader = env.req.headers[HEADERS.ajax];
   let target = env.cleanUrl;
   if (ajaxHeader && !env.native) {
@@ -171,10 +211,11 @@ function toQueue(env: Env, rid: string, layoutId?: string, locale?: "ar" | "en")
       // keep the request URL
     }
   }
-  const qUrl = queueUrl(env.ctx.snapshot.queueBaseUrl, rid, target, {
-    ...(layoutId ? { layoutId } : {}),
-    ...(locale ? { locale } : {}),
-  });
+  const qUrl =
+    queueUrl(env.ctx.snapshot.queueBaseUrl, rid, target, {
+      ...(layoutId ? { layoutId } : {}),
+      ...(locale ? { locale } : {}),
+    }) + (await identityFragment(env, rid, room));
   if (env.native) {
     // ASSUMPTION: the Front API lives on the same base URL as the queue page (doc 40 §4).
     const enqueueUrl = new URL(
@@ -219,7 +260,11 @@ async function checkToken(
 ): Promise<TokenOutcome> {
   let claims: AdmissionClaims;
   try {
-    claims = verifyAdmission(token, { keys: env.ctx.admissionKeys, nowSec: env.ctx.nowSec });
+    claims = await env.crypto.verifyJws<AdmissionClaims>(token, {
+      typs: [JWS_TYP.admission],
+      keys: env.ctx.admissionKeys,
+      nowSec: env.ctx.nowSec,
+    });
   } catch (e) {
     return { ok: false, reason: e instanceof Error ? e.message : "invalid" };
   }
@@ -235,7 +280,7 @@ async function checkToken(
   }
   if (room.identityRequired) {
     if (!env.req.userId) return { ok: false, reason: "identity_missing" };
-    if (claims.idh !== hashIdentity(env.ctx.pepper, env.req.userId)) {
+    if (claims.idh !== (await env.crypto.hashIdentity(env.ctx.pepper, env.req.userId))) {
       return { ok: false, reason: "identity_mismatch" };
     }
   }
@@ -287,11 +332,13 @@ async function doQueue(
   if (!room.enabled) return detail(pass(), rid, "room_disabled");
 
   // 2. own session (cookie or x-flowgate-session)
-  const own = readSession(env, rid, room);
+  const own = await readSession(env, rid, room);
   if (own) {
     // A short rt=timeout session is never slid into a full-length one.
     if (room.sessionMode === "s" && own.fields.rt !== "timeout") {
-      const d = pass(issueSession(env, rid, room, { ...own.fields, rt: own.fields.rt }, own.via));
+      const d = pass(
+        await issueSession(env, rid, room, { ...own.fields, rt: own.fields.rt }, own.via),
+      );
       return detail(d, rid, "session");
     }
     return detail(pass(), rid, "session");
@@ -300,9 +347,9 @@ async function doQueue(
   // 3. linked rooms
   for (const linked of room.linkedRoomIds) {
     const lroom = ctx.snapshot.rooms[linked] ?? room;
-    const s = readSession(env, linked, lroom);
+    const s = await readSession(env, linked, lroom);
     if (s) {
-      const issued = issueSession(
+      const issued = await issueSession(
         env,
         rid,
         room,
@@ -320,7 +367,7 @@ async function doQueue(
     const out = await checkToken(env, rid, room, token);
     if (out.ok) {
       const via = env.native ? "header" : "cookie";
-      const issued = issueSession(
+      const issued = await issueSession(
         env,
         rid,
         room,
@@ -353,7 +400,7 @@ async function doQueue(
   }
 
   // 6. queue
-  return detail(toQueue(env, rid, layoutId, locale), rid, reason);
+  return detail(await toQueue(env, rid, room, layoutId, locale), rid, reason);
 }
 
 // ---------- safety net (doc 30 §4.7, §4.8, §5.4) ----------
@@ -362,18 +409,26 @@ const TIMEOUT_QID = "timeout";
 
 type SafetyNet = NonNullable<ConnectorRoomConfig["safetyNet"]>;
 
-const hashIp = (env: Env): string => {
+const hashIp = async (env: Env): Promise<string> => {
   try {
-    return env.req.ip ? hashIpPrefix(env.ctx.pepper, env.req.ip) : "unknown";
+    return env.req.ip ? await env.crypto.hashIpPrefix(env.ctx.pepper, env.req.ip) : "unknown";
   } catch {
     return "unknown";
   }
 };
 
 /** The try-pass admission token is never exposed to the visitor; check authenticity and scope anyway. */
-function verifyTryPassToken(env: Env, rid: string, token: string): AdmissionClaims | null {
+async function verifyTryPassToken(
+  env: Env,
+  rid: string,
+  token: string,
+): Promise<AdmissionClaims | null> {
   try {
-    const c = verifyAdmission(token, { keys: env.ctx.admissionKeys, nowSec: env.ctx.nowSec });
+    const c = await env.crypto.verifyJws<AdmissionClaims>(token, {
+      typs: [JWS_TYP.admission],
+      keys: env.ctx.admissionKeys,
+      nowSec: env.ctx.nowSec,
+    });
     return c.rid === rid && c.rt === "safetynet" ? c : null;
   } catch {
     return null;
@@ -397,9 +452,9 @@ async function safetyNetTryPass(
   // Shadow mode never calls the Front API: report what enforce mode would do.
   if (ctx.shadow) return detail(pass(), rid, "would_try_pass");
 
-  const idh = req.userId ? hashIdentity(ctx.pepper, req.userId) : undefined;
+  const idh = req.userId ? await env.crypto.hashIdentity(ctx.pepper, req.userId) : undefined;
   const body: TryPassRequest = {
-    clientIpHash: hashIp(env),
+    clientIpHash: await hashIp(env),
     ua: (req.headers["user-agent"] ?? "").slice(0, 256),
     url: env.cleanUrl,
     ...(idh ? { idh } : {}),
@@ -408,15 +463,21 @@ async function safetyNetTryPass(
   const out = await ctx.frontApi.tryPass(rid, body, sn.tryPassTimeoutMs);
   let failure: string;
   if (out.kind === "pass") {
-    const claims = verifyTryPassToken(env, rid, out.admissionToken);
+    const claims = await verifyTryPassToken(env, rid, out.admissionToken);
     if (claims) {
-      const issued = issueSession(env, rid, room, { qid: claims.qid, rt: claims.rt, idh }, via);
+      const issued = await issueSession(
+        env,
+        rid,
+        room,
+        { qid: claims.qid, rt: claims.rt, idh },
+        via,
+      );
       return detail(pass(issued), rid, "try_pass_pass");
     }
     failure = "bad_token";
   } else if (out.kind === "queue") {
     // The connector builds the queue URL itself (it knows the rule's layout and locale).
-    return detail(toQueue(env, rid, layoutId, locale), rid, "try_pass_queue");
+    return detail(await toQueue(env, rid, room, layoutId, locale), rid, "try_pass_queue");
   } else {
     failure = out.status ? `${out.reason}:${out.status}` : out.reason;
     if (out.status === 401 || out.status === 403) {
@@ -428,7 +489,7 @@ async function safetyNetTryPass(
   if (sn.timeoutPolicy === "closed") {
     return detail({ type: "fail-closed" }, rid, "try_pass_timeout_closed");
   }
-  const issued = issueSession(env, rid, room, { qid: TIMEOUT_QID, rt: "timeout", idh }, via, {
+  const issued = await issueSession(env, rid, room, { qid: TIMEOUT_QID, rt: "timeout", idh }, via, {
     validityMin: sn.timeoutSessionMin,
     mode: "f",
   });
@@ -441,7 +502,7 @@ async function doCancel(env: Env, rid: string): Promise<DecisionDetail> {
     env.ctx.onEvent?.({ type: "unknown_room", rid });
     return detail({ type: "ignore" }, rid, "unknown_room");
   }
-  const s = readSession(env, rid, room);
+  const s = await readSession(env, rid, room);
   // Safety-net sessions (rt safetynet/timeout) have no queue item to complete.
   if (s && s.fields.rt !== "safetynet" && s.fields.rt !== "timeout") {
     const ok = await env.ctx.frontApi.cancel(rid, s.fields.qid);
@@ -485,6 +546,7 @@ export async function decideDetailed(
   const env: Env = {
     req,
     ctx,
+    crypto: ctx.crypto ?? defaultCrypto,
     url,
     cleanUrl: stripToken(url),
     keys: buildKeys(ctx),

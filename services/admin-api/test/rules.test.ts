@@ -43,6 +43,8 @@ async function mkRoom(publish: boolean): Promise<string> {
 const published = async (rid: string): Promise<RoomConfigSnapshot> =>
   JSON.parse((await redis.get(roomKeys(rid).config)) as string);
 
+const IM = (n: number) => ({ "if-match": `"${n}"` });
+
 describe("validation (pure)", () => {
   it("normalises and validates CIDRs for v4 and v6", () => {
     expect(normalizeCidr("10.0.0.0/8")).toBe("10.0.0.0/8");
@@ -136,23 +138,32 @@ describe("access-rule endpoints", () => {
     expect((await post(rule({ roomId: "no-such-room" }))).status).toBe(422);
     expect((await post(rule({ expiresAt: "2001-01-01T00:00:00Z" }))).status).toBe(422);
 
-    const upd = await api.call("PUT", `/access-rules/${id}`, "operator", {
-      ...rule({ roomId: rid }),
-      action: "challenge",
-      priority: 5,
-    });
+    const upd = await api.call(
+      "PUT",
+      `/access-rules/${id}`,
+      "operator",
+      { ...rule({ roomId: rid }), action: "challenge", priority: 5 },
+      IM(1),
+    );
     expect(upd.status).toBe(200);
-    expect(upd.body).toMatchObject({ id, action: "challenge", priority: 5 });
-    expect((await api.call("PUT", "/access-rules/99999999999", "operator", rule())).status).toBe(
+    expect(upd.body).toMatchObject({ id, action: "challenge", priority: 5, revision: 2 });
+    expect(upd.headers.etag).toBe('"2"');
+    expect(
+      (await api.call("PUT", "/access-rules/99999999999", "operator", rule(), IM(1))).status,
+    ).toBe(404);
+    expect((await api.call("PUT", "/access-rules/abc", "operator", rule(), IM(1))).status).toBe(
       404,
     );
-    expect((await api.call("PUT", "/access-rules/abc", "operator", rule())).status).toBe(404);
 
     const list = await api.call("GET", `/access-rules?roomId=${rid}`, "operator");
     expect(list.body.map((r: { id: string }) => r.id)).toContain(id);
 
-    expect((await api.call("DELETE", `/access-rules/${id}`, "operator")).status).toBe(204);
-    expect((await api.call("DELETE", `/access-rules/${id}`, "operator")).status).toBe(404);
+    expect(
+      (await api.call("DELETE", `/access-rules/${id}`, "operator", undefined, IM(2))).status,
+    ).toBe(204);
+    expect(
+      (await api.call("DELETE", `/access-rules/${id}`, "operator", undefined, IM(2))).status,
+    ).toBe(404);
     const audit = await pool.query(
       "SELECT action FROM audit_log WHERE entity = 'access_rule' AND entity_id = $1 ORDER BY id",
       [id],
@@ -192,14 +203,15 @@ describe("access-rule endpoints", () => {
     expect(await redis.get(roomKeys(draftOnly).config)).toBeNull();
 
     // Deleting republishes again; a draft room publishing later sees the tenant-wide rule.
-    expect((await api.call("DELETE", `/access-rules/${wide.body.id}`, "operator")).status).toBe(
-      204,
-    );
+    expect(
+      (await api.call("DELETE", `/access-rules/${wide.body.id}`, "operator", undefined, IM(1)))
+        .status,
+    ).toBe(204);
     expect((await published(b)).accessRules).toEqual([]);
     const wide2 = await post(rule({ conditions: { asns: [64512] }, priority: 3 }));
     expect((await api.call("POST", `/rooms/${draftOnly}/publish`, "roomEditor")).status).toBe(200);
     expect((await published(draftOnly)).accessRules.map((r) => r.id)).toEqual([wide2.body.id]);
-    await api.call("DELETE", `/access-rules/${wide2.body.id}`, "operator");
+    await api.call("DELETE", `/access-rules/${wide2.body.id}`, "operator", undefined, IM(1));
   });
 
   it("expired rules are dropped at publish and never appear in snapshots", async () => {
@@ -219,12 +231,56 @@ describe("access-rule endpoints", () => {
     expect(list.body.find((x: { id: string }) => x.id === r.body.id)).toBeTruthy();
   });
 
+  it("If-Match: 428 when missing, 409 when stale, revision increments (review #107)", async () => {
+    const rid = await mkRoom(true);
+    const r = await post(rule({ roomId: rid }));
+    const id = r.body.id as string;
+    expect(r.body.revision).toBe(1);
+    expect(r.headers.etag).toBe('"1"');
+    expect(
+      (await api.call("PUT", `/access-rules/${id}`, "operator", rule({ roomId: rid }))).status,
+    ).toBe(428);
+    expect((await api.call("DELETE", `/access-rules/${id}`, "operator")).body.code).toBe(
+      "PRECONDITION_REQUIRED",
+    );
+    const stale = await api.call(
+      "PUT",
+      `/access-rules/${id}`,
+      "operator",
+      rule({ roomId: rid }),
+      IM(7),
+    );
+    expect(stale.status).toBe(409);
+    expect(stale.body.code).toBe("CONFLICT");
+    expect(
+      (await api.call("DELETE", `/access-rules/${id}`, "operator", undefined, IM(7))).status,
+    ).toBe(409);
+    const ok = await api.call(
+      "PUT",
+      `/access-rules/${id}`,
+      "operator",
+      rule({ roomId: rid }),
+      IM(1),
+    );
+    expect(ok.body.revision).toBe(2);
+    // the first writer's revision is now stale
+    expect(
+      (await api.call("PUT", `/access-rules/${id}`, "operator", rule({ roomId: rid }), IM(1)))
+        .status,
+    ).toBe(409);
+    const list = await api.call("GET", `/access-rules?roomId=${rid}`, "operator");
+    expect(list.body.find((x: { id: string }) => x.id === id).revision).toBe(2);
+    expect(
+      (await api.call("DELETE", `/access-rules/${id}`, "operator", undefined, IM(2))).status,
+    ).toBe(204);
+  });
+
   it("moving a rule to another room republishes both", async () => {
     const a = await mkRoom(true);
     const b = await mkRoom(true);
     const r = await post(rule({ roomId: a }));
     expect((await published(a)).accessRules).toHaveLength(1);
-    await api.call("PUT", `/access-rules/${r.body.id}`, "operator", rule({ roomId: b }));
+    await api.call("PUT", `/access-rules/${r.body.id}`, "operator", rule({ roomId: b }), IM(1));
     expect((await published(a)).accessRules).toHaveLength(0);
     expect((await published(b)).accessRules).toHaveLength(1);
   });

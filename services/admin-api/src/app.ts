@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import multipart from "@fastify/multipart";
 import { makePool, migrate, runWithAuditContext, upsertTenant } from "@flowgate/db";
-import { LAYOUT_LIMITS } from "@flowgate/protocol";
+import { HEADERS, LAYOUT_LIMITS } from "@flowgate/protocol";
 import { RedisPool } from "@flowgate/redis-pool";
 import { registerScripts } from "@flowgate/redis-scripts";
 import { Inject, Module, type OnApplicationBootstrap, type OnModuleDestroy } from "@nestjs/common";
@@ -135,7 +135,7 @@ export async function buildApp(
     origin: cfg.corsOrigins,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["authorization", "content-type", "if-match"],
-    exposedHeaders: ["etag", "x-flowgate-republish"],
+    exposedHeaders: ["etag", HEADERS.republish],
   });
   app.enableShutdownHooks();
   await app.init();

@@ -161,6 +161,7 @@ export function toConnectorRoom(r: RoomRow, cookieDomain: string | null): Connec
     singleUseAdmission: r.singleUseAdmission,
     consumeFailPolicy: r.failPolicy,
     identityRequired: r.identityPolicy === "required",
+    identityHandoff: r.identityPolicy !== "none",
     linkedRoomIds: r.linkedRoomIds,
     safetyNet:
       r.mode === "safety_net" && r.safetyNet

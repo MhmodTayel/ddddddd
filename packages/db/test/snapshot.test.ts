@@ -62,6 +62,11 @@ describe("buildRoomSnapshot", () => {
     expect(() => bad({ bucketBurstSec: 10, outflowPerMin: 6 })()).not.toThrow();
   });
 
+  it("requires itemTtlSec >= queueNumberValiditySec + 900 (itemTtlSec.archive)", () => {
+    expect(bad({ queueNumberValiditySec: 600, itemTtlSec: 1499 })).toThrow(/itemTtlSec\.archive/);
+    expect(() => bad({ queueNumberValiditySec: 600, itemTtlSec: 1500 })()).not.toThrow();
+  });
+
   it("rejects bad schedule order", () => {
     expect(bad({ prequeueStartAt: new Date("2030-01-01T10:01:00Z") })).toThrow(/prequeueStartAt/);
     expect(bad({ endAt: new Date("2030-01-01T09:00:00Z") })).toThrow(/startAt must be <= endAt/);
@@ -116,6 +121,14 @@ describe("buildRoomSnapshot", () => {
         tryPassTimeoutMs: 500,
       });
       expect(toConnectorRoom(roomRow(), null).safetyNet).toBeNull();
+    });
+
+    it("announces the web login hand-off for rooms that use the login", () => {
+      const flag = (identityPolicy: "none" | "optional" | "required") =>
+        toConnectorRoom(roomRow({ identityPolicy }), null);
+      expect(flag("none")).toMatchObject({ identityHandoff: false, identityRequired: false });
+      expect(flag("optional")).toMatchObject({ identityHandoff: true, identityRequired: false });
+      expect(flag("required")).toMatchObject({ identityHandoff: true, identityRequired: true });
     });
 
     it("is required when mode is safety_net", () => {

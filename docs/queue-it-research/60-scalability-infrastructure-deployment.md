@@ -177,6 +177,7 @@ only for rooms that exist (unknown ids are counted under `rid="_unknown"`).
 | `flowgate_safetynet_transitions_total` | counter | `rid`, `to` (`active`, `dormant`) | Controller |
 | `flowgate_try_pass_total` | counter | `rid`, `decision` (`pass`, `queue`) | Front API |
 | `flowgate_shed_total` | counter | `instance`, `route` (`enqueue`, `redeem`, `ticket_status`, `consume`) | Front API (data-plane script calls refused with 429 `TOO_MANY_REQUESTS` above `FRONT_REDIS_MAX_INFLIGHT`) |
+| `flowgate_identity_total` | counter | `source` (`jwt`, `handoff`, `none`, `invalid`) | Front API (wave 7; enqueue in rooms with `identityPolicy` ≠ `none`: how the visitor was identified. `invalid` = a bearer JWT or `x-flowgate-identity` hand-off was presented but did not verify; a sustained rise means connector key drift, clock skew or abuse) |
 | `flowgate_events_consumed_total` | counter | `type` (`tazkarti.order.completed`, `tazkarti.checkout.health`, `tazkarti.event.soldout`), `result` (`ok`, `duplicate`, `no_room`, `invalid`, `retry`, `dead`) | Event Bridge (`EVENT_BRIDGE_PORT`, default 9102) |
 | `flowgate_outbox_published_total` | counter | — | Event Bridge (rows relayed from `event_outbox` to exchange `flowgate`) |
 | `flowgate_outbox_lag_seconds` | gauge | — | Event Bridge (age of the oldest unsent `event_outbox` row; 0 when empty) |

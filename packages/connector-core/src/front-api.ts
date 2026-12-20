@@ -1,6 +1,7 @@
 import type { TryPassRequest, TryPassResponse } from "@flowgate/protocol";
 import type { ConnectorSecret } from "@flowgate/protocol/node";
-import { signConnectorRequest } from "@flowgate/protocol/node";
+import { defaultCrypto } from "#default-crypto";
+import type { ConnectorCrypto } from "./crypto.ts";
 import type { ConsumeResult, FrontApiOp, FrontApiPort, TryPassOutcome } from "./types.ts";
 
 export interface FetchFrontApiOptions {
@@ -8,6 +9,7 @@ export interface FetchFrontApiOptions {
   iid: string;
   /** Called per request so key rotation takes effect without a restart. The `active` key signs. */
   keys: () => readonly ConnectorSecret[];
+  crypto?: ConnectorCrypto;
   timeoutMs?: number; // default 800
   fetch?: typeof fetch;
   nowSec?: () => number;
@@ -26,15 +28,22 @@ export class FetchFrontApi implements FrontApiPort {
     if (status === 401 || status === 403) this.o.onConfigError?.({ op, status, rid });
   }
 
+  private sign(path: string, body: string, key: ConnectorSecret): Promise<Record<string, string>> {
+    return Promise.resolve(
+      (this.o.crypto ?? defaultCrypto).signConnectorRequest(
+        { method: "POST", pathWithQuery: path, body },
+        { iid: this.o.iid, kid: key.kid, secret: key.secret },
+        this.o.nowSec?.(),
+      ),
+    );
+  }
+
   private async post(path: string, body: string): Promise<number | undefined> {
     const key = this.o.keys().find((k) => k.status === "active");
     if (!key) return undefined;
-    const headers = signConnectorRequest(
-      { method: "POST", pathWithQuery: path, body },
-      { iid: this.o.iid, kid: key.kid, secret: key.secret },
-      this.o.nowSec?.(),
-    );
     try {
+      const headers = await this.sign(path, body, key);
+
       const res = await (this.o.fetch ?? fetch)(new URL(path, this.o.baseUrl), {
         method: "POST",
         headers: { ...headers, "content-type": "application/json" },
@@ -53,13 +62,9 @@ export class FetchFrontApi implements FrontApiPort {
     if (!key) return { kind: "error", reason: "network" };
     const path = `/v1/rooms/${encodeURIComponent(rid)}/try-pass`;
     const body = JSON.stringify(req);
-    const headers = signConnectorRequest(
-      { method: "POST", pathWithQuery: path, body },
-      { iid: this.o.iid, kid: key.kid, secret: key.secret },
-      this.o.nowSec?.(),
-    );
     let res: Response;
     try {
+      const headers = await this.sign(path, body, key);
       res = await (this.o.fetch ?? fetch)(new URL(path, this.o.baseUrl), {
         method: "POST",
         headers: { ...headers, "content-type": "application/json" },

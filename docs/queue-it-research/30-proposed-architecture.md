@@ -66,7 +66,7 @@ flowchart TB
   subgraph Edge["Cloudflare CDN / WAF (D3)"]
     CDNS["Static queue page SPA<br/>(AR/EN, themes)"]
     CDNR["Cached room state<br/>GET /v1/rooms/{id}/state<br/>TTL 1s"]
-    EC["Edge connector (optional, phase 2)"]
+    EC["Edge connector (optional, phase 4)"]
   end
 
   subgraph Tazkarti["Tazkarti ecosystem (existing)"]

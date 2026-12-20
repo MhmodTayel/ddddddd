@@ -19,7 +19,14 @@ import {
 } from "@flowgate/protocol";
 import { roomKeys } from "@flowgate/redis-scripts";
 import { Redis } from "ioredis";
-import { check, createAndPublishRoom, createStack, publishIntegrationFor, sleep } from "./stack.ts";
+import {
+  check,
+  createAndPublishRoom,
+  createStack,
+  publishIntegrationFor,
+  retireRoom,
+  sleep,
+} from "./stack.ts";
 
 const MINUTE_MS = 3000;
 const NET: SafetyNetConfig = {
@@ -243,6 +250,7 @@ main()
   })
   .finally(async () => {
     stack.stop();
+    await retireRoom(pool, redis, rid);
     await pool.end().catch(() => {});
     redis.disconnect();
     setTimeout(() => process.exit(), 500).unref();

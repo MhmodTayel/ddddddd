@@ -14,7 +14,7 @@ Markers: **[REPO]** checked against code/config here, **[UNVERIFIED]** needs the
 
 - **Nothing in this repository has run against the real DC.** The go-live checklist in `infra/README.md` §6 (spikes 1, 2, 4 and 5, D16 failure domains, Vault, game days) is **entirely unticked** at this commit. A mega on-sale must not go ahead until those are done on the real platform. They are the evidence the numbers below depend on.
 - The capacity numbers in doc 20 are labelled `[ASSUMPTION, to benchmark]` (3–6k enqueue req/s per vCPU for Node/Fastify; 25–40k enqueue/s per Valkey primary). **No benchmark has been run.** Section 1 shows the arithmetic; replace the assumptions with your spike 1 numbers.
-- Doc 40 §1.3 and doc 20 §3.3 say the app smooths a burst above the Valkey ceiling with `429 + Retry-After`. **That is not implemented** (per-room overload shedding does not exist in `services/front-api`) [GAP F19]. Above the ceiling the room simply slows down and fails closed; Cloudflare rate limits are the only brake.
+- Doc 40 §1.3 and doc 20 §3.3 say the app smooths a burst above the Valkey ceiling with `429 + Retry-After`. **That now exists as per-pod, per-instance shedding** (review #114, was F19): above `FRONT_REDIS_MAX_INFLIGHT` (default 2000) concurrent script calls per Valkey instance a Front API pod answers 429 with a jittered `Retry-After` and counts it in `flowgate_shed_total`. It is a safety valve, not a capacity plan: the limit is per pod (not per room) and has not been calibrated against the real DC. Set it from your spike 1 numbers so that pods x limit stays below what the Valkey primary sustains, and rehearse it. Cloudflare rate limits remain the first brake.
 - Two behaviours to know before the event. First, a failing Valkey instance fails **its own rooms** closed (503 `UNAVAILABLE`) and does not pull Front API pods out of service: `/readyz` no longer pings instances or PostgreSQL (review #82, was F1), so a dedicated mega instance cannot take other rooms down with it. Second, a Valkey item lost at a failover or wipe is rebuilt from the visitor's signed ticket when they redeem (review #81, was F2), but an enqueue whose `201` never reached the visitor is lost, and an item that was cancelled and then lost comes back ([valkey-failover §1](valkey-failover.md#1-what-each-component-does-when-valkey-fails-from-the-code)). Neither has been measured in the real DC.
 
 ## 1. T-7 days: capacity check
@@ -23,7 +23,7 @@ Markers: **[REPO]** checked against code/config here, **[UNVERIFIED]** needs the
    - `W` = peak concurrent waiters (design point 2,000,000);
    - `E` = peak enqueue rate in requests/s at T0 (design point 50,000/s offered, doc 20 N2);
    - outflow target in visitors/min (`outflowPerMin`, design range 3,000–20,000, doc 70 D1).
-2. **Valkey primary.** Memory about 400 B per visitor, so `W` = 2M needs under 2 GB with overhead (doc 20 §3.3). The current example values give the pool 16 GiB (`infra/k8s/platform/10-valkey-values.yaml`). Throughput: if `E` is above the primary's measured ceiling (assumption 25–40k/s) the room cannot absorb the burst [GAP F19]. Decide with the business whether that is acceptable (pre-queue arrivals lose nothing by arriving late; FIFO arrivals after T0 do).
+2. **Valkey primary.** Memory about 400 B per visitor, so `W` = 2M needs under 2 GB with overhead (doc 20 §3.3). The current example values give the pool 16 GiB (`infra/k8s/platform/10-valkey-values.yaml`). Throughput: if `E` is above the primary's measured ceiling (assumption 25–40k/s) the room cannot absorb the burst; pods shed above `FRONT_REDIS_MAX_INFLIGHT` with 429 (F19 fixed). Decide with the business whether that is acceptable (pre-queue arrivals lose nothing by arriving late; FIFO arrivals after T0 do).
 3. **Front API replicas.** Arithmetic, with the assumption written out:
    ```
    per_pod_req_s   = vCPU_request_per_pod × req_per_vCPU        # prod values: cpu "2" (values-prod.yaml); req_per_vCPU = 3,000 (doc 20, ASSUMPTION, low end)
@@ -106,7 +106,7 @@ Review every item with the room owner and write it into the go/no-go sheet.
 | Redeem bucket | `outflowPerMin`, `bucketBurstSec` | `bucketBurstSec × outflowPerMin ≥ 60` |
 | `queueNumberValiditySec`, `pollAfterSec`, `usersAheadCap` | Room draft | Agreed with the owner; poll interval must be well below the validity window (doc 90 #14) |
 | `redisInstance` | Room draft | `mega-1` (§2.3) |
-| Layout | Room `layoutId`, published layout | Published, previewed in **every** state (theme porting guide §5), and reachable: the layout JSON and images are served from the **assets host** [GAP F15]. Open one published `layouts/<id>/<version>.json` URL through Cloudflare. |
+| Layout | Room `layoutId`, published layout | Published, previewed in **every** state (theme porting guide §5), and reachable: the layout JSON and images are served from the **assets host** [GAP F15: the prefixes are fixed, but the chart still has no Ingress for that host]. Open one published `layouts/<id>/<version>.json` URL through Cloudflare. |
 | Integration rules | Admin console, integrations | Every URL and API that books tickets matches a `queue` rule (integration guide §6). A missing rule is a queue bypass. |
 | Connector `FLOWGATE_CONNECTOR_MODE` | Each protected Tazkarti service | `enforce` for the event; see §6. |
 

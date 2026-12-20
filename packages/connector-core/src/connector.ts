@@ -1,7 +1,7 @@
-import type { KeyObject } from "node:crypto";
 import type { IntegrationConfigSnapshot } from "@flowgate/protocol";
 import type { ConnectorSecret, Ed25519Jwk } from "@flowgate/protocol/node";
-import { ConfigProvider } from "./config-provider.ts";
+import { ConfigProvider, type RefreshResult } from "./config-provider.ts";
+import type { ConnectorCrypto } from "./crypto.ts";
 import { decideDetailed } from "./decide.ts";
 import { FetchFrontApi } from "./front-api.ts";
 import { JwksProvider } from "./jwks-provider.ts";
@@ -32,7 +32,8 @@ export function parseConnectorMode(value: string | undefined): ConnectorMode {
 /** Explicit option wins; otherwise the environment variable; otherwise `enforce`. */
 export function resolveConnectorMode(
   option: ConnectorMode | undefined,
-  env: Record<string, string | undefined> = process.env,
+  // `process` does not exist in edge runtimes (Workers): they pass `mode` explicitly.
+  env: Record<string, string | undefined> = globalThis.process?.env ?? {},
 ): ConnectorMode {
   return option ? parseConnectorMode(option) : parseConnectorMode(env[MODE_ENV]);
 }
@@ -84,6 +85,8 @@ export interface ConnectorOptions {
   /** Poll config / JWKS in the background (default true). Disable in tests. */
   poll?: boolean;
   frontApiTimeoutMs?: number; // default 800
+  /** Crypto primitives; default: `node:crypto` on Node, WebCrypto on edge runtimes. */
+  crypto?: ConnectorCrypto;
   fetch?: typeof fetch;
   onEvent?: (e: ConnectorEvent) => void;
   /** `enforce` (default) or `shadow`; falls back to env `FLOWGATE_CONNECTOR_MODE`. */
@@ -123,6 +126,7 @@ export class FlowGateConnector {
     this.jwks = new JwksProvider({
       url: o.jwksUrl,
       pinned: o.pinnedJwks ?? [],
+      ...(o.crypto ? { crypto: o.crypto } : {}),
       ...(o.fetch ? { fetch: o.fetch } : {}),
       onError: (e) => this.log.warn({ err: e }, "flowgate: jwks refresh failed"),
     });
@@ -131,6 +135,7 @@ export class FlowGateConnector {
       configUrl: o.configUrl,
       readKey: o.readKey,
       keys: () => this.jwks.keys(),
+      ...(o.crypto ? { crypto: o.crypto } : {}),
       bootstrap: o.bootstrapConfig,
       ...(o.fetch ? { fetch: o.fetch } : {}),
       onError: (e) => this.log.warn({ error: e }, "flowgate: config refresh failed"),
@@ -140,6 +145,7 @@ export class FlowGateConnector {
       baseUrl: o.frontApiBaseUrl,
       iid: o.integrationId,
       keys: () => o.integrationKeys,
+      ...(o.crypto ? { crypto: o.crypto } : {}),
       ...(o.frontApiTimeoutMs ? { timeoutMs: o.frontApiTimeoutMs } : {}),
       ...(o.fetch ? { fetch: o.fetch } : {}),
       // Consume 401/403 is reported by the decision engine; only cancel is reported here.
@@ -151,12 +157,35 @@ export class FlowGateConnector {
 
   /** Initial JWKS + config fetch, then background polling (unless `poll: false`). */
   async start(): Promise<void> {
-    await this.jwks.refresh();
-    await this.config.refresh();
+    await this.refresh();
     if (this.o.poll !== false) {
       this.jwks.start();
       this.config.start();
     }
+  }
+
+  /**
+   * One JWKS + config refresh (JWKS first: the snapshot signature needs the keys). Never throws.
+   * Edge runtimes without timers call this on demand instead of {@link start}'s polling.
+   */
+  async refresh(): Promise<{ jwks: boolean; config: RefreshResult }> {
+    const jwks = await this.refreshJwks();
+    return { jwks, config: await this.refreshConfig() };
+  }
+
+  /** Refresh only the JWKS (never throws). True when the key set was replaced. */
+  refreshJwks(): Promise<boolean> {
+    return this.jwks.refresh();
+  }
+
+  /** Refresh only the signed integration config (never throws). */
+  refreshConfig(): Promise<RefreshResult> {
+    return this.config.refresh();
+  }
+
+  /** Version of the snapshot in use (the bootstrap's until the first successful refresh). */
+  configVersion(): number {
+    return this.config.current().snapshot.version;
   }
 
   stop(): void {
@@ -212,7 +241,8 @@ export class FlowGateConnector {
       const ctx: ConnectorContext = {
         snapshot,
         compiled,
-        admissionKeys: this.jwks.keys() as Map<string, KeyObject>,
+        admissionKeys: this.jwks.keys(),
+        ...(this.o.crypto ? { crypto: this.o.crypto } : {}),
         integrationKeys: this.o.integrationKeys,
         pepper: this.o.pepper,
         nowSec: Math.floor(Date.now() / 1000),

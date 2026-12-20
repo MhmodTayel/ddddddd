@@ -18,7 +18,7 @@ import {
   upsertTenant,
 } from "../src/index.ts";
 import { migrate } from "../src/migrate.ts";
-import { newPool, newRedis, newRoom, roomRow, uid } from "./helpers.ts";
+import { newPool, newRedis, newRoom, retireTenantRooms, roomRow, uid } from "./helpers.ts";
 
 const dyn: DynamicOutflowConfig = {
   backend: "co",
@@ -104,6 +104,7 @@ describe("wave 6 persistence", () => {
     await upsertTenant(pool, tenant, "t");
   });
   afterAll(async () => {
+    await retireTenantRooms(pool, redis, tenant);
     await pool.end();
     redis.disconnect();
   });

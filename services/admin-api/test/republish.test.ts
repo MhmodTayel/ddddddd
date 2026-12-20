@@ -55,11 +55,20 @@ describe("x-flowgate-republish header (review #86)", () => {
       `/access-rules/${created.body.id}`,
       "operator",
       rule({ roomId: a }),
+      { "if-match": '"1"' },
     );
     expect(scoped.status).toBe(200);
     // moved from tenant-wide to one room: both scopes republished (all rooms, then room a)
     expect(header(scoped.headers).republishedRoomIds.sort()).toEqual([a, b].sort());
-    const del = await api.call("DELETE", `/access-rules/${created.body.id}`, "operator");
+    const del = await api.call(
+      "DELETE",
+      `/access-rules/${created.body.id}`,
+      "operator",
+      undefined,
+      {
+        "if-match": '"2"',
+      },
+    );
     expect(del.status).toBe(204);
     expect(header(del.headers)).toEqual({ republishedRoomIds: [a], failedRoomIds: [] });
   });

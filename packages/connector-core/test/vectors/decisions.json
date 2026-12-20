@@ -110,6 +110,34 @@
         "safetyNet": null,
         "rid": "match-ident"
       },
+      "match-handoff": {
+        "enabled": true,
+        "mode": "scheduled",
+        "sessionValidityMin": 20,
+        "sessionMode": "f",
+        "cookieDomain": ".tazkarti.com",
+        "singleUseAdmission": false,
+        "consumeFailPolicy": "open",
+        "identityRequired": false,
+        "linkedRoomIds": [],
+        "safetyNet": null,
+        "rid": "match-handoff",
+        "identityHandoff": true
+      },
+      "match-handoff-req": {
+        "enabled": true,
+        "mode": "scheduled",
+        "sessionValidityMin": 20,
+        "sessionMode": "f",
+        "cookieDomain": ".tazkarti.com",
+        "singleUseAdmission": false,
+        "consumeFailPolicy": "open",
+        "identityRequired": true,
+        "linkedRoomIds": [],
+        "safetyNet": null,
+        "rid": "match-handoff-req",
+        "identityHandoff": true
+      },
       "match-linked": {
         "enabled": true,
         "mode": "scheduled",
@@ -395,6 +423,48 @@
         "action": {
           "type": "queue",
           "rid": "match-ident"
+        }
+      },
+      {
+        "name": "handoff",
+        "triggers": [
+          {
+            "logic": "and",
+            "parts": [
+              {
+                "validator": "path",
+                "operator": "starts-with",
+                "values": ["/handoff/"],
+                "negate": false,
+                "ignoreCase": false
+              }
+            ]
+          }
+        ],
+        "action": {
+          "type": "queue",
+          "rid": "match-handoff"
+        }
+      },
+      {
+        "name": "handoff-req",
+        "triggers": [
+          {
+            "logic": "and",
+            "parts": [
+              {
+                "validator": "path",
+                "operator": "starts-with",
+                "values": ["/handoff-req/"],
+                "negate": false,
+                "ignoreCase": false
+              }
+            ]
+          }
+        ],
+        "action": {
+          "type": "queue",
+          "rid": "match-handoff-req"
         }
       },
       {
@@ -1808,6 +1878,155 @@
       }
     },
     {
+      "name": "hand-off: browser redirect carries #idt for a logged-in user",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/handoff/book",
+        "headers": {
+          "accept": "text/html"
+        },
+        "cookies": {},
+        "isNavigation": true,
+        "userId": "user-42"
+      },
+      "expect": {
+        "decision": {
+          "type": "redirect",
+          "status": 302,
+          "location": "https://queue.tazkarti.com/r/match-handoff?target=https%3A%2F%2Ftazkarti.com%2Fhandoff%2Fbook#idt=tz-web.ik-1.eyJ2IjoxLCJyaWQiOiJtYXRjaC1oYW5kb2ZmIiwic3ViIjoidXNlci00MiIsImlhdCI6MTgwMDAwMDIwMCwiZXhwIjoxODAwMDAwNTAwfQ.ebu0jx-wY32YNCerGRsgM8C7fCzFrujmKgsqVIH1338",
+          "setCookies": [],
+          "responseHeaders": {
+            "cache-control": "no-store"
+          }
+        }
+      }
+    },
+    {
+      "name": "hand-off: AJAX x-flowgate-redirect carries #idt",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/handoff/api/seats",
+        "headers": {
+          "accept": "application/json",
+          "x-flowgate-ajax": "https://tazkarti.com/handoff/page"
+        },
+        "cookies": {},
+        "isNavigation": false,
+        "userId": "user-42"
+      },
+      "expect": {
+        "decision": {
+          "type": "ajax-queue",
+          "status": 200,
+          "responseHeaders": {
+            "cache-control": "no-store",
+            "x-flowgate-redirect": "https://queue.tazkarti.com/r/match-handoff?target=https%3A%2F%2Ftazkarti.com%2Fhandoff%2Fpage#idt=tz-web.ik-1.eyJ2IjoxLCJyaWQiOiJtYXRjaC1oYW5kb2ZmIiwic3ViIjoidXNlci00MiIsImlhdCI6MTgwMDAwMDIwMCwiZXhwIjoxODAwMDAwNTAwfQ.ebu0jx-wY32YNCerGRsgM8C7fCzFrujmKgsqVIH1338",
+            "access-control-expose-headers": "x-flowgate-redirect"
+          }
+        }
+      }
+    },
+    {
+      "name": "hand-off: native client gets no #idt (it sends its bearer JWT)",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/handoff/api/seats",
+        "headers": {
+          "accept": "application/json",
+          "x-flowgate-client": "native"
+        },
+        "cookies": {},
+        "isNavigation": false,
+        "userId": "user-42"
+      },
+      "expect": {
+        "decision": {
+          "type": "native-queue",
+          "status": 403,
+          "responseHeaders": {
+            "cache-control": "no-store",
+            "x-flowgate-queue": "match-handoff"
+          },
+          "body": {
+            "code": "QUEUE_REQUIRED",
+            "rid": "match-handoff",
+            "enqueueUrl": "https://queue.tazkarti.com/v1/rooms/match-handoff/enqueue"
+          }
+        }
+      }
+    },
+    {
+      "name": "hand-off: visitor not logged in → plain queue URL",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/handoff/book",
+        "headers": {
+          "accept": "text/html"
+        },
+        "cookies": {},
+        "isNavigation": true
+      },
+      "expect": {
+        "decision": {
+          "type": "redirect",
+          "status": 302,
+          "location": "https://queue.tazkarti.com/r/match-handoff?target=https%3A%2F%2Ftazkarti.com%2Fhandoff%2Fbook",
+          "setCookies": [],
+          "responseHeaders": {
+            "cache-control": "no-store"
+          }
+        }
+      }
+    },
+    {
+      "name": "hand-off: room without identityHandoff never gets #idt",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/m1/book",
+        "headers": {
+          "accept": "text/html"
+        },
+        "cookies": {},
+        "isNavigation": true,
+        "userId": "user-42"
+      },
+      "expect": {
+        "decision": {
+          "type": "redirect",
+          "status": 302,
+          "location": "https://queue.tazkarti.com/r/match-1?target=https%3A%2F%2Ftazkarti.com%2Fm1%2Fbook",
+          "setCookies": [],
+          "responseHeaders": {
+            "cache-control": "no-store"
+          }
+        }
+      }
+    },
+    {
+      "name": "hand-off: identity-required room, same user id as claims.sub",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/handoff-req/book",
+        "headers": {
+          "accept": "text/html"
+        },
+        "cookies": {},
+        "isNavigation": true,
+        "userId": "user-7"
+      },
+      "expect": {
+        "decision": {
+          "type": "redirect",
+          "status": 302,
+          "location": "https://queue.tazkarti.com/r/match-handoff-req?target=https%3A%2F%2Ftazkarti.com%2Fhandoff-req%2Fbook#idt=tz-web.ik-1.eyJ2IjoxLCJyaWQiOiJtYXRjaC1oYW5kb2ZmLXJlcSIsInN1YiI6InVzZXItNyIsImlhdCI6MTgwMDAwMDIwMCwiZXhwIjoxODAwMDAwNTAwfQ.hxPhZ3Xq7tOUmBKg419unMunzGdYX40Qd-XXrmEh6H0",
+          "setCookies": [],
+          "responseHeaders": {
+            "cache-control": "no-store"
+          }
+        }
+      }
+    },
+    {
       "name": "cancel with a session: cancel port called, cookie cleared",
       "request": {
         "method": "GET",
@@ -2400,5 +2619,151 @@
         "cancelled": []
       }
     }
-  ]
+  ],
+  "identityHandoff": {
+    "description": "Wave 7 web login hand-off: verify `token` for room `rid` at `nowSec` with `keys` (iid, kid, secret). expect = claims, or null for anything invalid. MAC input = 'flowgate-idt.v1.' + iid + '.' + kid + '.' + b64u(claims JSON), HMAC-SHA256 with the base64url-decoded secret.",
+    "keys": {
+      "iid": "tz-web",
+      "keys": [
+        {
+          "kid": "ik-1",
+          "secret": "wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t8",
+          "status": "active"
+        },
+        {
+          "kid": "ik-0",
+          "secret": "yMnKy8zNzs_Q0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5uc",
+          "status": "retired"
+        }
+      ]
+    },
+    "cases": [
+      {
+        "name": "valid, active key",
+        "rid": "match-handoff",
+        "token": "tz-web.ik-1.eyJ2IjoxLCJyaWQiOiJtYXRjaC1oYW5kb2ZmIiwic3ViIjoidXNlci00MiIsImlhdCI6MTgwMDAwMDE5MCwiZXhwIjoxODAwMDAwNDkwfQ.Q4Z1v5TQgsyBVxAJXoViiE8tpUfBDHy3aIlOQddb_tM",
+        "expect": {
+          "v": 1,
+          "rid": "match-handoff",
+          "sub": "user-42",
+          "iat": 1800000190,
+          "exp": 1800000490
+        }
+      },
+      {
+        "name": "valid, retired key",
+        "rid": "match-handoff",
+        "token": "tz-web.ik-0.eyJ2IjoxLCJyaWQiOiJtYXRjaC1oYW5kb2ZmIiwic3ViIjoidXNlci00MiIsImlhdCI6MTgwMDAwMDE5MCwiZXhwIjoxODAwMDAwNDkwfQ.6wR-XEBGyK5asadKWteCjhX5PF76929MtjogW5pGKj0",
+        "expect": {
+          "v": 1,
+          "rid": "match-handoff",
+          "sub": "user-42",
+          "iat": 1800000190,
+          "exp": 1800000490
+        }
+      },
+      {
+        "name": "valid at exp",
+        "rid": "match-handoff",
+        "token": "tz-web.ik-1.eyJ2IjoxLCJyaWQiOiJtYXRjaC1oYW5kb2ZmIiwic3ViIjoidXNlci00MiIsImlhdCI6MTgwMDAwMDE5MCwiZXhwIjoxODAwMDAwMjAwfQ.8baVU46jAH5_w6fn1ubr9nySIaR_anengKKRhYbZmCw",
+        "expect": {
+          "v": 1,
+          "rid": "match-handoff",
+          "sub": "user-42",
+          "iat": 1800000190,
+          "exp": 1800000200
+        }
+      },
+      {
+        "name": "expired by one second",
+        "rid": "match-handoff",
+        "token": "tz-web.ik-1.eyJ2IjoxLCJyaWQiOiJtYXRjaC1oYW5kb2ZmIiwic3ViIjoidXNlci00MiIsImlhdCI6MTgwMDAwMDE5MCwiZXhwIjoxODAwMDAwMTk5fQ.kvkl7eNtsULOPZqQurp8Of6WYPsfGBeF9wW0Thm3EXg",
+        "expect": null
+      },
+      {
+        "name": "other room",
+        "rid": "match-1",
+        "token": "tz-web.ik-1.eyJ2IjoxLCJyaWQiOiJtYXRjaC1oYW5kb2ZmIiwic3ViIjoidXNlci00MiIsImlhdCI6MTgwMDAwMDE5MCwiZXhwIjoxODAwMDAwNDkwfQ.Q4Z1v5TQgsyBVxAJXoViiE8tpUfBDHy3aIlOQddb_tM",
+        "expect": null
+      },
+      {
+        "name": "lifetime 601 s",
+        "rid": "match-handoff",
+        "token": "tz-web.ik-1.eyJ2IjoxLCJyaWQiOiJtYXRjaC1oYW5kb2ZmIiwic3ViIjoidXNlci00MiIsImlhdCI6MTgwMDAwMDE5OSwiZXhwIjoxODAwMDAwODAwfQ.Kthp-OTFXAFYKePv1NQLveClpB48jZWNe4eGT32D4ik",
+        "expect": null
+      },
+      {
+        "name": "lifetime 600 s",
+        "rid": "match-handoff",
+        "token": "tz-web.ik-1.eyJ2IjoxLCJyaWQiOiJtYXRjaC1oYW5kb2ZmIiwic3ViIjoidXNlci00MiIsImlhdCI6MTgwMDAwMDIwMCwiZXhwIjoxODAwMDAwODAwfQ.8YY4rW2CjYzQ30SKYmmS35VzIyQjxKto3-l5H5wgVYw",
+        "expect": {
+          "v": 1,
+          "rid": "match-handoff",
+          "sub": "user-42",
+          "iat": 1800000200,
+          "exp": 1800000800
+        }
+      },
+      {
+        "name": "exp not after iat",
+        "rid": "match-handoff",
+        "token": "tz-web.ik-1.eyJ2IjoxLCJyaWQiOiJtYXRjaC1oYW5kb2ZmIiwic3ViIjoidXNlci00MiIsImlhdCI6MTgwMDAwMDIwMCwiZXhwIjoxODAwMDAwMjAwfQ.57ndHnHpKSzuMtfnTwMaCf3D_MMCvuGvSzFWopSS9fE",
+        "expect": null
+      },
+      {
+        "name": "empty sub",
+        "rid": "match-handoff",
+        "token": "tz-web.ik-1.eyJ2IjoxLCJyaWQiOiJtYXRjaC1oYW5kb2ZmIiwic3ViIjoiIiwiaWF0IjoxODAwMDAwMTkwLCJleHAiOjE4MDAwMDA0OTB9.DFo3BD3fVSh1zilNZ2_c8smo5nudMcdx00tZ74M_C1k",
+        "expect": null
+      },
+      {
+        "name": "unknown kid",
+        "rid": "match-handoff",
+        "token": "tz-web.ik-9.eyJ2IjoxLCJyaWQiOiJtYXRjaC1oYW5kb2ZmIiwic3ViIjoidXNlci00MiIsImlhdCI6MTgwMDAwMDE5MCwiZXhwIjoxODAwMDAwNDkwfQ.l96kJGR6QPhx9W5hvnJwCOJd5GGRvx_9sstEB_YVTCM",
+        "expect": null
+      },
+      {
+        "name": "signed with another secret",
+        "rid": "match-handoff",
+        "token": "tz-web.ik-1.eyJ2IjoxLCJyaWQiOiJtYXRjaC1oYW5kb2ZmIiwic3ViIjoidXNlci00MiIsImlhdCI6MTgwMDAwMDE5MCwiZXhwIjoxODAwMDAwNDkwfQ.TA5iqFC5wF7WbJ2UHh-ZOQB2xdRzWzaebVAICKqPySM",
+        "expect": null
+      },
+      {
+        "name": "unknown integration",
+        "rid": "match-handoff",
+        "token": "other.ik-1.eyJ2IjoxLCJyaWQiOiJtYXRjaC1oYW5kb2ZmIiwic3ViIjoidXNlci00MiIsImlhdCI6MTgwMDAwMDE5MCwiZXhwIjoxODAwMDAwNDkwfQ.Q4Z1v5TQgsyBVxAJXoViiE8tpUfBDHy3aIlOQddb_tM",
+        "expect": null
+      },
+      {
+        "name": "tampered claims",
+        "rid": "match-handoff",
+        "token": "tz-web.ik-1.eyJ2IjoxLCJyaWQiOiJtYXRjaC1oYW5kb2ZmIiwic3ViIjoiYWRtaW4iLCJpYXQiOjE4MDAwMDAxOTAsImV4cCI6MTgwMDAwMDQ5MH0.Q4Z1v5TQgsyBVxAJXoViiE8tpUfBDHy3aIlOQddb_tM",
+        "expect": null
+      },
+      {
+        "name": "three segments",
+        "rid": "match-handoff",
+        "token": "tz-web.ik-1.eyJ2IjoxLCJyaWQiOiJtYXRjaC1oYW5kb2ZmIiwic3ViIjoidXNlci00MiIsImlhdCI6MTgwMDAwMDE5MCwiZXhwIjoxODAwMDAwNDkwfQ",
+        "expect": null
+      },
+      {
+        "name": "five segments",
+        "rid": "match-handoff",
+        "token": "tz-web.ik-1.eyJ2IjoxLCJyaWQiOiJtYXRjaC1oYW5kb2ZmIiwic3ViIjoidXNlci00MiIsImlhdCI6MTgwMDAwMDE5MCwiZXhwIjoxODAwMDAwNDkwfQ.Q4Z1v5TQgsyBVxAJXoViiE8tpUfBDHy3aIlOQddb_tM.x",
+        "expect": null
+      },
+      {
+        "name": "padded base64url",
+        "rid": "match-handoff",
+        "token": "tz-web.ik-1.eyJ2IjoxLCJyaWQiOiJtYXRjaC1oYW5kb2ZmIiwic3ViIjoidXNlci00MiIsImlhdCI6MTgwMDAwMDE5MCwiZXhwIjoxODAwMDAwNDkwfQ=.Q4Z1v5TQgsyBVxAJXoViiE8tpUfBDHy3aIlOQddb_tM",
+        "expect": null
+      },
+      {
+        "name": "not a token",
+        "rid": "match-handoff",
+        "token": "garbage",
+        "expect": null
+      }
+    ]
+  }
 }

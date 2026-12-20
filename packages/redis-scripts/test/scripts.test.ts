@@ -425,8 +425,10 @@ describe("redeem", () => {
       maxRedirects: 5,
       rebuildTtlMs: 30_000,
       tgt: "https://t.example/book",
+      enqAtMs: 1_700_000_123_000,
     });
     expect(r).toMatchObject({ ok: true, k, first: true });
+    expect(await redis.hget(itemKey(c.rid, cohortQid), "enqAt")).toBe("1700000123000"); // #124
     const item = await redis.hgetall(itemKey(c.rid, cohortQid));
     expect(item).toMatchObject({ k: String(k), ph: "pre", status: "redeemed", rebuilt: "1" });
     expect(await redis.pttl(itemKey(c.rid, cohortQid))).toBeGreaterThan(0);

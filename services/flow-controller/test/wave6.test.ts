@@ -13,6 +13,7 @@ import { computeHorizon, etaSeconds, resumeUrl } from "../src/notify.ts";
 import { closeMinute, percentile } from "../src/stats.ts";
 import {
   cleanupRoom,
+  cleanupSeeded,
   connectPg,
   makeController,
   makeRedisPool,
@@ -38,6 +39,7 @@ afterEach(async () => {
 });
 afterAll(async () => {
   for (const rid of rooms) await cleanupRoom(redis, pool, rid);
+  await cleanupSeeded(redis, pool);
   await pool.query("DELETE FROM backend_health WHERE backend = ANY($1)", [backends]);
   await redisPool.quit();
   await pool.end();
@@ -288,6 +290,31 @@ describe("dynamic outflow (AIMD)", () => {
     await publishConfig(rid, { outflowPerMin: 10 });
     await waitFor(async () => (await dyn(rid)) === 30, 8000); // clamped to the (new) min
   }, 90_000);
+
+  it("an outflowPerMin edit made while no controller leads restarts AIMD on takeover (#126)", async () => {
+    const backend = newBackend();
+    const { rid } = await seed({
+      outflowPerMin: 100,
+      tickMs: 250,
+      startInMs: 100,
+      dynamicOutflow: dynCfg(backend),
+    });
+    await setHealth(backend, 5000, 0.2, 300); // stale: AIMD holds
+    const c1 = start("dyn-base-1", { healthTtlMs: 100 });
+    await c1.start();
+    await waitFor(async () => (await state(rid)).dynOutflowBase === "100", 8000);
+    expect(await dyn(rid)).toBe(100);
+    await c1.stop();
+    // edit the published config with nobody leading (no pub/sub message reaches a controller)
+    const k = roomKeys(rid).config;
+    const cfg = { ...JSON.parse((await redis.get(k)) as string), outflowPerMin: 300 };
+    await redis.set(k, JSON.stringify(cfg));
+    const c2 = start("dyn-base-2", { healthTtlMs: 100 });
+    await c2.start();
+    await waitFor(() => c2.roomsLed().includes(rid), 10_000);
+    await waitFor(async () => (await dyn(rid)) === 300, 8000);
+    expect((await state(rid)).dynOutflowBase).toBe("300");
+  }, 60_000);
 
   it("a room without dynamicOutflow never writes dynOutflow and reports the configured rate", async () => {
     const { rid } = await seed({ outflowPerMin: 123, tickMs: 250, startInMs: 100 });

@@ -1,6 +1,6 @@
-import type { KeyObject } from "node:crypto";
 import { type IntegrationConfigSnapshot, JWS_TYP } from "@flowgate/protocol";
-import { verifyJws } from "@flowgate/protocol/node";
+import { defaultCrypto } from "#default-crypto";
+import type { ConnectorCrypto, VerifyKey } from "./crypto.ts";
 import { type CompiledRules, compileRules } from "./matcher.ts";
 
 export type RefreshResult =
@@ -13,7 +13,8 @@ export interface ConfigProviderOptions {
   configUrl: string; // full URL of GET /v1/integrations/{iid}/config
   readKey: string;
   /** Snapshot verification keys (the JWKS keys). */
-  keys: () => Map<string, KeyObject>;
+  keys: () => Map<string, VerifyKey>;
+  crypto?: ConnectorCrypto;
   /** Unsigned snapshot baked into the build; used until the first successful refresh. */
   bootstrap: IntegrationConfigSnapshot;
   intervalMs?: number; // default 30 s
@@ -59,11 +60,14 @@ export class ConfigProvider {
       if (res.status === 304) return { status: "not_modified" };
       if (!res.ok) return this.fail(`config http ${res.status}`);
       const jws = (await res.text()).trim();
-      const snap = verifyJws<IntegrationConfigSnapshot>(jws, {
-        typs: [JWS_TYP.snapshot],
-        keys: this.o.keys(),
-        nowSec: this.o.nowSec?.() ?? Math.floor(Date.now() / 1000),
-      });
+      const snap = await (this.o.crypto ?? defaultCrypto).verifyJws<IntegrationConfigSnapshot>(
+        jws,
+        {
+          typs: [JWS_TYP.snapshot],
+          keys: this.o.keys(),
+          nowSec: this.o.nowSec?.() ?? Math.floor(Date.now() / 1000),
+        },
+      );
       if (snap.v !== 1 || snap.iid !== this.o.iid || typeof snap.rooms !== "object") {
         return this.fail("snapshot shape or iid mismatch");
       }

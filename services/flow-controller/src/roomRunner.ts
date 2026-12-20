@@ -436,16 +436,21 @@ export class RoomRunner {
     this.postAt = null;
     this.postAtLookup = false;
     try {
-      const [dyn, phase, archivedAt] = await Promise.all([
+      const [dyn, base, phase, archivedAt] = await Promise.all([
         redis.hget(keys.state, "dynOutflow"),
+        redis.hget(keys.state, "dynOutflowBase"),
         redis.hget(keys.state, "phase"),
         redis.hget(keys.state, "archivedAt"),
       ]);
       const d = cfg?.dynamicOutflow;
       if (cfg && d) {
         const v = Number(dyn);
+        // #126: when the published outflowPerMin differs from the one the persisted value was derived
+        // from, an operator edited it while no controller led: restart AIMD from the new value.
+        // A missing base (state written before wave 7) keeps the persisted value.
+        const baseChanged = base !== null && Number(base) !== cfg.outflowPerMin;
         this.dynOutflow =
-          dyn !== null && Number.isFinite(v) && v > 0
+          dyn !== null && Number.isFinite(v) && v > 0 && !baseChanged
             ? clampOutflow(v, d)
             : clampOutflow(cfg.outflowPerMin, d);
       } else {
@@ -544,6 +549,7 @@ export class RoomRunner {
           autoT0AtMs: isoToMs(cfg.startAt),
           autoEndAtMs: isoToMs(cfg.endAt),
           dynOutflowPerMin: cfg.dynamicOutflow ? outflow : null,
+          dynOutflowBase: cfg.dynamicOutflow ? cfg.outflowPerMin : null,
         }),
       );
       if (!res.ok) {

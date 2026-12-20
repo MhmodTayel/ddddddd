@@ -92,6 +92,8 @@ export type QueueViewModel =
       reason: "offline" | "fatal";
       /** The state we would show if the network worked: keeps the number on screen. */
       lastUsersAhead: number | null;
+      /** Api error code behind a fatal reason (e.g. `ROOM_REQUIRES_LOGIN`), else null. */
+      code?: string | null;
     });
 
 export function progressPct(usersAhead: number | null, initialAhead: number | null): number {
@@ -129,7 +131,13 @@ export function deriveViewModel(input: ViewModelInput): QueueViewModel {
 
   if (!ticket) {
     if (flags.fatalError) {
-      return { ...base, kind: "error_offline", reason: "fatal", lastUsersAhead: null };
+      return {
+        ...base,
+        kind: "error_offline",
+        reason: "fatal",
+        lastUsersAhead: null,
+        code: flags.fatalError,
+      };
     }
     if (flags.offline) {
       return { ...base, kind: "error_offline", reason: "offline", lastUsersAhead: null };
@@ -149,7 +157,13 @@ export function deriveViewModel(input: ViewModelInput): QueueViewModel {
   if (!eligible && ticket.exp * 1000 <= nowMs) return { ...base, kind: "expired" };
 
   if (flags.fatalError) {
-    return { ...base, kind: "error_offline", reason: "fatal", lastUsersAhead: null };
+    return {
+      ...base,
+      kind: "error_offline",
+      reason: "fatal",
+      lastUsersAhead: null,
+      code: flags.fatalError,
+    };
   }
   // First fetch still pending (restored ticket): neutral skeleton, not an error.
   if (!state && !flags.offline) return { ...base, kind: "drawing" };

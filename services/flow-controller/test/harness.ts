@@ -67,8 +67,12 @@ export interface SeedOptions {
 }
 
 /** Inserts a published room in PostgreSQL and its config snapshot in Redis. */
+/** Every room seeded by this process, with the Redis client it was seeded on (review #127). */
+const seeded = new Map<string, Redis>();
+
 export async function seedRoom(redis: Redis, pool: pg.Pool, o: SeedOptions = {}) {
   const rid = o.rid ?? newRid();
+  seeded.set(rid, redis);
   const tickMs = o.tickMs ?? 250;
   const outflowPerMin = o.outflowPerMin ?? 600;
   await pool.query(
@@ -128,7 +132,15 @@ export async function seedRoom(redis: Redis, pool: pg.Pool, o: SeedOptions = {})
   return { rid, cfg };
 }
 
+/** Cleans up every room this process seeded, even ones a test forgot to register (review #127). */
+export async function cleanupSeeded(redis: Redis, pool: pg.Pool) {
+  for (const rid of [...seeded.keys()]) await cleanupRoom(redis, pool, rid);
+}
+
 export async function cleanupRoom(redis: Redis, pool: pg.Pool, rid: string) {
+  const own = seeded.get(rid);
+  seeded.delete(rid);
+  if (own && own !== redis) await deleteRoom(own, rid).catch(() => undefined);
   await deleteRoom(redis, rid);
   await pool.query("DELETE FROM room_checkpoint WHERE room_id=$1", [rid]);
   await pool.query("DELETE FROM room_checkpoint_latest WHERE room_id=$1", [rid]);

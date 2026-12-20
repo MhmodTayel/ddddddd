@@ -141,6 +141,8 @@ describe("queueTarget", () => {
     expect(queueTarget(QUEUE)).toBe(QUEUE);
     expect(queueTarget("ftp://x")).toBeNull();
     expect(queueTarget("")).toBeNull();
+    // Wave 7: the login hand-off lives in the fragment and must survive.
+    expect(queueTarget(`${QUEUE}#idt=a.b.c.d`)).toBe(`${QUEUE}#idt=a.b.c.d`);
     expect(queueTarget(null)).toBeNull();
   });
 });

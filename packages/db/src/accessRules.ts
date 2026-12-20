@@ -11,10 +11,11 @@ export interface AccessRuleRow {
   priority: number;
   createdAt: Date;
   createdBy: string | null;
+  revision: number;
 }
 
 export const ACCESS_RULE_COLUMNS =
-  "id, tenant_id, room_id, priority, action, conditions, expires_at, note, created_at, created_by";
+  "id, tenant_id, room_id, priority, action, conditions, expires_at, note, created_at, created_by, revision";
 
 export function rowToAccessRule(x: Raw): AccessRuleRow {
   return {
@@ -29,6 +30,7 @@ export function rowToAccessRule(x: Raw): AccessRuleRow {
     priority: x.priority,
     createdAt: x.created_at,
     createdBy: x.created_by ?? null,
+    revision: x.revision ?? 1,
   };
 }
 

@@ -35,6 +35,7 @@ import {
   signTicket,
   verifyChallenge,
   verifyConnectorRequest,
+  verifyIdentityHandoff,
   verifyPow,
   verifyTicket,
 } from "@flowgate/protocol/node";
@@ -236,7 +237,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
           .header("access-control-allow-methods", "GET, POST, OPTIONS")
           .header(
             "access-control-allow-headers",
-            `content-type, authorization, ${HEADERS.ticket}, if-none-match`,
+            `content-type, authorization, ${HEADERS.ticket}, ${HEADERS.identity}, if-none-match`,
           )
           .header("access-control-max-age", "600")
           .code(204)
@@ -494,6 +495,37 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
   };
 
+  /**
+   * Who is the visitor? Order: Tazkarti bearer JWT (native apps), then the web login hand-off the
+   * connector put in the queue URL fragment (`x-flowgate-identity`, rid-bound, HMAC with the
+   * integration keys), else nobody. A credential that does not verify is "no login": the caller
+   * never learns which part failed (review #112).
+   */
+  const resolveIdentity = async (req: FastifyRequest, rid: string): Promise<Identity | null> => {
+    const token = bearer(req);
+    if (token && deps.identity) {
+      const id = await deps.identity.verify(token);
+      if (id) {
+        metrics.identity.inc({ source: "jwt" });
+        return id;
+      }
+    }
+    const handoff = headerString(req, HEADERS.identity);
+    if (handoff) {
+      const c = verifyIdentityHandoff(handoff, {
+        keys: cfg.integrationKeys,
+        rid,
+        nowSec: nowSec(),
+      });
+      if (c) {
+        metrics.identity.inc({ source: "handoff" });
+        return { userId: c.sub };
+      }
+    }
+    metrics.identity.inc({ source: token || handoff ? "invalid" : "none" });
+    return null;
+  };
+
   /** Precedence: token, then code, then the verified userId. No invite at all: Lua answers INVITE_REQUIRED. */
   const resolveInvite = (
     rid: string,
@@ -683,8 +715,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         let idh: string | undefined;
         let identity: Identity | null = null;
         if (rc.identityPolicy !== "none") {
-          const token = bearer(req);
-          identity = token && deps.identity ? await deps.identity.verify(token) : null;
+          identity = await resolveIdentity(req, rid);
           if (identity) idh = hashIdentity(cfg.hashPepper, identity.userId);
           else if (rc.identityPolicy === "required") throw new HttpError("ROOM_REQUIRES_LOGIN");
         }
@@ -880,6 +911,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
             // The ticket is verified (signature + exp): a lost item is rebuilt from it (review #81).
             rebuildTtlMs: t.exp * 1000 - Date.now(),
             tgt: t.tgt,
+            // The ticket carries no separate enqueue time; `iat` (issued at enqueue) stands in (#124).
+            enqAtMs: t.iat * 1000,
             cap: concurrencyCap(rc),
           }),
         );

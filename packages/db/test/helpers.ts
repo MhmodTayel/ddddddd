@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { deleteRoom } from "@flowgate/redis-scripts";
 import { Redis } from "ioredis";
 import pg from "pg";
 import type { NewRoom } from "../src/repos.ts";
@@ -11,6 +12,15 @@ export const REDIS_URL = process.env.REDIS_URL ?? "redis://localhost:6379";
 export const uid = (p: string) => `${p}-${randomBytes(4).toString("hex")}`;
 export const newPool = () => new pg.Pool({ connectionString: DATABASE_URL, max: 4 });
 export const newRedis = () => new Redis(REDIS_URL);
+
+/** Review #127: archive the test tenant's rooms and delete their Redis keys on cleanup. */
+export async function retireTenantRooms(pool: pg.Pool, redis: Redis, tenant: string) {
+  const { rows } = await pool.query<{ id: string }>(
+    "UPDATE room SET status = 'archived', updated_at = now() WHERE tenant_id = $1 AND status <> 'archived' RETURNING id",
+    [tenant],
+  );
+  for (const r of rows) await deleteRoom(redis, r.id);
+}
 
 export function newRoom(over: Partial<NewRoom> & Pick<NewRoom, "id" | "tenantId">): NewRoom {
   const t0 = new Date(Date.now() + 600_000);

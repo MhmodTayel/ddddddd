@@ -3,12 +3,14 @@ import {
   type ChallengeClaims,
   type ChallengeResponse,
   type EnqueueRequest,
+  HEADERS,
   JWS_TYP,
   parseJws,
   type RedeemResponse,
   type RoomStateDoc,
   type TicketStatusResponse,
 } from "@flowgate/protocol";
+import { getHandoff } from "./identity.ts";
 import { startPolling } from "./poller.ts";
 import { solveInWorker } from "./pow-client.ts";
 import {
@@ -109,7 +111,11 @@ export class HttpQueueClient implements QueueClient {
   }
 
   challenge(rid: string): Promise<ChallengeResponse> {
-    return this.request(`/v1/rooms/${enc(rid)}/challenge`, { method: "POST", body: "{}" });
+    return this.request(`/v1/rooms/${enc(rid)}/challenge`, {
+      method: "POST",
+      body: "{}",
+      headers: identityHeaders(rid),
+    });
   }
 
   async solveChallenge(
@@ -130,6 +136,7 @@ export class HttpQueueClient implements QueueClient {
     const res = await this.request<Omit<EnqueueResult, "claims">>(`/v1/rooms/${enc(rid)}/enqueue`, {
       method: "POST",
       body: JSON.stringify(req),
+      headers: identityHeaders(rid),
     });
     const { verifyTicketLocal } = await web();
     return { ...res, claims: verifyTicketLocal(res.ticket) };
@@ -162,6 +169,12 @@ export class HttpQueueClient implements QueueClient {
 }
 
 const enc = encodeURIComponent;
+
+/** `x-flowgate-identity` (wave 7 web login hand-off) when the visitor arrived with one. */
+function identityHeaders(rid: string): Record<string, string> {
+  const token = getHandoff(rid);
+  return token ? { [HEADERS.identity]: token } : {};
+}
 
 async function toApiError(res: Response): Promise<QueueApiError> {
   let body: Partial<ApiError> = {};

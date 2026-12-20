@@ -136,6 +136,15 @@ The plugin registers an `onRequest` hook on the root instance (it does not use e
 3. **Never cache protected responses publicly.** Redirects and queue answers are `Cache-Control: no-store`. Do not put a shared cache in front of matched URLs without varying on the session cookie.
 4. **Single-use and identity.** For rooms with `singleUseAdmission` the first use of a token calls `consume`. For `identityRequired` rooms provide `getUserId`; the token and the session are bound to the user.
    **One place per account (identity rooms).** With room `identityPolicy: "required"` (or `optional` for logged-in visitors) the Front API verifies the Tazkarti JWT (`TAZKARTI_JWKS_URL`) at enqueue, derives `idh = HMAC(pepper, userId)` and a deterministic `qid` from it, so a second enqueue by the same account (any browser or network) returns the **existing** place (`200`, `existing: true`). The ticket and the admission token carry `idh`. In the connector, `getUserId(req)` must return the same user id the JWT's `sub` carries; the connector computes `HMAC(pepper, userId)` with the shared `pepper` and rejects a token whose `idh` differs (`token_rejected:identity_mismatch`), a token when no user is available (`identity_missing`), and a session cookie issued to another user. Sharing an admission link or a cookie with another account therefore does not work; for anonymous rooms the single-use `consume` is the protection instead.
+   **Web login hand-off (wave 7).** The queue page lives on another origin and cannot read Tazkarti's login, so the connector hands it over. When the room's published config has `identityHandoff` (any `identityPolicy` other than `none`) and `getUserId(req)` returns a user, the queue URL (browser `302 Location`, and the `x-flowgate-redirect` header for AJAX callers) ends in `#idt=<token>`:
+
+   ```
+   token = iid "." kid "." b64u(JSON {v:1, rid, sub, iat, exp}) "." b64u(HMAC-SHA256(secret, "flowgate-idt.v1." iid "." kid "." b64u(JSON)))
+   ```
+
+   `secret` is the integration's **active** connector key (the one that signs session cookies); `sub` is the id `getUserId` returned; `exp = iat + 300 s` (the Front API refuses a lifetime above 600 s). The queue page reads the fragment, removes it with `history.replaceState`, keeps the token in memory and in `sessionStorage` (per room, for reloads) and sends it as `x-flowgate-identity` on the challenge and enqueue calls. The Front API resolves the visitor in this order: bearer JWT (native apps), then a hand-off that verifies against `FRONT_INTEGRATION_KEYS` (the `rid` must be the room being entered, key active, next or retired, not expired), else nobody. A hand-off that fails for any reason is treated as "not logged in" (`identityPolicy: "required"` answers `ROOM_REQUIRES_LOGIN`); the answer never says why. Native apps (`x-flowgate-client: native`) keep using their bearer JWT and never get a fragment. Other-language connectors implement the format against `packages/connector-core/test/vectors/decisions.json` (`identityHandoff` section and the `hand-off:` decision cases).
+
+   Privacy properties: the fragment is never sent to a server, CDN, proxy or access log, and never appears in `Referer`; the token is gone from the address bar before the first API call, so it is not in browser history, bookmarks or a copied link. It only says *who* the visitor is for one room and 5 minutes; it is not an admission, so a leaked token cannot skip the queue (it can only let someone join that room as that user until it expires). The Front API stores no token: it keeps `idh = HMAC(pepper, sub)` as before, and the page never sees the plain user id (the token is opaque to it; its `sub` is readable by anyone holding the token, so treat it like a short-lived credential in the visitor's tab). Rotate the connector key as usual (section 10): tokens signed with a retired key keep verifying while it stays in `FRONT_INTEGRATION_KEYS`.
 5. **End the session on completion.** Add a `cancel` rule for the "order confirmed" URL so the ticket is closed (best effort; a failing cancel never blocks the request).
 6. **Keep the bootstrap config current** in each release, so a cold start with an unreachable config endpoint still enforces your rules.
 
@@ -194,6 +203,7 @@ Admission (token) keys are published through the JWKS; rotation there needs no c
 |---|---|
 | Nothing is ever queued | Mode is `shadow`; rule does not match the URL (check `no_rule` counters); `unknown_room`; room `enabled: false` (reason `room_disabled`). |
 | Redirect loop after the queue | The admission token's `tgt` (scheme/host/path) differs from the URL the connector computes: missing `trustProxy`/`trust proxy`, so the connector sees `http://internal-host`. See `token_rejected:target_mismatch`. |
+| `ROOM_REQUIRES_LOGIN` in an identified room although the visitor is logged in | The connector had no user at redirect time (no `#idt` on the queue URL), the room's published config lacks `identityHandoff` (republish the integration), the hand-off expired (visitor waited > 5 min on the booking page), or `FRONT_INTEGRATION_KEYS` lacks the connector's key. Watch `flowgate_identity_total{source="invalid"}`. |
 | Everyone queued again after login | Identified room and `getUserId` returns nothing at connector time (guards run later on Fastify), `token_rejected:identity_missing`, or `identity_mismatch`. |
 | `token_rejected:already_used` | Single-use token replayed or opened in a second tab. Expected. |
 | Cookie not accepted on sibling subdomains | Snapshot room `cookieDomain` unset/incorrect; sessions are per room (`flowgate_s_<rid>`). |
@@ -211,3 +221,204 @@ Admission (token) keys are published through the JWKS; rotation there needs no c
 - Do not cache matched URLs at a CDN without bypassing/varying on the session cookie.
 - Do not switch to `enforce` for a big on-sale before a clean shadow run.
 - Do not copy decision logic into your app; upgrade the connector package instead (the shared conformance vectors guarantee identical behaviour across adapters).
+
+## 13. Edge connector (Cloudflare Worker)
+
+For sites behind Cloudflare, `packages/connector-cloudflare` runs the **same decision logic** (`connector-core`: rules, session cookies, admission tokens, single-use `consume`, `cancel`, safety-net try-pass, shadow mode, the shared conformance vectors) as a Worker in front of the origin. Use it when you cannot or do not want to change the origin application. Visitors without a valid session never reach the origin.
+
+How it differs from the in-app adapters:
+
+- **Crypto and I/O.** connector-core's logic depends on a small `ConnectorCrypto` interface. The Worker uses the WebCrypto implementation (`webCrypto`: Ed25519 verify, HMAC-SHA256, SHA-256), `fetch`, and the Cache API / optional KV. No `nodejs_compat`, no `node:*` imports (the build test checks the bundle). The Node implementation is unchanged for Fastify/NestJS.
+- **No background timers.** The first request on a cold isolate fetches JWKS + signed config before deciding (a few hundred ms, once per isolate). After that the config is refreshed in the background (`ctx.waitUntil`) every 30 s (`FLOWGATE_CONFIG_REFRESH_SEC`), the JWKS every hour. Last known good is kept in memory, and every successful answer is copied to the Cache API (and to KV when `FLOWGATE_KV` is bound): a new isolate falls back to that copy when the control plane is down (network error, timeout or 5xx; 4xx still surfaces as the configuration error it is). The copy is verified like a fresh one.
+- **Failure policy is unchanged** (§8): active rooms fail closed. With no bootstrap config and no reachable/cached signed config the Worker answers `503 {"code":"CONNECTOR_ERROR"}` (it cannot know what to protect) until the first config arrives; set `FLOWGATE_BOOTSTRAP_CONFIG` to enforce from a baked-in snapshot instead. Missing or malformed bindings are `503` in enforce mode; an explicit `shadow` Worker keeps serving. An unreachable origin is `502`.
+- **Client IP** for safety-net try-pass is `CF-Connecting-IP`.
+
+### Deploy
+
+```ts
+// src/worker.ts of your own Worker project (or use the packaged dist/worker.mjs as is)
+import { createFlowGateWorker } from "@flowgate/connector-cloudflare";
+export default createFlowGateWorker({
+  getUserId: async (request, env) => /* decode your session / JWT, return the user id or undefined */ undefined,
+});
+```
+
+`pnpm --filter @flowgate/connector-cloudflare build` produces `packages/connector-cloudflare/dist/worker.mjs` (anonymous rooms only; identity rooms need your own entry with `getUserId`). Terraform (`infra/cloudflare/terraform/edge_connector.tf`, off by default) uploads the bundle and the route; see `infra/cloudflare/README.md`.
+
+| Binding | Kind | Meaning |
+|---|---|---|
+| `FLOWGATE_INTEGRATION_ID` | var | integration id (`tz-web`) |
+| `FLOWGATE_FRONT_API_URL` | var | Front API base URL (consume, cancel, try-pass; base of the defaults below) |
+| `FLOWGATE_CONFIG_URL` | var, optional | default `{FRONT_API_URL}/v1/integrations/{iid}/config` |
+| `FLOWGATE_JWKS_URL` | var, optional | default `{FRONT_API_URL}/.well-known/flowgate-jwks.json` |
+| `FLOWGATE_PINNED_JWKS` | var, optional | JSON `[{kid,x}]`, always trusted (recommended) |
+| `FLOWGATE_BOOTSTRAP_CONFIG` | var, optional | JSON snapshot used until the first signed config |
+| `FLOWGATE_CONNECTOR_MODE` | var, optional | `enforce` (default) or `shadow` |
+| `FLOWGATE_CONFIG_REFRESH_SEC`, `FLOWGATE_JWKS_REFRESH_SEC`, `FLOWGATE_FRONT_API_TIMEOUT_MS` | var, optional | 30, 3600, 800 |
+| `FLOWGATE_CONFIG_READ_KEY` | **secret** | bearer key of the config endpoint |
+| `FLOWGATE_INTEGRATION_KEYS` | **secret** | keyring JSON `[{kid,secret,status}]` |
+| `FLOWGATE_PEPPER` | **secret** | identity-hash pepper |
+| `FLOWGATE_KV` | KV binding, optional | second last-known-good store |
+
+Rules of the road for the Worker: the route must cover every protected path including APIs (§6.2); do not put another cache in front of matched URLs (§6.3); roll out in `shadow` first (§7: set the variable, redeploy). Decision records go to the Worker's logs (`wrangler tail` / Workers Logs) as JSON lines.
+
+Not covered: Worker unit tests run against fakes (Node WebCrypto, fake `fetch` / Cache API); a real deployment has not been exercised yet, so do the shadow rollout on staging first.
+
+## 14. Domain events (RabbitMQ) for Tazkarti's backend team
+
+FlowGate and Tazkarti's backend talk over RabbitMQ (ADR-0013). Two durable **topic** exchanges, both declared by FlowGate (declaring them yourself with the same arguments is harmless):
+
+| Exchange | Who publishes | Routing key = event `type` |
+|---|---|---|
+| `tazkarti` | Tazkarti's backend | `tazkarti.order.completed`, `tazkarti.checkout.health`, `tazkarti.event.soldout` |
+| `flowgate` | FlowGate (transactional outbox, persistent, publisher confirms) | `flowgate.room.phase_changed`, `flowgate.room.stats.minute`, `flowgate.visitor.notify` |
+
+Every message is JSON (`content-type: application/json`, persistent) in one envelope. The TypeScript types are in `packages/protocol/src/contract.ts` (`EventEnvelope` and the `*Event` types); the examples below match them exactly.
+
+```json
+{ "id": "<unique string, max 128>", "type": "<routing key>", "at": "<ISO-8601>", "data": { } }
+```
+
+- `id` is the dedupe key: FlowGate applies an `id` once, so **retry a publish with the same `id`**, never a new one. Use a UUID or your order/event id.
+- `type` must equal the routing key. `at` is when it happened (ISO-8601, UTC).
+- Delivery is at-least-once. A message that fails validation, or keeps failing, is dead-lettered to `flowgate.event-bridge.dead` (exchange `flowgate.dlx`); the platform team watches that queue. **A dead-lettered `order.completed` is a session slot that is never freed**, so alert on it.
+
+### 13.1 What Tazkarti publishes (to exchange `tazkarti`)
+
+#### `tazkarti.order.completed`
+
+Publish once per **successfully completed order** (payment confirmed), from your order service, not from the web layer. FlowGate then marks the visitor's queue item completed, frees the concurrency-cap slot of fixed sessions and drops the notification opt-in.
+
+```json
+{
+  "id": "0b2f6c0e-5e0a-4f4e-9d8e-6c0f5a3d1b11",
+  "type": "tazkarti.order.completed",
+  "at": "2026-03-01T18:42:07.512Z",
+  "data": {
+    "roomId": "cup-final-2026",
+    "eventId": "evt-48213",
+    "flowgateQid": "mYq3Zp0xT1c8mQy4Rk2VdA",
+    "userId": "u-77120",
+    "orderId": "ord-9931204"
+  }
+}
+```
+
+| Field | Required | Notes |
+|---|---|---|
+| `orderId` | yes | Non-empty string (max 256). Audit only. |
+| `roomId` **or** `eventId` | one of them | `roomId`: the FlowGate room id (`^[a-z0-9][a-z0-9-]{1,62}$`). `eventId`: the room's `tazkartiEventId`; the message then applies to **every published room of that event**. Prefer `roomId` when you have it (see below). |
+| `flowgateQid` **or** `userId` | one of them | See the next paragraph. `flowgateQid` is 16 to 64 characters of `A-Za-z0-9_-`. |
+
+**Anonymous checkouts MUST send `flowgateQid`** (review #121). For a logged-in visitor in an identity room (`identityPolicy: "required"`, or `"optional"` with a logged-in visitor) FlowGate derives the same `qid` from `userId`, so `userId` alone is enough. An **anonymous** visitor's `qid` is random and cannot be derived, so a message with neither a `flowgateQid` nor a `userId` is rejected (dead-lettered) and the visitor's slot stays occupied until the session expires. If you have both, send both: `flowgateQid` wins.
+
+**Where your site gets the `qid`.** The connector does not (yet) hand the `qid` to your application code as a field; read it from the session the connector already validated on the request, in this order:
+
+1. The session cookie `flowgate_s_<roomId>` (cookie sessions), or the request header `x-flowgate-session` (native/header sessions). The value is `v1.<kid>.<rid>.<qid>.<iat>.<sv>.<sm>.<rt>.<idh>.<mac>`: ten dot-separated parts, none of which contains a dot. **`qid` is the 4th part and `rid` (your `roomId`) the 3rd.** The connector has already verified the MAC on this same request (a request with an invalid session never reaches your handler in `enforce` mode), so your order handler only splits the string; do not trust a cookie from any other source. Read it when the checkout request is made and keep it with the order (for example in the cart or order row), because the payment confirmation may arrive from a webhook with no cookie.
+2. The admission token (`flowgate_token`, claims `qid`, `rid`, `jti`...) exists only on the first request after the queue; the connector strips it with a `302`, so do not use it.
+
+Two cases where there is **no queue item** to complete, so do not send a `flowgateQid`: `rt` (8th part) = `timeout` (a fail-open pass of a safety-net room; the `qid` part is the literal `timeout`), and no session at all (the matched URL was not protected). For those, send `userId` if the visitor is logged in, otherwise do not publish the event (it would only be dead-lettered). For `rt` = `exempt` (a linked room's pass) send the `roomId` and `qid` from the same cookie.
+
+#### `tazkarti.checkout.health`
+
+Publish **at least every 15 seconds per checkout back end** while a room that uses dynamic outflow is open (`dynamicOutflow.backend` must equal `backend`). FlowGate keeps the latest row per back end and treats health older than the room's `staleAfterSec` (30 to 600 s, set per room) as **stale**: the outflow is then held, not raised, and the metric `flowgate_dynamic_outflow_stale` goes to 1. So the cadence must be well under `staleAfterSec`: aim for 10 to 15 s, never more than 15 s.
+
+```json
+{
+  "id": "5d7e1c0a-3b52-47d5-bb9e-0a6a9c1f6d10",
+  "type": "tazkarti.checkout.health",
+  "at": "2026-03-01T18:42:15.000Z",
+  "data": { "backend": "checkout-main", "p95Ms": 640, "errorRate": 0.004, "windowSec": 30 }
+}
+```
+
+`p95Ms` is the 95th percentile of checkout latency in milliseconds over the last `windowSec` seconds (integer 1 to 86400), `errorRate` the fraction of failed requests in the same window (0 to 1, not a percentage). A stale or older `at` never overwrites a newer row.
+
+#### `tazkarti.event.soldout`
+
+Publish when an event has **no inventory left**. Every published room whose `tazkartiEventId` equals `eventId` receives a `post` command (the room ends) and an audit row `room.command` by `event-bridge`. Repeating it is harmless.
+
+```json
+{
+  "id": "9a41f8b2-0c6d-4a0e-8f3d-52a1d3b7c9e4",
+  "type": "tazkarti.event.soldout",
+  "at": "2026-03-01T19:10:44.101Z",
+  "data": { "eventId": "evt-48213" }
+}
+```
+
+Publish it only when sold out really is final: it ends the rooms of the event.
+
+### 13.2 What FlowGate emits (exchange `flowgate`)
+
+Bind your own durable queue to exchange `flowgate` with the routing keys you need, for example `flowgate.visitor.notify` for the notification service and `flowgate.room.#` for dashboards. Dedupe on `id` (delivery is at-least-once). Notify and minute-stats ids are derived from the visitor or the room and minute, so a re-emit after a controller takeover carries the same `id`. A phase change may be emitted again after a takeover under a different `id`: ignore a transition whose `to` you already hold.
+
+#### `flowgate.room.phase_changed`
+
+Emitted by the flow controller whenever a room's phase changes (`idle`, `pre`, `queue`, `paused`, `post`, `dormant`; `from` is `null` for the first observation of a room).
+
+```json
+{
+  "id": "6f1d7c2e-8a3b-5c4d-9e0f-1a2b3c4d5e6f",
+  "type": "flowgate.room.phase_changed",
+  "at": "2026-03-01T18:00:00.250Z",
+  "data": { "roomId": "cup-final-2026", "from": "pre", "to": "queue", "tazkartiEventId": "evt-48213" }
+}
+```
+
+#### `flowgate.room.stats.minute`
+
+One per room per closed minute while the controller leads it (the same row as `room_stats_minute`, which the console reads). Counters are for the minute, gauges are at its end; `waitP50Sec` and `waitP95Sec` are `null` when nobody was redeemed in the minute.
+
+```json
+{
+  "id": "c0a8e6d4-2f31-5b7a-8d90-3e4f5a6b7c8d",
+  "type": "flowgate.room.stats.minute",
+  "at": "2026-03-01T18:43:00.020Z",
+  "data": {
+    "roomId": "cup-final-2026",
+    "minute": "2026-03-01T18:42:00.000Z",
+    "enqueued": 18240,
+    "redeemed": 598,
+    "cancelled": 112,
+    "completed": 431,
+    "rejectedPow": 35,
+    "rejectedCaptcha": 4,
+    "rejectedRule": 220,
+    "queueSize": 91210,
+    "theta": 4503599627373000,
+    "outflowTargetPerMin": 600,
+    "outflowEffectivePerMin": 450,
+    "redeemThrottled": 7,
+    "waitP50Sec": 312,
+    "waitP95Sec": 1180
+  }
+}
+```
+
+`theta` is an integer below 2^53 (cohort keys below 2^52, FIFO keys 2^52 + sequence): read it as a JSON number in a language with 64-bit integers or doubles, never as a 32-bit int. `outflowTargetPerMin` is the configured (or AIMD-effective) target and `outflowEffectivePerMin` what was actually admitted in the minute.
+
+#### `flowgate.visitor.notify`
+
+For **Tazkarti's notification service** (D13): FlowGate does not send push or SMS itself. It emits one event per opted-in visitor, once per `kind`, when the visitor is close to their turn. Only logged-in visitors can opt in, which is why `userId` is always set.
+
+- `turn_near`: fewer than the room's `notify.leadSec` seconds of outflow separate the visitor from θ. `etaSec` is the estimated seconds until eligible.
+- `eligible`: the visitor's turn has come (`etaSec` is 0). With `leadSec = 0` only this kind is sent.
+
+```json
+{
+  "id": "3b9d5e7f-1c2a-5d4e-8f6a-7b8c9d0e1f2a",
+  "type": "flowgate.visitor.notify",
+  "at": "2026-03-01T18:51:20.400Z",
+  "data": {
+    "roomId": "cup-final-2026",
+    "tazkartiEventId": "evt-48213",
+    "userId": "u-77120",
+    "kind": "turn_near",
+    "etaSec": 118,
+    "resumeUrl": "https://queue.tazkarti.com/r/cup-final-2026"
+  }
+}
+```
+
+Send the visitor to `resumeUrl` from the notification; the queue page takes it from there (the event carries no admission token: the visitor still redeems through the page). `order.completed` removes the visitor's notification opt-in.

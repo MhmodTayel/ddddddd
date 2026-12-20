@@ -111,7 +111,7 @@ Publishes a new config version (`rooms.operate`). Use it to **slow** admissions 
 
 - Cloudflare rate limits are the first layer (defaults challenge 10 / enqueue 5 / redeem 10 requests per 10 s per IP, 10 s block, in `infra/cloudflare/terraform`). Review blocks in the Cloudflare dashboard **[UNVERIFIED]**, and the Front API metrics `flowgate_enqueue_total{result="blocked"|"challenge_failed"|"captcha_required"}`.
 - Tightening a limit is a Terraform change (`terraform plan` / `apply`, with `CLOUDFLARE_API_TOKEN`), approved by the IC and `[ORG]` the security owner. Do it with the Cloudflare dashboard only if Terraform is not available, and write the change back to Terraform afterwards, or the next apply will undo it.
-- There is **no per-room overload shedding** in the Front API [GAP F19]: do not wait for a `429 + Retry-After` from the origin.
+- The Front API sheds load per pod and Valkey instance (review #114, was F19): above `FRONT_REDIS_MAX_INFLIGHT` concurrent script calls it answers `429 TOO_MANY_REQUESTS` with a `Retry-After` of 1–3 s, counted in `flowgate_shed_total{instance,route}`. Watch `rate(flowgate_shed_total[1m])`: a sustained non-zero rate means the pods or the Valkey primary are saturated (add Front API replicas first; a Valkey primary at its ceiling needs a dedicated instance for the room). The queue page and connectors retry on 429. Raising `FRONT_REDIS_MAX_INFLIGHT` is a config change and a rollout; it moves the limit, not the capacity.
 
 ### 5.2 Connector or origin site problems (not FlowGate)
 
