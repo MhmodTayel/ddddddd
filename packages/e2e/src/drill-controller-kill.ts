@@ -19,8 +19,8 @@ import {
   joinCandidates,
   noDoubleAdmission,
   printReport,
-  Traffic,
   TARGET,
+  Traffic,
   thetaMonotone,
   type Verdict,
 } from "./drill-lib.ts";

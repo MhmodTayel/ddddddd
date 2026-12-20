@@ -68,17 +68,34 @@ spec:
         {{- end }}
       ports:
         - {protocol: TCP, port: {{ $comp.port }}}
+    {{- if eq $comp.name "front-api" }}
+    # Prometheus scrapes the Front API metrics port (never reachable through the ingress)
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $np.monitoring.namespace }}}}
+          podSelector:
+            matchLabels:
+              {{- toYaml $np.monitoring.podLabels | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: {{ $.Values.frontApi.metricsPort }}}
+    {{- end }}
   {{- if or $comp.to $comp.ext.enabled }}
   egress:
     {{- range $t := $comp.to }}
     {{- $tt := index $targets $t }}
+    {{- /* Valkey: data port plus the Sentinel port, for the primary instance and every `additional` one */}}
+    {{- $all := ternary (concat (list $tt) ($tt.additional | default list)) (list $tt) (eq $t "valkey") }}
+    {{- range $inst := $all }}
     - to:
-        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $tt.namespace }}}}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $inst.namespace }}}}
           podSelector:
             matchLabels:
-              {{- toYaml $tt.podLabels | nindent 14 }}
+              {{- toYaml $inst.podLabels | nindent 14 }}
       ports:
-        - {protocol: TCP, port: {{ $tt.port }}}
+        - {protocol: TCP, port: {{ $inst.port }}}
+        {{- if $inst.sentinelPort }}
+        - {protocol: TCP, port: {{ $inst.sentinelPort }}}
+        {{- end }}
+    {{- end }}
     {{- end }}
     {{- if $comp.ext.enabled }}
     - to:

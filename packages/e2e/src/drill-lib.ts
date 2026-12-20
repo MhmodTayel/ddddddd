@@ -37,7 +37,12 @@ export interface StateSample {
 
 const REQUEST_TIMEOUT_MS = 4000;
 
-async function http(method: string, url: string, body?: unknown, headers: Record<string, string> = {}) {
+async function http(
+  method: string,
+  url: string,
+  body?: unknown,
+  headers: Record<string, string> = {},
+) {
   const res = await fetch(url, {
     method,
     headers: { ...(body ? { "content-type": "application/json" } : {}), ...headers },
@@ -106,7 +111,13 @@ export class Traffic {
     if (r.status !== 200) return null;
     try {
       const s: RoomStateDoc = verifyState(r.text, { keys: this.keys });
-      const sample = { t: Date.now(), theta: s.theta, v: s.v, issuedAt: s.issuedAt, phase: s.phase };
+      const sample = {
+        t: Date.now(),
+        theta: s.theta,
+        v: s.v,
+        issuedAt: s.issuedAt,
+        phase: s.phase,
+      };
       this.states.push(sample);
       return sample;
     } catch {
@@ -115,14 +126,21 @@ export class Traffic {
   }
 
   async ticketEligible(h: Held): Promise<boolean> {
-    const r = await tryHttp("GET", `${this.front}/v1/rooms/${this.rid}/tickets/${h.qid}`, undefined, {
-      "x-flowgate-ticket": h.ticket,
-    });
+    const r = await tryHttp(
+      "GET",
+      `${this.front}/v1/rooms/${this.rid}/tickets/${h.qid}`,
+      undefined,
+      {
+        "x-flowgate-ticket": h.ticket,
+      },
+    );
     return r.status === 200 && (JSON.parse(r.text) as TicketStatusResponse).eligible;
   }
 
   async redeem(h: Held, record = true): Promise<number> {
-    const r = await tryHttp("POST", `${this.front}/v1/rooms/${this.rid}/redeem`, { ticket: h.ticket });
+    const r = await tryHttp("POST", `${this.front}/v1/rooms/${this.rid}/redeem`, {
+      ticket: h.ticket,
+    });
     if (record) this.rec("redeem", r.status);
     return r.status;
   }
@@ -220,7 +238,8 @@ export function failClosedOnlyInGap(
   const dirty = fails.filter((f) => !CLEAN_CLOSED.has(f.status));
   const before = fails.filter((f) => f.t < faultAt - 250);
   const after = recoveredAt === null ? [] : fails.filter((f) => f.t > recoveredAt + graceMs);
-  const pass = dirty.length === 0 && before.length === 0 && after.length === 0 && recoveredAt !== null;
+  const pass =
+    dirty.length === 0 && before.length === 0 && after.length === 0 && recoveredAt !== null;
   return {
     name: "fails closed (503) only during the gap",
     pass,
@@ -268,7 +287,11 @@ export function noDoubleAdmission(
 }
 
 /** First sample after `from` matching the predicate. */
-export function firstAfter(samples: Sample[], from: number, pred: (s: Sample) => boolean): Sample | null {
+export function firstAfter(
+  samples: Sample[],
+  from: number,
+  pred: (s: Sample) => boolean,
+): Sample | null {
   return samples.find((s) => s.t > from && pred(s)) ?? null;
 }
 

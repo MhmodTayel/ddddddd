@@ -1,6 +1,6 @@
 import { I18nProvider } from "@heroui/react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { createClient } from "../client/index.ts";
+import { createClient, loadRuntimeConfig, type QueueClient } from "../client/index.ts";
 import { DIR, detectLang, type Lang, LOCALE } from "../i18n/index.ts";
 import { DEFAULT_LAYOUT } from "../layout/defaults.ts";
 import { blocksSample, htmlSample } from "../layout/samples/index.ts";
@@ -76,10 +76,15 @@ function TitleSync() {
   return null;
 }
 
-const { client, mock } = createClient(params);
-if (mock) allowLocalAssets([`${location.origin}/samples/`, `${location.origin}/presets/`]);
+/** Created once `/config.json` has been read (see `App`), so one image serves every environment. */
+function makeClient(config: Awaited<ReturnType<typeof loadRuntimeConfig>>) {
+  const created = createClient(params, config);
+  if (created.mock)
+    allowLocalAssets([`${location.origin}/samples/`, `${location.origin}/presets/`]);
+  return created;
+}
 
-function LiveRoot() {
+function LiveRoot({ client, mock }: { client: QueueClient; mock: boolean }) {
   const [lang, setLang] = useLang();
   const { rid, target } = parseRoute(location.pathname, params, {
     mock,
@@ -120,6 +125,17 @@ function PreviewRoot() {
   return <Root ctrl={ctrl} lang={lang} setLang={setLang} mock />;
 }
 
+const configPromise = loadRuntimeConfig();
+
 export function App() {
-  return params.get("preview") === "1" ? <PreviewRoot /> : <LiveRoot />;
+  const [created, setCreated] = useState<ReturnType<typeof makeClient> | null>(null);
+  useEffect(() => {
+    let live = true;
+    void configPromise.then((c) => live && setCreated(makeClient(c)));
+    return () => {
+      live = false;
+    };
+  }, []);
+  if (params.get("preview") === "1") return <PreviewRoot />;
+  return created ? <LiveRoot client={created.client} mock={created.mock} /> : null;
 }

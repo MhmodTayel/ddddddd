@@ -20,7 +20,9 @@ import { RedisPool } from "../src/pool.ts";
 
 const enabled = process.env.FLOWGATE_TEST_SENTINEL === "1";
 const GROUP = process.env.FLOWGATE_TEST_SENTINEL_NAME ?? "flowgate-ha";
-const SENTINELS = (process.env.FLOWGATE_TEST_SENTINELS ?? "127.0.0.1:26390,127.0.0.1:26391,127.0.0.1:26392")
+const SENTINELS = (
+  process.env.FLOWGATE_TEST_SENTINELS ?? "127.0.0.1:26390,127.0.0.1:26391,127.0.0.1:26392"
+)
   .split(",")
   .map((s) => {
     const [host, port] = s.split(":");
@@ -155,7 +157,8 @@ async function scenario(
         run.errors[m] = (run.errors[m] ?? 0) + 1;
         // NOREPLICAS = the client reached the promoted primary, which refuses writes (fail closed)
         // until a replica has re-synced: client-side recovery is done, replication is catching up.
-        if (m === "NOREPLICAS" && run.triggerAt && run.reachedNewAt === null) run.reachedNewAt = Date.now();
+        if (m === "NOREPLICAS" && run.triggerAt && run.reachedNewAt === null)
+          run.reachedNewAt = Date.now();
         if (run.triggerAt && run.firstFailAt === null) {
           run.firstFailAt = Date.now();
           run.lastOkBeforeFail = lastOk;
@@ -236,7 +239,8 @@ describe.skipIf(!enabled)("RedisPool over Sentinel (needs pnpm infra:ha:up)", ()
         // With min-replicas-to-write 1 and a single replica the promoted primary refuses writes until
         // a replica is back (fail closed, by design): restart the killed node so it re-syncs.
         const name = CONTAINER_BY_PORT[oldPort] as string;
-        if (!docker("ps", "--format", "{{.Names}}").split("\n").includes(name)) docker("start", name);
+        if (!docker("ps", "--format", "{{.Names}}").split("\n").includes(name))
+          docker("start", name);
       },
     );
     expect(r.newPort).not.toBe(r.oldPort);

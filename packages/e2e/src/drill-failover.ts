@@ -19,7 +19,7 @@
  * drill prints a notice and the recovery invariants are expected to FAIL (that is the finding).
  */
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { makePool, migrate } from "@flowgate/db";
 import { parseRedisInstances, RedisPool } from "@flowgate/redis-pool";
@@ -49,7 +49,10 @@ import {
 const GROUP = "flowgate-ha";
 const SENTINELS = [26390, 26391, 26392].map((port) => ({ host: "127.0.0.1", port }));
 const INSTANCES = JSON.stringify({ default: { sentinels: SENTINELS, name: GROUP } });
-const CONTAINER: Record<number, string> = { 6390: "flowgate-ha-primary", 6391: "flowgate-ha-replica" };
+const CONTAINER: Record<number, string> = {
+  6390: "flowgate-ha-primary",
+  6391: "flowgate-ha-replica",
+};
 const FAULT = process.env.DRILL_FAULT === "failover" ? "failover" : "kill";
 const BUDGET_MS = Number(process.env.DRILL_RECOVERY_BUDGET_MS ?? 45_000);
 const docker = (...a: string[]) => execFileSync("docker", a, { encoding: "utf8" });
@@ -72,16 +75,12 @@ async function sentinelCall(...args: string[]): Promise<unknown> {
 const masterPort = async () =>
   Number(((await sentinelCall("SENTINEL", "get-master-addr-by-name", GROUP)) as string[])[1]);
 
-const servicesAreSentinelAware = ["services/front-api/src", "services/flow-controller/src"].every((d) => {
-  const grep = (f: string) => readFileSync(resolve(ROOT, d, f), "utf8").includes("redis-pool");
-  return ["config.ts", "server.ts", "main.ts"].some((f) => {
-    try {
-      return grep(f);
-    } catch {
-      return false;
-    }
-  });
-});
+const servicesAreSentinelAware = ["services/front-api/src", "services/flow-controller/src"].every(
+  (d) =>
+    readdirSync(resolve(ROOT, d)).some(
+      (f) => f.endsWith(".ts") && readFileSync(resolve(ROOT, d, f), "utf8").includes("redis-pool"),
+    ),
+);
 
 async function main(): Promise<boolean> {
   const oldPort = await masterPort();
@@ -146,12 +145,26 @@ async function main(): Promise<boolean> {
     }
     electedMs = Date.now() - faultAt;
     if (FAULT === "kill") docker("start", CONTAINER[oldPort] as string);
-    console.log(`Sentinel promoted :${newPort} after ${electedMs} ms${FAULT === "kill" ? "; killed node restarted" : ""}`);
+    console.log(
+      `Sentinel promoted :${newPort} after ${electedMs} ms${FAULT === "kill" ? "; killed node restarted" : ""}`,
+    );
 
+    // Recovery = first enqueue 201 after the first failure (successes in the instants before the
+    // clients notice the dead primary do not count).
     let recovered: { t: number } | null = null;
     for (let i = 0; i < BUDGET_MS / 250 + 40 && !recovered; i++) {
       await sleep(250);
-      recovered = firstAfter(t.samples, faultAt, (s) => s.op === "enqueue" && s.status === 201);
+      const firstFail = firstAfter(
+        t.samples,
+        faultAt,
+        (s) => s.op === "enqueue" && s.status !== 201 && s.status !== 200,
+      );
+      if (firstFail)
+        recovered = firstAfter(
+          t.samples,
+          firstFail.t,
+          (s) => s.op === "enqueue" && s.status === 201,
+        );
     }
     const recoveredAt = recovered?.t ?? null;
     await sleep(8000);

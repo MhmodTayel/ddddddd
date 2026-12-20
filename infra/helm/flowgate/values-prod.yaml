@@ -45,7 +45,24 @@ adminApi:
     ASSETS_PUBLIC_BASE_URL: https://assets.queue.tazkarti.com
     S3_ENDPOINT: http://flowgate-hl.minio.svc.cluster.local:9000
 
-queuePage: { replicas: 3 }
+queuePage:
+  replicas: 3
+  env:
+    FRONT_API_URL: https://queue.tazkarti.com
+    ASSETS_BASE_URL: https://assets.queue.tazkarti.com
+    ADMIN_ORIGIN: https://flowgate-admin.tazkarti.internal
+
+redis:
+  instances:
+    default:
+      sentinels: # TODO(platform): the real Sentinel Service DNS names (3 Sentinels, one per failure domain)
+        - { host: valkey-a-sentinel.valkey.svc.cluster.local, port: 26379 }
+      name: flowgate-a # Sentinel master group
+
+monitoring:
+  serviceMonitors: { enabled: true, labels: { release: kube-prometheus-stack } }
+  prometheusRule: { enabled: true, labels: { release: kube-prometheus-stack } }
+  dashboards: { enabled: true }
 
 networkPolicy:
   # CAPTCHA rooms (Turnstile siteverify) and identity rooms (JWKS) need outbound HTTPS from front-api.

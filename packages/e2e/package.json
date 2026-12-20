@@ -11,7 +11,8 @@
     "typecheck": "tsc -p tsconfig.json",
     "bundle-smoke": "tsx src/bundle-smoke.ts",
     "drill:redis": "tsx src/drill-failover.ts",
-    "drill:controller": "tsx src/drill-controller-kill.ts"
+    "drill:controller": "tsx src/drill-controller-kill.ts",
+    "load:stack": "tsx src/load-stack.ts"
   },
   "dependencies": {
     "@flowgate/connector-core": "workspace:*",

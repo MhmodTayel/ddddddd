@@ -1,15 +1,29 @@
-{{- if and .Values.flowController.enabled .Values.flowController.serviceMonitor.enabled }}
-{{- $ctx := dict "root" . "name" "flow-controller" "key" "flowController" }}
+{{- /* ServiceMonitors (prometheus-operator). `flowController.serviceMonitor.enabled` is kept for the controller only. */}}
+{{- $sm := .Values.monitoring.serviceMonitors }}
+{{- $targets := list }}
+{{- if and .Values.flowController.enabled (or $sm.enabled .Values.flowController.serviceMonitor.enabled) }}
+{{- $targets = append $targets (dict "name" "flow-controller" "key" "flowController") }}
+{{- end }}
+{{- if and .Values.frontApi.enabled $sm.enabled }}
+{{- $targets = append $targets (dict "name" "front-api" "key" "frontApi") }}
+{{- end }}
+{{- range $t := $targets }}
+{{- $ctx := dict "root" $ "name" $t.name "key" $t.key }}
+---
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
   name: {{ include "fg.fullname" $ctx }}
   labels:
     {{- include "fg.labels" $ctx | nindent 4 }}
+    {{- with $sm.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
 spec:
   selector:
     matchLabels:
       {{- include "fg.selector" $ctx | nindent 6 }}
   endpoints:
-    - {port: http, path: /metrics, interval: 5s}
+    # front-api serves metrics on its own port (FRONT_METRICS_PORT); the controller on its HTTP port.
+    - {port: {{ ternary "metrics" "http" (eq $t.name "front-api") }}, path: /metrics, interval: {{ $sm.interval }}}
 {{- end }}
