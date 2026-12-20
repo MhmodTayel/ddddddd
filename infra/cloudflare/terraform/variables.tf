@@ -67,3 +67,112 @@ variable "rate_limits" {
     redeem    = { requests = 10, period = 10, timeout = 10 }
   }
 }
+
+# --- Optional edge connector (Cloudflare Worker, packages/connector-cloudflare) -----------------------------------
+variable "enable_edge_connector" {
+  description = "Deploy the FlowGate connector Worker and its routes on the protected zone. Off by default."
+  type        = bool
+  default     = false
+}
+
+variable "edge_connector_script_name" {
+  type    = string
+  default = "flowgate-connector"
+}
+
+variable "edge_connector_bundle_path" {
+  description = "Built Worker bundle (`pnpm --filter @flowgate/connector-cloudflare build`), relative to this directory."
+  type        = string
+  default     = "../../../packages/connector-cloudflare/dist/worker.mjs"
+}
+
+variable "edge_connector_compatibility_date" {
+  type    = string
+  default = "2026-01-01"
+}
+
+variable "edge_connector_zone_id" {
+  description = "Zone id of the PROTECTED site (the zone whose traffic the Worker route intercepts), not the queue zone unless they are the same."
+  type        = string
+  default     = null
+}
+
+variable "edge_connector_routes" {
+  description = "Worker route patterns on the protected zone, e.g. [\"tazkarti.com/*\", \"www.tazkarti.com/*\"]. Every protected path must be covered (APIs too)."
+  type        = list(string)
+  default     = []
+}
+
+variable "edge_connector_integration_id" {
+  description = "FlowGate integration id (iid of the signed snapshot), e.g. tz-web."
+  type        = string
+  default     = null
+}
+
+variable "edge_connector_mode" {
+  description = "`shadow` (log only, applies nothing) or `enforce`. Roll out in shadow first (integration guide §7)."
+  type        = string
+  default     = "shadow"
+  validation {
+    condition     = contains(["shadow", "enforce"], var.edge_connector_mode)
+    error_message = "edge_connector_mode must be \"shadow\" or \"enforce\"."
+  }
+}
+
+variable "edge_connector_front_api_url" {
+  description = "Front API base URL for consume/cancel/try-pass. Default: https://<queue_hostname>."
+  type        = string
+  default     = null
+}
+
+variable "edge_connector_jwks_url" {
+  description = "Override of the JWKS URL (default <front api>/.well-known/flowgate-jwks.json)."
+  type        = string
+  default     = null
+}
+
+variable "edge_connector_config_url" {
+  description = "Override of the config URL (default <front api>/v1/integrations/<iid>/config)."
+  type        = string
+  default     = null
+}
+
+variable "edge_connector_pinned_jwks" {
+  description = "JSON [{\"kid\",\"x\"}] of pinned admission public keys (public values, not secret)."
+  type        = string
+  default     = null
+}
+
+variable "edge_connector_bootstrap_config" {
+  description = "JSON IntegrationConfigSnapshot used until the first signed config is fetched (otherwise the Worker answers 503 until then)."
+  type        = string
+  default     = null
+}
+
+variable "edge_connector_kv_namespace_id" {
+  description = "Optional KV namespace id bound as FLOWGATE_KV (second last-known-good store for config/JWKS)."
+  type        = string
+  default     = null
+}
+
+# Secrets: only via TF_VAR_* / a secret manager, never in terraform.tfvars. They live in the Terraform state (encrypted backend!).
+variable "edge_connector_config_read_key" {
+  description = "Bearer read key of GET /v1/integrations/{iid}/config."
+  type        = string
+  default     = null
+  sensitive   = true
+}
+
+variable "edge_connector_integration_keys" {
+  description = "Integration keyring JSON [{\"kid\",\"secret\",\"status\"}]."
+  type        = string
+  default     = null
+  sensitive   = true
+}
+
+variable "edge_connector_pepper" {
+  description = "Identity-hash pepper (same value as the Front API)."
+  type        = string
+  default     = null
+  sensitive   = true
+}

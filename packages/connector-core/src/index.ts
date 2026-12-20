@@ -1,6 +1,8 @@
 export * from "./config-provider.ts";
 export * from "./connector.ts";
 export * from "./cookie.ts";
+export * from "./crypto.ts";
+export { ipPrefix, webCrypto } from "./crypto-web.ts";
 export * from "./decide.ts";
 export * from "./front-api.ts";
 export * from "./jwks-provider.ts";

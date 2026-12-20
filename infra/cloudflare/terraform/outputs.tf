@@ -17,3 +17,8 @@ output "turnstile_secret" {
   value       = try(cloudflare_turnstile_widget.queue[0].secret, null)
   sensitive   = true
 }
+
+output "edge_connector_script" {
+  description = "Name of the edge connector Worker (null while disabled)."
+  value       = try(cloudflare_workers_script.edge_connector[0].script_name, null)
+}

@@ -1,0 +1,18 @@
+{
+  "name": "@flowgate/connector-cloudflare",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@flowgate/connector-core": "workspace:*",
+    "@flowgate/protocol": "workspace:*"
+  }
+}

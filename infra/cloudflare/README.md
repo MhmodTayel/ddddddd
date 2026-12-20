@@ -8,6 +8,7 @@ Terraform in `terraform/` (provider `cloudflare/cloudflare` pinned to `~> 5.12.0
 | `cache.tf`     | **Cache rules** (below)                                                                                                                                                                           |
 | `ratelimit.tf` | **WAF rate-limit rules** for `challenge`, `enqueue`, `redeem`                                                                                                                                     |
 | `turnstile.tf` | The **Turnstile** widget (site key → room captcha config; secret → Vault)                                                                                                                         |
+| `edge_connector.tf` | Optional **edge connector Worker** + routes on the protected zone (disabled by default; see below)                                                                                           |
 
 ## Cache rules (doc 40 §3.4)
 
@@ -60,6 +61,33 @@ terraform output -raw turnstile_secret
 ```
 
 `terraform fmt -check` and `terraform validate` run in CI (`.github/workflows/ci.yml`, job `terraform`).
+
+## Edge connector (optional Worker, disabled by default)
+
+`edge_connector.tf` deploys `packages/connector-cloudflare` (the FlowGate connector as a Cloudflare Worker, see the
+integration guide §13) in front of the protected site. Nothing is created unless `enable_edge_connector = true`.
+
+```sh
+pnpm --filter @flowgate/connector-cloudflare build          # → packages/connector-cloudflare/dist/worker.mjs
+export TF_VAR_edge_connector_config_read_key=...             # secrets: env / Vault only, never tfvars or git
+export TF_VAR_edge_connector_integration_keys='[{"kid":"ik-1","secret":"...","status":"active"}]'
+export TF_VAR_edge_connector_pepper=...
+terraform apply -var enable_edge_connector=true -var edge_connector_zone_id=<protected zone> \
+  -var 'edge_connector_routes=["tazkarti.com/*"]' -var edge_connector_integration_id=tz-web   # mode defaults to shadow
+```
+
+- The route belongs on the **protected** zone (`edge_connector_zone_id`), never on `queue.tazkarti.com`. Cover every
+  protected path, APIs included.
+- `edge_connector_mode` defaults to `shadow` (decisions logged, nothing applied). Switch to `enforce` after a clean shadow
+  run (integration guide §7).
+- The three secrets are `sensitive` Terraform variables stored as `secret_text` bindings; they end up in the state, so the
+  encrypted backend from `versions.tf` is mandatory. Rotating them = `terraform apply` with new `TF_VAR_*` values.
+- Without `edge_connector_bootstrap_config` the Worker answers 503 until it has fetched the first signed config
+  (active rooms fail closed); the Cache API / optional KV (`edge_connector_kv_namespace_id`) hold the last known good copy.
+- **Not verified in this repo:** `terraform validate` / `apply` of this file and a real Worker deployment (v5 provider
+  attribute names `cloudflare_workers_script.{script_name,content,main_module,bindings}` / `cloudflare_workers_route.script`
+  are written from the provider docs; CI's `terraform validate` job is the first check). Confirm with `terraform plan` on a
+  staging zone.
 
 ## CSP and Turnstile (queue page)
 
