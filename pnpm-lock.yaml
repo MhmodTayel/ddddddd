@@ -253,6 +253,19 @@ importers:
         specifier: 2.5.1
         version: 2.5.1
 
+  packages/redis-pool:
+    dependencies:
+      ioredis:
+        specifier: 6.2.0
+        version: 6.2.0
+      pg:
+        specifier: 8.16.3
+        version: 8.16.3
+    devDependencies:
+      '@types/pg':
+        specifier: 8.15.5
+        version: 8.15.5
+
   packages/redis-scripts:
     dependencies:
       '@flowgate/protocol':

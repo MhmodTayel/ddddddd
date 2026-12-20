@@ -179,6 +179,7 @@ export type ApiErrorCode =
   | "ALREADY_USED"
   | "BAD_REQUEST"
   | "UNAUTHORIZED" // bad connector signature or config read key
+  | "FORBIDDEN" // authenticated caller not allowed for this resource (e.g. connector for another room)
   | "TOO_MANY_REQUESTS" // per-client limits (e.g. ticket status 1 / 30 s); not the redeem bucket
   | "UNAVAILABLE" // fail closed: e.g. no current signed state
   | "INTERNAL";
@@ -208,6 +209,7 @@ export const API_ERROR_STATUS: Record<ApiErrorCode, number> = {
   ALREADY_USED: 409,
   BAD_REQUEST: 400,
   UNAUTHORIZED: 401,
+  FORBIDDEN: 403,
   TOO_MANY_REQUESTS: 429,
   UNAVAILABLE: 503,
   INTERNAL: 500,

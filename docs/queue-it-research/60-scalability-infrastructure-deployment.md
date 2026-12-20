@@ -149,6 +149,34 @@ flowchart TB
 - **Live operator dashboard:** a Queue-it "Queue view" equivalent, fed by controller tick metrics at 1 s resolution.
 - **Tracing:** enqueue and redeem paths sampled at 1%.
 
+### 5.1 Metric names (contract, wave 4)
+
+Prometheus text format on `/metrics` (Front API on its own port `FRONT_METRICS_PORT`, default 9101, never
+exposed through the ingress; Controller on `CONTROLLER_PORT`). Labels never contain visitor data; `rid`
+only for rooms that exist (unknown ids are counted under `rid="_unknown"`).
+
+| Metric | Type | Labels | Source |
+|---|---|---|---|
+| `flowgate_http_requests_total` | counter | `route`, `method`, `status` | Front API |
+| `flowgate_http_request_duration_seconds` | histogram (5 ms … 2.5 s) | `route` | Front API |
+| `flowgate_enqueue_total` | counter | `rid`, `result` (`ok`, `existing`, `challenge_failed`, `captcha_required`, `closed`, `blocked`) | Front API |
+| `flowgate_redeem_total` | counter | `rid`, `result` (`ok`, `not_yet`, `throttled`, `expired`, `invalid`) | Front API |
+| `flowgate_fail_closed_total` | counter | `rid`, `reason` (`no_state`, `redis_error`, `directory_unavailable`) | Front API |
+| `flowgate_redis_command_duration_seconds` | histogram | `instance`, `script` | Front API, Controller |
+| `flowgate_redis_errors_total` | counter | `instance`, `script` | Front API, Controller |
+| `flowgate_room_theta` | gauge | `rid` | Controller |
+| `flowgate_room_waiting` | gauge | `rid` | Controller |
+| `flowgate_room_outflow_target_per_min` / `_effective_per_min` | gauge | `rid` | Controller |
+| `flowgate_room_noshow_ratio` | gauge | `rid` | Controller |
+| `flowgate_controller_tick_lag_seconds` | gauge | `rid` | Controller |
+| `flowgate_controller_leading` | gauge (0/1) | `rid` | Controller |
+| `flowgate_controller_lease_changes_total` | counter | `rid` | Controller |
+| `flowgate_checkpoint_failures_total` | counter | — | Controller |
+
+Alerts (PrometheusRule in the Helm chart) implement the SLOs above: tick lag > 3 s for 30 s; effective
+outflow off target by > 15 % for 2 min; enqueue p99 > 300 ms for 5 min; any `flowgate_fail_closed_total`
+increase on an active room; Redis error rate > 1 %; Valkey memory > 70 % (from the Valkey exporter).
+
 ## 6. Load-testing plan (before any go-live)
 - k6 or Gatling distributed (or Artillery). A synthetic population of 2M virtual waiters is simulated by **ticket holders polling the CDN**, which is cheap. The real stress is the **enqueue burst of 50–100k/s** and the **redeem rate**.
 - Scenarios:

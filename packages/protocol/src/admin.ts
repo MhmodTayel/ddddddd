@@ -29,12 +29,38 @@
  * | POST   /layouts/:id/rollback/:version           | layouts.publish      | → PublishLayoutResponse               |
  * | POST   /assets (multipart: file, kind)          | assets.write         | → AssetUploadResponse                 |
  * | GET    /audit?entity=&entityId=&cursor=         | audit.read           | → Page<AuditEntry>                    |
+ * | GET    /redis-instances                         | rooms.read           | → RedisInstanceSummary[]              |
+ * | GET    /rooms/:id/visitors/:qid                 | visitors.read        | → VisitorLookup                       |
+ * | POST   /rooms/:id/visitors/:qid/cancel          | visitors.cancel      | VisitorCancelRequest → VisitorLookup  |
+ * | GET    /integrations                            | integrations.read    | → IntegrationSummary[]                |
+ * | POST   /integrations                            | integrations.write   | CreateIntegrationRequest → CreateIntegrationResponse |
+ * | GET    /integrations/:id                        | integrations.read    | → IntegrationDetail                   |
+ * | PATCH  /integrations/:id                        | integrations.write   | IntegrationPatch → IntegrationDetail  |
+ * | POST   /integrations/:id/publish                | integrations.publish | → PublishIntegrationResponse          |
+ * | POST   /integrations/:id/read-key               | integrations.write   | → RotateReadKeyResponse (shown once)  |
+ * | GET    /integrations/:id/versions               | integrations.read    | → IntegrationVersionSummary[]         |
+ *
+ * Wave 4 rules:
+ * - PATCH /rooms/:id and PATCH /integrations/:id REQUIRE `If-Match: "<revision>"`: missing → 428
+ *   PRECONDITION_REQUIRED, stale → 409 CONFLICT.
+ * - `redisInstance` must name a configured instance, and cannot change while the room is published
+ *   and its phase is not idle/post (409 CONFLICT): moving a live room would split its state.
+ * - Redeem bucket: `bucketBurstSec × outflowPerMin ≥ 60` (capacity ≥ 1 token), else 422
+ *   `bucket.capacity` (review #65). Same rule in `buildRoomSnapshot`.
+ * - Integration HMAC secrets stay in Vault/env (connector keyring); the admin API stores only the kid.
+ *   The config read key is generated server-side, returned once, stored as sha256.
  *
  * (*) `post` (end room) needs rooms.end. Outflow and broadcast changes publish a new room config
  * version (the data plane picks it up via pub/sub within one tick).
  */
 
-import type { IdentityPolicy, RoomMode, RoomPhase, SessionMode } from "./contract.ts";
+import type {
+  IdentityPolicy,
+  IntegrationRule,
+  RoomMode,
+  RoomPhase,
+  SessionMode,
+} from "./contract.ts";
 import type { AssetRef, LayoutDoc, LayoutMode } from "./layout.ts";
 
 export const ADMIN_BASE_PATH = "/admin/v1";
@@ -53,7 +79,12 @@ export type AdminPermission =
   | "layouts.approve"
   | "layouts.publish"
   | "assets.write"
-  | "audit.read";
+  | "audit.read"
+  | "visitors.read"
+  | "visitors.cancel"
+  | "integrations.read"
+  | "integrations.write"
+  | "integrations.publish";
 
 /** Which roles grant each permission. `admin` has every permission. */
 export const ROLE_PERMISSIONS: Record<AdminPermission, readonly AdminRole[]> = {
@@ -75,6 +106,11 @@ export const ROLE_PERMISSIONS: Record<AdminPermission, readonly AdminRole[]> = {
   "layouts.publish": ["layout_publisher", "admin"],
   "assets.write": ["layout_editor", "layout_publisher", "admin"],
   "audit.read": ["operator", "room_editor", "layout_publisher", "admin"],
+  "visitors.read": ["operator", "admin"],
+  "visitors.cancel": ["operator", "admin"],
+  "integrations.read": ["operator", "room_editor", "admin"],
+  "integrations.write": ["admin"],
+  "integrations.publish": ["admin"],
 };
 
 export const can = (user: Pick<AdminUser, "roles">, p: AdminPermission): boolean =>
@@ -92,6 +128,7 @@ export type AdminErrorCode =
   | "FORBIDDEN" // 403
   | "NOT_FOUND" // 404
   | "CONFLICT" // 409 (e.g. room id exists, stale version)
+  | "PRECONDITION_REQUIRED" // 428 (If-Match missing on PATCH)
   | "VALIDATION_FAILED" // 422, with `issues`
   | "PAYLOAD_TOO_LARGE" // 413
   | "UNSUPPORTED_MEDIA" // 415
@@ -161,6 +198,8 @@ export interface RoomDraft {
   message: Bilingual | null;
   linkedRoomIds: string[];
   expectedPeak: number | null;
+  /** Valkey instance the room is pinned to (GET /redis-instances); default "default". */
+  redisInstance: string;
 }
 
 export interface RoomSummary {
@@ -185,6 +224,8 @@ export interface RoomDetail {
   publishedAt: string | null;
   /** true when the draft differs from the published snapshot. */
   dirty: boolean;
+  /** The draft as it was at the last publish (null if never published): the console diffs against it. */
+  publishedDraft: RoomDraft | null;
   updatedAt: string;
   updatedBy: string;
 }
@@ -206,6 +247,9 @@ export interface PublishRoomResponse {
 /** Read-only live view (from the room's Redis state hash, bucket and lease). */
 export interface RoomLive {
   rid: string;
+  redisInstance: string;
+  /** A signed /state document exists in Redis (false → the data plane answers 503 for this room). */
+  statePublished: boolean;
   phase: RoomPhase;
   theta: number;
   cohortN: number;
@@ -325,4 +369,93 @@ export interface AuditEntry {
   before: unknown;
   after: unknown;
   at: string;
+}
+
+// ---------- Valkey instances (wave 4) ----------
+
+export interface RedisInstanceSummary {
+  name: string;
+  kind: "url" | "sentinel";
+  /** Rooms pinned to it. */
+  roomCount: number;
+  /** PING round trip from the admin API, null if unreachable. */
+  pingMs: number | null;
+}
+
+// ---------- visitor support (wave 4) ----------
+
+export type VisitorStatus =
+  "waiting" | "eligible" | "redeemed" | "cancelled" | "expired" | "unknown";
+
+export interface VisitorLookup {
+  rid: string;
+  qid: string;
+  status: VisitorStatus;
+  /** "cohort" (joined before T0) or "fifo". null when unknown. */
+  lane: "cohort" | "fifo" | null;
+  usersAhead: number | null;
+  /** Account binding hash present (identity rooms). Never the raw identity. */
+  identityBound: boolean;
+  joinedAt: string | null;
+  eligibleUntil: string | null;
+}
+
+export interface VisitorCancelRequest {
+  reason: string; // required, audited
+}
+
+// ---------- integrations (wave 4) ----------
+
+export interface IntegrationSummary {
+  id: string;
+  name: string;
+  hmacKid: string;
+  queueBaseUrl: string | null;
+  publishedVersion: number | null;
+  publishedAt: string | null;
+  dirty: boolean;
+  ruleCount: number;
+}
+
+export interface IntegrationDetail extends IntegrationSummary {
+  cookieDomain: string | null;
+  /** `IntegrationRule[]` from contract.ts (evaluated in order; first match wins). */
+  rules: IntegrationRule[];
+  revision: number;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface CreateIntegrationRequest {
+  id: string; // ^[a-z0-9][a-z0-9-]{1,62}$
+  name: string;
+  hmacKid: string; // a kid of this integration in FRONT_INTEGRATION_KEYS (secrets stay in Vault)
+  queueBaseUrl: string; // https only
+  cookieDomain?: string | null;
+}
+
+export interface CreateIntegrationResponse {
+  integration: IntegrationDetail;
+  /** Config read key (Bearer for GET /v1/integrations/:id/config). Returned only here. */
+  readKey: string;
+}
+
+export type IntegrationPatch = Partial<
+  Pick<IntegrationDetail, "name" | "hmacKid" | "queueBaseUrl" | "cookieDomain" | "rules">
+>;
+
+export interface PublishIntegrationResponse {
+  version: number;
+  hash: string;
+}
+
+export interface RotateReadKeyResponse {
+  readKey: string;
+}
+
+export interface IntegrationVersionSummary {
+  version: number;
+  hash: string;
+  publishedAt: string;
+  publishedBy: string;
 }
