@@ -428,3 +428,45 @@ Merged access-rule revisions with If-Match (428/409, `ETag`), `RepublishResult` 
 |---|---------|----------|------------|
 | 132 | e2e controllers log "kek-test not in keyring" for rooms other test suites left published under their own KEK | minor (dev hygiene) | Covered by #127 (test harness cleanup + `pnpm dev:clean`, in progress) |
 | 133 | `RoomSummary` does not show a missing CAPTCHA key | note | Accepted: the filter is enough for the warning |
+
+## Wave 7 review: edge connector, identity hand-off, data fixes (architect) — 2026-12-20
+
+Merged the Cloudflare Worker connector (`packages/connector-cloudflare`): `connector-core` now gets every cryptographic primitive through a `ConnectorCrypto` seam, with `nodeCrypto` and a WebCrypto implementation picked by `#default-crypto` conditional imports, so the Worker bundle has no `node:*` imports.
+
+Merged the web identity hand-off (#112): `#idt=` fragment, `x-flowgate-identity` header, `flowgate_identity_total`, and the `handoff` e2e suite. The architect moved hand-off signing in `decide.ts` onto `env.crypto.signIdentityHandoff`, with node and web implementations cross-checked byte for byte. The builder had called `@flowgate/protocol/node` directly, which would have put `node:crypto` back into the Worker.
+
+Merged the data fixes: #124 (`enqAt` on redeem rebuilds), #126 (`dynOutflowBase` persisted on tick), #127 (test-harness room cleanup and `pnpm dev:clean`). Also merged the runbook updates (F11, F17, F19 fixed; F15 partly fixed) and integration-guide §14, "Domain events".
+
+Architect rerun after all three merges:
+
+| Area | Tests passed |
+|---|---|
+| protocol | 67 |
+| connector-core | 236 |
+| connector-fastify | 20 |
+| connector-nestjs | 302 |
+| connector-cloudflare | 25 |
+| redis-scripts | 84 |
+| db | 52 |
+| flow-controller | 52 |
+| front-api | 120 |
+| event-bridge | 27 |
+| admin-api | 138 |
+| client-reference | 27 |
+| queue-page | 141 |
+| spa-client | 12 |
+
+- e2e: smoke 15/15, safetynet 13/13, invite 16/16, browser 9/9, handoff 8/8.
+- `pnpm lint`: 0 errors.
+
+Closes #112, #124, #126, #127.
+
+| # | Finding | Severity | Resolution |
+|---|---------|----------|------------|
+| 134 | The hand-off builder signed `#idt=` with `@flowgate/protocol/node` inside `connector-core/decide.ts`, which the Worker bundles | major (would break the edge build) | **Fixed** by the architect: `ConnectorCrypto.signIdentityHandoff` (node and web), cross-check test, `toQueue` is async |
+| 135 | `infra/terraform/edge_connector.tf` has not been validated (`terraform` is not installed here); Cloudflare provider attribute names come from the builder's memory | go-live gate | `terraform validate` and a plan against the real Cloudflare account |
+| 136 | Worker tests run against fakes (Node WebCrypto, fake `fetch` / Cache API). A cold isolate's first request can wait up to ~10 s for the config and JWKS fetch | go-live gate | Shadow rollout on staging first (guide §13); measure the cold start there |
+| 137 | Application code cannot get the visitor's `qid` for `order.completed`, and try-pass timeout sessions carry the pseudo-qid `"timeout"`, which the event-bridge rejects | minor (contract gap) | In progress: a `FlowGateVisitor` accessor (`request.flowgate`, Worker `x-flowgate-visitor-*` headers, qid only when real) |
+| 138 | Doc 30 labelled the edge connector "phase 2"; the roadmap puts it in phase 4 (D7) | note | **Fixed** in the doc 30 diagram |
+| 139 | F15: there is still no Ingress for the assets host in `infra/helm/flowgate/templates/ingress.yaml` | minor | Open → final review |
+| 140 | Hand-off expiry in the Front API uses the Node clock, the same as the bearer JWT | note | Accepted: it is an identity check, not a queue decision, so the Redis `TIME` rule does not apply |
