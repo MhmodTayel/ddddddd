@@ -1,0 +1,24 @@
+{
+  "name": "@flowgate/client-reference",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "FlowGate native-app reference client (ADR-0016): platform-neutral TypeScript, WebCrypto only. App teams port it to Swift/Kotlin using vectors/*.json.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json",
+    "vectors": "tsx scripts/gen-vectors.ts"
+  },
+  "dependencies": {
+    "@flowgate/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@flowgate/connector-core": "workspace:*",
+    "@flowgate/db": "workspace:*",
+    "@flowgate/e2e": "workspace:*",
+    "ioredis": "6.2.0"
+  }
+}

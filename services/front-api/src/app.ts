@@ -1,4 +1,5 @@
 import { randomBytes, randomInt } from "node:crypto";
+import type { Attestor } from "@flowgate/attestation";
 import { upsertAbuseMinutes, upsertRuleHits } from "@flowgate/db";
 import {
   type AbuseReason,
@@ -7,6 +8,7 @@ import {
   type ApiErrorCode,
   b64uEncode,
   type ChallengeClaims,
+  type ChallengeRequest,
   type ChallengeResponse,
   type EnqueuePhase,
   type EnqueueRequest,
@@ -46,6 +48,8 @@ import Fastify, {
 import type { Pool } from "pg";
 import { AbuseAggregator } from "./abuse.ts";
 import { requestFacts, ruleSetFor, type Verdict } from "./accessRules.ts";
+import { challengeTerms, requiredDiff } from "./attestation.ts";
+import { ATTEST_BODY_LIMIT, challengeBodySchema, registerAttestRoutes } from "./attestRoutes.ts";
 import type { CaptchaVerifier } from "./captcha.ts";
 import type { FrontConfig } from "./config.ts";
 import { HttpError, toProblem } from "./errors.ts";
@@ -89,6 +93,8 @@ export interface AppDeps {
   clock?: () => number;
   captcha: CaptchaVerifier;
   identity: IdentityVerifier | null;
+  /** Native-app attestation (D19); null/absent = every challenge is a normal PoW challenge. */
+  attestor?: Attestor | null;
   logger?: boolean | { level: string };
   /** Set false to skip the pub/sub subscriber (tests). */
   subscribeConfig?: boolean;
@@ -515,7 +521,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   app.post<{ Params: { rid: string } }>(
     "/v1/rooms/:rid/challenge",
     {
-      schema: { params: ridParams, body: { type: "object", additionalProperties: false } },
+      bodyLimit: ATTEST_BODY_LIMIT,
+      schema: { params: ridParams, body: challengeBodySchema },
       preValidation: defaultBody,
     },
     async (req, reply): Promise<ChallengeResponse> => {
@@ -524,14 +531,19 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       const iph = ipHash(ip);
       const { verdict } = accessVerdict(req, room, ip, iph);
       blockIfRuled(req, room.config.rid, iph, verdict);
+      // `allow` rules (trusted networks) skip the proof of work, never the queue.
+      const allowed = verdict?.action === "allow";
+      const terms = allowed
+        ? { diff: 0 }
+        : await challengeTerms(deps.attestor, room.config, req.body as ChallengeRequest, iph);
       const claims: ChallengeClaims = {
         rid: room.config.rid,
         nonce: b64uEncode(randomBytes(16)),
         ipp: iph,
-        // `allow` rules (trusted networks) skip the proof of work, never the queue.
-        diff: room.config.pow.enabled && verdict?.action !== "allow" ? room.config.pow.diff : 0,
+        diff: terms.diff,
         algo: "scrypt-lz",
         exp: nowSec() + 120,
+        ...(terms.att ? { att: terms.att } : {}),
       };
       reply.header("cache-control", "no-store");
       return {
@@ -540,6 +552,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       };
     },
   );
+
+  registerAttestRoutes(app, {
+    attestor: deps.attestor ?? null,
+    ipp: (req) => ipHash(clientIp(req)),
+    now: clock,
+  });
 
   // ---------- enqueue ----------
   app.post<{ Params: { rid: string }; Body: EnqueueRequest }>(
@@ -600,7 +618,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         }
 
         const allowed = verdict?.action === "allow";
-        const diff = Math.max(ch.diff, rc.pow.enabled ? rc.pow.diff : 0);
+        const diff = requiredDiff(ch, rc);
         if (!allowed && !verifyPow(ch.nonce, body.solution, diff)) {
           countAbuse(req, rid, "pow_failed", iph);
           throw new HttpError("CHALLENGE_FAILED", { message: "proof of work rejected" });

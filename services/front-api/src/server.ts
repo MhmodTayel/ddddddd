@@ -2,6 +2,7 @@ import { RedisPool, RoomDirectory } from "@flowgate/redis-pool";
 import { registerScripts } from "@flowgate/redis-scripts";
 import pg from "pg";
 import { buildApp } from "./app.ts";
+import { createAttestor } from "./attestation.ts";
 import { DenyCaptchaVerifier, FakeCaptchaVerifier, TurnstileVerifier } from "./captcha.ts";
 import { loadConfig } from "./config.ts";
 import { JwksIdentityVerifier } from "./identity.ts";
@@ -21,7 +22,10 @@ async function main() {
       : new DenyCaptchaVerifier();
   const identity = config.jwksUrl ? new JwksIdentityVerifier(config.jwksUrl) : null;
 
-  const app = await buildApp({ router, pg: pool, config, captcha, identity });
+  const attestor = createAttestor(process.env, pool, (e) =>
+    console.error("attestation error:", e instanceof Error ? e.message : e),
+  );
+  const app = await buildApp({ router, pg: pool, config, captcha, identity, attestor });
   const metricsServer = await startMetricsServer(app.metrics, config.metricsPort);
   const shutdown = async () => {
     metricsServer.close();
