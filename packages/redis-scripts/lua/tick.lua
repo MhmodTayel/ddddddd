@@ -1,0 +1,135 @@
+-- tick.lua: controller tick (fenced). See SPEC.md.
+-- KEYS: state, lease, thetalog, bucket, cohort, seq
+-- ARGV: controllerId, epoch, advanceN, refillTokens, bucketCap, ratePerMs, phaseCmd, maxLogEntries
+local FIFO_BASE = 4503599627370496
+
+local function fmt(n)
+  return string.format("%.0f", n)
+end
+
+local epoch = tonumber(ARGV[2])
+if redis.call("GET", KEYS[2]) ~= (ARGV[1] .. ":" .. ARGV[2]) then
+  return { "FENCED" }
+end
+if (tonumber(redis.call("HGET", KEYS[1], "epoch")) or 0) > epoch then
+  return { "FENCED" }
+end
+local phase = redis.call("HGET", KEYS[1], "phase")
+if not phase then
+  return { "ROOM_NOT_FOUND" }
+end
+redis.call("HSET", KEYS[1], "epoch", ARGV[2])
+
+local tm = redis.call("TIME")
+local now = tonumber(tm[1]) * 1000 + math.floor(tonumber(tm[2]) / 1000)
+
+local cmd = ARGV[7]
+if cmd ~= "" then
+  local bad = false
+  if cmd == "pre" then
+    if phase == "idle" then
+      redis.call("HSET", KEYS[1], "phase", "pre")
+    else
+      bad = true
+    end
+  elseif cmd == "queue" then
+    if phase == "pre" or phase == "idle" or phase == "dormant" then
+      redis.call("HSET", KEYS[1], "phase", "queue", "t0At", fmt(now), "cohortN", redis.call("ZCARD", KEYS[5]))
+    elseif phase == "paused" then
+      local pausedAt = tonumber(redis.call("HGET", KEYS[1], "pausedAt")) or now
+      redis.call("HSET", KEYS[1], "phase", "queue", "lastResumeAt", fmt(now))
+      redis.call("HINCRBY", KEYS[1], "pausedTotalMs", now - pausedAt)
+    else
+      bad = true
+    end
+  elseif cmd == "pause" then
+    if phase == "queue" then
+      redis.call("HSET", KEYS[1], "phase", "paused", "pausedAt", fmt(now))
+    else
+      bad = true
+    end
+  elseif cmd == "resume" then
+    if phase == "paused" then
+      local pausedAt = tonumber(redis.call("HGET", KEYS[1], "pausedAt")) or now
+      redis.call("HSET", KEYS[1], "phase", "queue", "lastResumeAt", fmt(now))
+      redis.call("HINCRBY", KEYS[1], "pausedTotalMs", now - pausedAt)
+    else
+      bad = true
+    end
+  elseif cmd == "post" then
+    redis.call("HSET", KEYS[1], "phase", "post")
+  elseif cmd == "dormant" then
+    if phase == "idle" then
+      redis.call("HSET", KEYS[1], "phase", "dormant")
+    else
+      bad = true
+    end
+  elseif cmd == "idle" then
+    if phase == "dormant" then
+      redis.call("HSET", KEYS[1], "phase", "idle")
+    else
+      bad = true
+    end
+  else
+    bad = true
+  end
+  if bad then
+    return { "BAD_REQUEST", "reason", "transition" }
+  end
+  phase = redis.call("HGET", KEYS[1], "phase")
+end
+
+local advanceN = tonumber(ARGV[3]) or 0
+if phase == "queue" and advanceN > 0 then
+  local st = redis.call("HMGET", KEYS[1], "cohortN", "admittedCohort", "admittedSeq", "theta")
+  local cohortN = tonumber(st[1]) or 0
+  local admittedCohort = tonumber(st[2]) or 0
+  local admittedSeq = tonumber(st[3]) or 0
+  local theta = tonumber(st[4]) or 0
+  local candidate = nil
+
+  local a = math.min(advanceN, cohortN - admittedCohort)
+  if a > 0 then
+    admittedCohort = admittedCohort + a
+    local r = redis.call("ZRANGE", KEYS[5], admittedCohort - 1, admittedCohort - 1, "WITHSCORES")
+    if r[2] then
+      candidate = tonumber(r[2])
+    end
+  else
+    a = 0
+  end
+  local n = advanceN - a
+  if n > 0 then
+    local b = math.min(n, (tonumber(redis.call("GET", KEYS[6])) or 0) - admittedSeq)
+    if b > 0 then
+      admittedSeq = admittedSeq + b
+    end
+    if admittedSeq > 0 then
+      candidate = FIFO_BASE + admittedSeq
+    end
+  end
+  redis.call("HSET", KEYS[1], "admittedCohort", fmt(admittedCohort), "admittedSeq", fmt(admittedSeq))
+  if candidate and candidate > theta then
+    theta = candidate
+    redis.call("HSET", KEYS[1], "theta", fmt(theta))
+    redis.call("ZADD", KEYS[3], fmt(theta), fmt(now))
+    redis.call("ZREMRANGEBYRANK", KEYS[3], 0, -(tonumber(ARGV[8]) + 1))
+  end
+end
+
+local bk = redis.call("HMGET", KEYS[4], "tokens")
+local tokens = math.min(tonumber(ARGV[5]), (tonumber(bk[1]) or 0) + tonumber(ARGV[4]))
+local tokStr = string.format("%.6f", tokens)
+redis.call("HSET", KEYS[4], "tokens", tokStr, "cap", ARGV[5], "refilledAt", fmt(now), "ratePerMs", ARGV[6])
+
+redis.call("HSET", KEYS[1], "updatedAt", fmt(now))
+local out = { "OK" }
+local all = redis.call("HGETALL", KEYS[1])
+for i = 1, #all do
+  out[#out + 1] = all[i]
+end
+out[#out + 1] = "tokens"
+out[#out + 1] = tokStr
+out[#out + 1] = "seq"
+out[#out + 1] = redis.call("GET", KEYS[6]) or "0"
+return out

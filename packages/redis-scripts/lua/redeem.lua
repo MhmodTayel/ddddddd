@@ -1,0 +1,88 @@
+-- redeem.lua: see SPEC.md. KEYS: state, item, cohort, thetalog, bucket
+-- ARGV: qid, ticketK, validityMs, maxRedirects
+local FIFO_BASE = 4503599627370496
+
+local phase = redis.call("HGET", KEYS[1], "phase")
+if not phase then
+  return { "ROOM_NOT_FOUND" }
+end
+if phase == "paused" then
+  return { "ROOM_PAUSED" }
+end
+if phase == "post" then
+  return { "ROOM_ENDED" }
+end
+if phase ~= "queue" then
+  return { "NOT_YET_ELIGIBLE" }
+end
+
+local item = redis.call("HMGET", KEYS[2], "k", "status", "redirects")
+local kStr = item[1]
+if not kStr then
+  return { "INVALID_TICKET" }
+end
+local k = tonumber(kStr)
+if ARGV[2] ~= "" and tonumber(ARGV[2]) ~= k then
+  return { "INVALID_TICKET" }
+end
+if k < FIFO_BASE then
+  local score = redis.call("ZSCORE", KEYS[3], ARGV[1])
+  if not score or tonumber(score) ~= k then
+    return { "INVALID_TICKET" }
+  end
+end
+
+local status = item[2]
+if status == "cancelled" then
+  return { "CANCELLED" }
+end
+if status == "blocked" then
+  return { "BLOCKED_BY_RULE" }
+end
+if status == "completed" then
+  return { "ALREADY_USED" }
+end
+
+local st = redis.call("HMGET", KEYS[1], "theta", "lastResumeAt")
+local theta = tonumber(st[1]) or 0
+if k > theta then
+  return { "NOT_YET_ELIGIBLE", "theta", string.format("%.0f", theta) }
+end
+
+local t = redis.call("TIME")
+local nowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+
+local entry = redis.call("ZRANGEBYSCORE", KEYS[4], kStr, "+inf", "WITHSCORES", "LIMIT", 0, 1)
+if #entry == 0 then
+  return { "ELIGIBILITY_EXPIRED" }
+end
+local tEligible = tonumber(entry[1])
+local start = math.max(tEligible, tonumber(st[2]) or 0)
+if nowMs - start > tonumber(ARGV[3]) then
+  return { "ELIGIBILITY_EXPIRED" }
+end
+
+local redirects = tonumber(item[3]) or 0
+if redirects >= tonumber(ARGV[4]) then
+  return { "MAX_REDIRECTS" }
+end
+
+local tokens = tonumber(redis.call("HGET", KEYS[5], "tokens")) or 0
+if tokens < 1 then
+  local rate = tonumber(redis.call("HGET", KEYS[5], "ratePerMs")) or 0
+  local retry = 1000
+  if rate > 0 then
+    retry = math.ceil((1 - tokens) / rate)
+  end
+  return { "RATE_LIMITED", "retryAfterMs", string.format("%.0f", retry) }
+end
+redis.call("HINCRBYFLOAT", KEYS[5], "tokens", -1)
+
+local n = redis.call("HINCRBY", KEYS[2], "redirects", 1)
+local first = 0
+if status == "waiting" then
+  redis.call("HSET", KEYS[2], "status", "redeemed")
+  redis.call("HINCRBY", KEYS[1], "redeemed", 1)
+  first = 1
+end
+return { "OK", "k", kStr, "redirects", tostring(n), "first", tostring(first) }

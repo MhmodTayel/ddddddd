@@ -78,13 +78,15 @@ export interface RoomStateDoc {
   usersAheadCap: number | null;
   pollAfterSec: number;
   message: { en: string; ar: string } | null;
+  /** Published layout as "{layoutId}@{version}" (ADR-0018); null = built-in default layout. */
+  layoutRef: string | null;
   issuedAt: number; // epoch ms (controller clock = Redis TIME)
 }
 
-/** PoW challenge payload (JWS typ flowgate-chal+jws). */
 /** PoW parameters (review finding #22: verify cost is bounded, ~1 ms server CPU). */
 export const POW_PARAMS = { N: 1024, r: 8, p: 1, dkLen: 32 } as const;
 
+/** PoW challenge payload (JWS typ flowgate-chal+jws). */
 export interface ChallengeClaims {
   rid: string;
   nonce: string; // base64url 16 bytes
