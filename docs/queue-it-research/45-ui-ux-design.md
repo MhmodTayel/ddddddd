@@ -8,7 +8,7 @@
 
 | Element | Choice |
 |---|---|
-| Name | **Flowgate** (Arabic transliteration **فلوجيت**, to be confirmed by the marketing team); shown as "Flowgate for Tazkarti" on the queue page |
+| Name | **Flowgate**, written in Latin letters in **both** Arabic and English interfaces (your decision, 2026-12-20: no Arabic transliteration). Shown as "Flowgate for Tazkarti" / "Flowgate لتذكرتي" on the queue page. |
 | Mark | A gate (two pillars + lintel) in the accent colour, with three dots flowing through it in success green: traffic passing the gate |
 | Accent | Indigo `oklch(0.52 0.2 272)` light / `oklch(0.7 0.15 272)` dark: the gate, calm and trustworthy |
 | "Go" colour | HeroUI `--success` green, only for admission ("It's your turn", the live dot) |

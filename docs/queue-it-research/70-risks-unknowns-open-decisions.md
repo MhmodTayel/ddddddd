@@ -29,11 +29,11 @@
 | # | Question | Decision | Follow-up |
 |---|---|---|---|
 | D15 | DR site | **v1 ships single-site, DR-ready.** Checkpoints, signed tickets and the restore procedure (doc 60 §1.2) are built in v1; a warm-standby site is added later | Revisit before the first on-sale above 1M expected waiters, or when a second site becomes available |
-| D16 | Failure domains in the DC | **Design for 3 independent failure domains** (racks on separate power feeds). If the DC has only 2, a third Sentinel / PostgreSQL witness runs in another building or site | You confirm the actual layout with the DC team before phase 1 load tests |
+| D16 | Failure domains in the DC | **Design for 3 independent failure domains** (racks on separate power feeds). If the DC has only 2, a third Sentinel / PostgreSQL witness runs in another building or site | **Open** (2026-12-20: you will confirm the actual layout with the DC team; needed before phase 1 load tests) |
 | D17 | Cloudflare plan and origin | **Cloudflare Enterprise** (or the lowest plan that allows a 1 s edge TTL and the needed rate limiting, confirmed in spike 2); origin reached through **Cloudflare Tunnel**, with an IP allowlist + Authenticated Origin Pulls as the fallback | Spike 2 confirms the plan features |
 | D18 | On-prem capacity and platform services | **Dedicated data-plane node pool sized for peak + 50 %**; **Vault** (with HSM if the DC has one); **MinIO** (or OceanStor if already available) for S3-compatible storage | Spike 5 measures node headroom, uplink and ingress throughput |
 | D19 | Mobile abuse controls | **App attestation** (Google Play Integrity, Apple App Attest) + login for hot rooms; **lower PoW difficulty** for attested apps | Shared with the app teams with ADR-0016 |
-| D20 | UI stack and product name | **Product name: Flowgate** (first chosen as "Gatra", renamed to Flowgate the same day). **UI: HeroUI v3** for the web queue page and admin console; **HeroUI Native** for the native queue screens if the apps are built with React Native / Expo | ADR-0017, doc 45 |
+| D20 | UI stack and product name | **Product name: Flowgate** (first chosen as "Gatra", renamed to Flowgate the same day). **UI: HeroUI v3** for the web queue page and admin console; **HeroUI Native** for the native queue screens if the apps are built with React Native / Expo. **Open:** whether the apps use React Native is not known yet (2026-12-20). The Arabic name is **Flowgate** in Latin letters (no transliteration). | ADR-0017, doc 45 |
 
 ## 2. Architectural risks
 

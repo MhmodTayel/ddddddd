@@ -126,3 +126,11 @@ New open questions: D15–D19. New risks: on-prem elasticity, self-run HA operat
   - `queueUrl()`; the connector request signing (`connector-auth.ts`); `parseKeyring` with the `FLOWGATE_KEYS_*` env format;
   - schema `packages/db/migrations/0001_init.sql`;
   - Lua additions `ticket-status`, `publish-state` and the tick auto-schedule.
+
+## Round 7 — Open items (2026-12-20)
+
+| Item | Status |
+|---|---|
+| D16: DC failure-domain layout | **Open.** You will tell us once the DC team confirms. The design still assumes 3 failure domains; needed before phase 1 load tests. |
+| Native apps on React Native? | **Open.** Native screens follow doc 45 §6 and the theme tokens either way; the HeroUI Native choice waits for this answer. |
+| Arabic product name | **Decided:** "Flowgate" in Latin letters in the Arabic UI too. |
