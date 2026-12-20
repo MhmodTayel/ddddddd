@@ -186,3 +186,21 @@ New open questions: D15–D19. New risks: on-prem elasticity, self-run HA operat
 |---|---|---|---|
 | 44 | Minor | HeroUI's `--muted` text colour is not themeable through `ThemeColors`, so contrast over background images is approximate | Wave 3: add an optional `muted` token to `ThemeColors` (contract) |
 | 45 | Note | The real PoW Web Worker has not run against a live Front API in a browser | Wave 3: a Playwright e2e test of the queue page against the local stack |
+
+## Wave 3 review: layout-service and admin API (architect) — 2026-12-20
+
+Merged `@flowgate/layout-service` (126 tests) and `@flowgate/admin-api` (51 tests, including the
+integration test against the real layout-service, Valkey, PostgreSQL and S3).
+
+| # | Finding | Severity | Resolution |
+|---|---------|----------|------------|
+| 46 | Queue page never applied `theme.muted`, so server contrast checks judged a colour that was not rendered | minor | **Fixed**: `--muted` added to the page's `COLOR_VARS` |
+| 47 | `partners` preset linked to `example.com`, which a real link allowlist rejects | minor | **Fixed**: links to `www.tazkarti.com`; test policy and `.env.example` no longer allow example.com |
+| 48 | Operator actions (outflow, broadcast, layout move) would publish unrelated draft edits | major | **Accepted agent fix**: they derive the next version from the last *published* snapshot |
+| 49 | `If-Match` on room PATCH is optional | minor | Open: the console must always send it; make it required (428) once the console lands. Needs a `PRECONDITION_REQUIRED` code in `admin.ts` |
+| 50 | `RoomLive` has no "state published" flag; `/live` returns 404 instead | minor | Open: add `statePublished: boolean` to the contract in wave 4 |
+| 51 | `/live`, commands and publish ignore `room.redis_instance` (default instance only) | major before multi-instance | Open: must be fixed before more than one Valkey instance is deployed |
+| 52 | `audit_log` has no tenant column and no client IP | minor | Open (single tenant for now) |
+| 53 | Layout publish is not atomic with S3 (orphan object possible after a commit failure) | minor | Accepted: objects are immutable and unreferenced orphans are harmless; add a sweeper later |
+| 54 | `LayoutValidationResult.doc` is returned when the document parses but `ok` is false | note | Accepted: callers must check `ok` (the admin API does) |
+| 55 | SVG `<style>` blocks are dropped, so class-coloured SVG logos lose their colours | note | Accepted for safety; documented for designers |

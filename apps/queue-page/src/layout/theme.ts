@@ -49,6 +49,7 @@ const COLOR_VARS: [keyof ThemeColors, string][] = [
   ["background", "--background"],
   ["surface", "--surface"],
   ["foreground", "--foreground"],
+  ["muted", "--muted"],
   ["success", "--success"],
 ];
 

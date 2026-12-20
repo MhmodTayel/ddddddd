@@ -1,0 +1,108 @@
+import { randomBytes } from "node:crypto";
+import type { NestFastifyApplication } from "@nestjs/platform-fastify";
+import { pino } from "pino";
+import { buildApp } from "../src/app.ts";
+import { type AdminConfig, loadConfig } from "../src/config.ts";
+
+export const uid = (p: string) => `${p}-${randomBytes(4).toString("hex")}`;
+
+export const TOKENS = {
+  viewer: { id: "vera", roles: ["viewer"] },
+  operator: { id: "omar", roles: ["operator"] },
+  roomEditor: { id: "rana", roles: ["room_editor"] },
+  layoutEditor: { id: "lena", roles: ["layout_editor"] },
+  publisher: { id: "pablo", roles: ["layout_publisher"] },
+  publisher2: { id: "paula", roles: ["layout_publisher"] },
+  admin: { id: "adam", roles: ["admin"] },
+} as const;
+export type Who = keyof typeof TOKENS;
+
+export function testConfig(over: Partial<NodeJS.ProcessEnv> = {}): AdminConfig {
+  const devTokens = Object.fromEntries(Object.entries(TOKENS).map(([k, u]) => [`tok-${k}`, u]));
+  return loadConfig({
+    ADMIN_AUTH_MODE: "dev",
+    ADMIN_DEV_TOKENS: JSON.stringify(devTokens),
+    ADMIN_TENANT_ID: uid("ten"),
+    ADMIN_ALLOWED_LINK_HOSTS: "tazkarti.com",
+    ADMIN_CORS_ORIGINS: "http://localhost:5174",
+    S3_BUCKET: "flowgate-assets-test",
+    ASSETS_PUBLIC_BASE_URL: "http://localhost:8333/flowgate-assets-test",
+    ADMIN_REPUBLISH_BASE_MS: "20",
+    ...over,
+  });
+}
+
+export interface Api {
+  app: NestFastifyApplication;
+  cfg: AdminConfig;
+  call: (
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+    url: string,
+    who: Who | null,
+    body?: unknown,
+    headers?: Record<string, string>,
+    // biome-ignore lint/suspicious/noExplicitAny: test helper returns parsed JSON of any shape
+  ) => Promise<{ status: number; body: any; headers: Record<string, unknown> }>;
+}
+
+export async function makeApi(over: Partial<NodeJS.ProcessEnv> = {}): Promise<Api> {
+  const cfg = testConfig(over);
+  const app = await buildApp(cfg, pino({ level: "silent" }));
+  const call: Api["call"] = async (method, url, who, body, headers = {}) => {
+    const res = await app.inject({
+      method,
+      url: `/admin/v1${url}`,
+      headers: {
+        ...(who ? { authorization: `Bearer tok-${who}` } : {}),
+        ...headers,
+      },
+      ...(body === undefined ? {} : { payload: body as object }),
+    });
+    let parsed: unknown = null;
+    try {
+      parsed = res.body ? JSON.parse(res.body) : null;
+    } catch {
+      parsed = res.body;
+    }
+    return { status: res.statusCode, body: parsed, headers: res.headers };
+  };
+  return { app, cfg, call };
+}
+
+/** A complete valid room body (minimal: the rest takes defaults). */
+export const roomBody = (id: string, over: Record<string, unknown> = {}) => ({
+  id,
+  displayName: { en: "Cup final", ar: "نهائي الكأس" },
+  outflowPerMin: 600,
+  targetAllowlist: ["https://example.com/book/"],
+  schedule: {
+    prequeueStartAt: new Date(Date.now() + 3_000_000).toISOString(),
+    startAt: new Date(Date.now() + 3_600_000).toISOString(),
+    endAt: new Date(Date.now() + 7_200_000).toISOString(),
+    timezone: "Africa/Cairo",
+  },
+  ...over,
+});
+
+export function multipart(
+  parts: { name: string; value?: string; filename?: string; data?: Buffer; type?: string }[],
+): { payload: Buffer; headers: Record<string, string> } {
+  const boundary = `----fg${randomBytes(6).toString("hex")}`;
+  const chunks: Buffer[] = [];
+  for (const p of parts) {
+    let head = `--${boundary}\r\nContent-Disposition: form-data; name="${p.name}"`;
+    if (p.filename) head += `; filename="${p.filename}"`;
+    head += "\r\n";
+    if (p.type) head += `Content-Type: ${p.type}\r\n`;
+    chunks.push(
+      Buffer.from(`${head}\r\n`),
+      p.data ?? Buffer.from(p.value ?? ""),
+      Buffer.from("\r\n"),
+    );
+  }
+  chunks.push(Buffer.from(`--${boundary}--\r\n`));
+  return {
+    payload: Buffer.concat(chunks),
+    headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+  };
+}

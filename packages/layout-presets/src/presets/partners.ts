@@ -27,7 +27,7 @@ export const partners = doc({
         id: "more",
         type: "link-button",
         variant: "secondary",
-        href: "https://example.com/event-details",
+        href: "https://www.tazkarti.com/",
         label: t("Event details", "تفاصيل الفعالية"),
         visibleIn: ["prequeue", "waiting", "paused", "ended"],
       },
