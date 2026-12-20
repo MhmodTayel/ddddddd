@@ -9,6 +9,7 @@
     "browser": "tsx src/browser.ts",
     "safetynet": "tsx src/safetynet.ts",
     "invite": "tsx src/invite.ts",
+    "handoff": "tsx src/handoff.ts",
     "test": "echo 'run pnpm --filter @flowgate/e2e smoke (needs the local stack)'",
     "typecheck": "tsc -p tsconfig.json",
     "bundle-smoke": "tsx src/bundle-smoke.ts",

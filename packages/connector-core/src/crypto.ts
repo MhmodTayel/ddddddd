@@ -1,5 +1,5 @@
 import type { KeyObject, webcrypto } from "node:crypto";
-import type { JwsTyp } from "@flowgate/protocol";
+import type { IdentityHandoffClaims, JwsTyp } from "@flowgate/protocol";
 import type { SessionCookieFields, SessionCookieResult } from "@flowgate/protocol/node";
 
 /** Public verification key: a Node `KeyObject` or a WebCrypto `CryptoKey` (whichever implementation made it). */
@@ -39,6 +39,13 @@ export interface ConnectorCrypto {
   hashIdentity(pepper: Uint8Array | string, userId: string): MaybePromise<string>;
   /** Same over the /24 (IPv4) or /64 (IPv6) prefix. Throws on an invalid IP. */
   hashIpPrefix(pepper: Uint8Array | string, ip: string): MaybePromise<string>;
+  /** Wave 7 web login hand-off token (`signIdentityHandoff` in protocol/node); secret is base64url. */
+  signIdentityHandoff(opts: {
+    iid: string;
+    kid: string;
+    secret: string;
+    claims: IdentityHandoffClaims;
+  }): MaybePromise<string>;
   /** Front API request authentication headers (see `canonicalRequest` in protocol/node). */
   signConnectorRequest(
     req: { method: string; pathWithQuery: string; body: string },

@@ -163,6 +163,24 @@ describe("webCrypto parity with nodeCrypto", () => {
     expect(Object.keys(b).sort()).toEqual(Object.values(CONNECTOR_AUTH_HEADERS).sort());
   });
 
+  it("signIdentityHandoff: node and web produce the same token", async () => {
+    const opts = {
+      iid: "tazkarti",
+      kid: "k1",
+      secret: b64uEncode(new TextEncoder().encode("handoff-secret-0123456789abcdef!")),
+      claims: {
+        v: 1 as const,
+        rid: "room-a",
+        sub: "user-7",
+        iat: 1_800_000_000,
+        exp: 1_800_000_300,
+      },
+    };
+    const a = await nodeCrypto.signIdentityHandoff(opts);
+    expect(await webCrypto.signIdentityHandoff(opts)).toBe(a);
+    expect(a.split(".")).toHaveLength(4);
+  });
+
   it("verifyJws: accepts valid, rejects bad signature / kid / typ / alg / exp with the same codes", async () => {
     const jwk = publicJwk(key);
     const nodeKeys = new Map([[key.kid, await nodeCrypto.importPublicKey(jwk)]]);

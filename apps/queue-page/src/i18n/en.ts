@@ -103,6 +103,8 @@ export const en = {
     last: (n: string) => `Last known: ${n} people ahead of you`,
     fatalTitle: "We couldn't put you in the queue",
     fatalBody: "Please reload this page. If it keeps happening, try again in a few minutes.",
+    loginTitle: "Please log in to join this queue",
+    loginBody: "Log in to your Tazkarti account, then open this queue again from the booking page.",
     retry: "Try again",
   },
 

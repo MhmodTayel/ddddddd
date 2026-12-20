@@ -1,5 +1,6 @@
 import { I18nProvider } from "@heroui/react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { captureHandoffFromLocation } from "../client/identity.ts";
 import { createClient, loadRuntimeConfig, type QueueClient } from "../client/index.ts";
 import { DIR, detectLang, type Lang, LOCALE } from "../i18n/index.ts";
 import { DEFAULT_LAYOUT } from "../layout/defaults.ts";
@@ -15,6 +16,11 @@ import { parseRoute } from "./route.ts";
 import { useQueue } from "./useQueue.ts";
 
 const params = new URLSearchParams(location.search);
+// Take the login hand-off (`#idt=…`) out of the URL as soon as the page starts, before any fetch.
+if (params.get("mock") !== "1" && params.get("preview") !== "1") {
+  const { rid } = parseRoute(location.pathname, params, { mock: false, origin: location.origin });
+  if (rid) captureHandoffFromLocation(rid);
+}
 const ADMIN_ORIGIN = (import.meta.env.VITE_ADMIN_ORIGIN as string | undefined) ?? location.origin;
 
 function useLang(): [Lang, (l: Lang) => void] {

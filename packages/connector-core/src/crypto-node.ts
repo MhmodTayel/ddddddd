@@ -6,6 +6,7 @@ import {
   parseSessionCookie,
   publicKeyFromJwk,
   signConnectorRequest,
+  signIdentityHandoff,
   verifyJws,
 } from "@flowgate/protocol/node";
 import type { ConnectorCrypto } from "./crypto.ts";
@@ -20,4 +21,5 @@ export const nodeCrypto: ConnectorCrypto = {
   hashIdentity,
   hashIpPrefix,
   signConnectorRequest,
+  signIdentityHandoff,
 };

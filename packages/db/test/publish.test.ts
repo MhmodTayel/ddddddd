@@ -190,6 +190,7 @@ describe("publishIntegration", () => {
       cookieDomain: ".example.com",
       consumeFailPolicy: "closed",
       identityRequired: false,
+      identityHandoff: false,
       linkedRoomIds: [linked],
     });
     expect(snap.queueBaseUrl).toBe("https://queue.example.com");

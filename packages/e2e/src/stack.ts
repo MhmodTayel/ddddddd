@@ -4,8 +4,9 @@
  * helpers for publishing rooms and integrations.
  */
 
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -162,6 +163,8 @@ export interface E2eRoom {
   outflowPerMin?: number;
   pollAfterSec?: number;
   burstSec?: number;
+  /** Wave 7: does the room use the visitor's login? Default "none". */
+  identityPolicy?: "none" | "optional" | "required";
 }
 
 /** Creates the tenant and a room in PostgreSQL and publishes it to Valkey. */
@@ -180,8 +183,8 @@ export async function createAndPublishRoom(pool: Pool, redis: Redis, r: E2eRoom)
     createdBy: "e2e",
   });
   await pool.query(
-    "UPDATE room SET pow_diff = $2, tick_ms = $3, bucket_burst_sec = $4, captcha_mode = 'off' WHERE id = $1",
-    [r.rid, r.powDiff ?? 4, r.tickMs ?? 500, r.burstSec ?? 10],
+    "UPDATE room SET pow_diff = $2, tick_ms = $3, bucket_burst_sec = $4, captcha_mode = 'off', identity_policy = $5 WHERE id = $1",
+    [r.rid, r.powDiff ?? 4, r.tickMs ?? 500, r.burstSec ?? 10, r.identityPolicy ?? "none"],
   );
   await publishRoom(pool, redis, r.rid, "e2e");
 }
@@ -237,4 +240,40 @@ export async function publishIntegrationFor(
     "e2e",
     parseKeyring(stack.env.FLOWGATE_KEYS_SNAPSHOT, "FLOWGATE_KEYS_SNAPSHOT"),
   );
+}
+
+/**
+ * Builds the queue page against the stack's Front API and serves it with `vite preview` on `port`
+ * (with the `/config.json` production nginx writes). Returns a stopper that kills the whole process group.
+ */
+export async function serveQueuePage(stack: Stack, port: number): Promise<{ stop(): void }> {
+  execSync("pnpm --filter @flowgate/queue-page build", {
+    cwd: ROOT,
+    stdio: ["ignore", "ignore", "inherit"],
+    env: { ...process.env, VITE_FRONT_API_URL: stack.front },
+  });
+  writeFileSync(
+    resolve(ROOT, "apps/queue-page/dist/config.json"),
+    JSON.stringify({ frontApiUrl: stack.front }),
+  );
+  const proc = spawn("pnpm", ["exec", "vite", "preview", "--port", String(port), "--strictPort"], {
+    cwd: resolve(ROOT, "apps/queue-page"),
+    stdio: "ignore",
+    detached: true,
+  });
+  const stop = () => {
+    // `pnpm exec` forks vite: kill the whole process group.
+    try {
+      if (proc.pid) process.kill(-proc.pid, "SIGTERM");
+    } catch {
+      // already gone
+    }
+  };
+  process.on("exit", stop);
+  for (let i = 0; ; i++) {
+    const r = await fetch(`http://localhost:${port}`).catch(() => null);
+    if (r?.ok) return { stop };
+    check(i < 100, "vite preview did not start");
+    await sleep(200);
+  }
 }

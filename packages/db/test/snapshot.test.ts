@@ -123,6 +123,14 @@ describe("buildRoomSnapshot", () => {
       expect(toConnectorRoom(roomRow(), null).safetyNet).toBeNull();
     });
 
+    it("announces the web login hand-off for rooms that use the login", () => {
+      const flag = (identityPolicy: "none" | "optional" | "required") =>
+        toConnectorRoom(roomRow({ identityPolicy }), null);
+      expect(flag("none")).toMatchObject({ identityHandoff: false, identityRequired: false });
+      expect(flag("optional")).toMatchObject({ identityHandoff: true, identityRequired: false });
+      expect(flag("required")).toMatchObject({ identityHandoff: true, identityRequired: true });
+    });
+
     it("is required when mode is safety_net", () => {
       expect(() => buildRoomSnapshot(net(null), 1)).toThrow(/safetyNet is required/);
     });

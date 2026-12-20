@@ -208,6 +208,17 @@ async function signConnectorRequest(
   };
 }
 
+/** Mirrors `signIdentityHandoff` in protocol/node (domain "flowgate-idt.v1."). */
+async function signIdentityHandoff(
+  opts: Parameters<ConnectorCrypto["signIdentityHandoff"]>[0],
+): Promise<string> {
+  const { iid, kid, secret, claims } = opts;
+  if (!SEGMENT.test(iid) || !SEGMENT.test(kid)) throw new Error("invalid iid or kid");
+  const payload = b64uEncode(utf8(JSON.stringify(claims)));
+  const mac = await hmac(b64uDecode(secret), `flowgate-idt.v1.${iid}.${kid}.${payload}`);
+  return `${iid}.${kid}.${payload}.${b64uEncode(mac)}`;
+}
+
 export const webCrypto: ConnectorCrypto = {
   importPublicKey: (jwk): Promise<VerifyKey> =>
     subtle().importKey("jwk", { kty: "OKP", crv: "Ed25519", x: jwk.x }, { name: "Ed25519" }, true, [
@@ -234,4 +245,5 @@ export const webCrypto: ConnectorCrypto = {
   hashIdentity: (pepper, userId) => hash16(pepper, userId),
   hashIpPrefix: async (pepper, ip) => hash16(pepper, ipPrefix(ip)),
   signConnectorRequest,
+  signIdentityHandoff,
 };
