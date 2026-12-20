@@ -17,6 +17,7 @@ const base: RoomStateDoc = {
   usersAheadCap: null,
   pollAfterSec: 15,
   message: null,
+  layoutRef: null,
   issuedAt: 0,
 };
 

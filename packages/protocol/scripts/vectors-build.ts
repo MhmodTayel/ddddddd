@@ -88,6 +88,7 @@ export function buildVectors() {
     usersAheadCap: null,
     pollAfterSec: 15,
     message: null,
+    layoutRef: null,
     issuedAt: 1_800_000_050_000,
   };
   const challenge: ChallengeClaims = {
