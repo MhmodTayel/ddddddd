@@ -4,7 +4,7 @@ import type { LayoutPolicy } from "../src/index.ts";
 
 export const policy: LayoutPolicy = {
   assetOrigin: "https://assets.test.example",
-  allowedLinkHosts: ["tazkarti.com", "www.tazkarti.com", "example.com"],
+  allowedLinkHosts: ["tazkarti.com", "www.tazkarti.com"],
 };
 
 export function preset(id: string): LayoutDoc {
