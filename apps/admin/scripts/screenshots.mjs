@@ -406,5 +406,178 @@ for (const lang of ["en", "ar"]) {
   await p.context().close();
 }
 
+// ---------- wave 6: room settings, invites, report, back-end health, republish warning ----------
+const W6 = {
+  en: {
+    tabFlow: "Flow",
+    tabGeneral: "General",
+    tabProtection: "Protection",
+    tabInvites: "Invites",
+    tabReport: "Report",
+    min: "Minimum (visitors / minute)",
+    newList: "New list",
+    nameLabel: "List name",
+    createList: "Create list",
+    generate: "Generate codes",
+    generateGo: "Generate",
+    import: "Import",
+    importTitle: "Import entries",
+    importCodes: "Codes, one per line",
+    importGo: "Import",
+    issue: "Issue links",
+    issueGo: "Issue links",
+    deleteList: "Delete list",
+    reveal: "You will not see these again",
+    showTable: "Show as table",
+    del: "Delete",
+  },
+  ar: {
+    tabFlow: "التدفق",
+    tabGeneral: "عام",
+    tabProtection: "الحماية",
+    tabInvites: "الدعوات",
+    tabReport: "التقرير",
+    min: "الحد الأدنى (زائر / دقيقة)",
+    newList: "قائمة جديدة",
+    nameLabel: "اسم القائمة",
+    createList: "إنشاء القائمة",
+    generate: "إنشاء رموز",
+    generateGo: "إنشاء",
+    import: "استيراد",
+    importTitle: "استيراد إدخالات",
+    importCodes: "الرموز، واحد في كل سطر",
+    importGo: "استيراد",
+    issue: "إصدار روابط",
+    issueGo: "إصدار الروابط",
+    deleteList: "حذف القائمة",
+    reveal: "لن تراها مرة أخرى",
+    showTable: "عرض كجدول",
+    del: "حذف",
+  },
+};
+for (const lang of ["en", "ar"]) {
+  const L = W6[lang];
+
+  // Flow tab: dynamic outflow (healthy back end), concurrency cap, back-end health panel.
+  p = await open("#/rooms/egypt-morocco", { lang });
+  await p.getByRole("tab", { name: L.tabFlow }).click();
+  await p.locator('[data-verdict="ok"]').waitFor();
+  await p.waitForTimeout(500);
+  await shot(p, `39-room-flow-dynamic-outflow-${lang}`, { fullPage: true });
+  // Rule violations: min above the fixed outflow, bucket rule at the minimum.
+  const min = p.getByRole("textbox", { name: L.min });
+  await min.fill("9000");
+  await min.press("Enter");
+  await p.waitForTimeout(400);
+  await shot(p, `40-room-flow-validation-${lang}`, { fullPage: true });
+  await p.context().close();
+
+  // Breaching back end (dark) and stale back end.
+  p = await open("#/rooms/ahly-zamalek", { lang, dark: lang === "en" });
+  await p.getByRole("tab", { name: L.tabFlow }).click();
+  await p.locator('[data-verdict="breach"]').waitFor();
+  await p.waitForTimeout(400);
+  await shot(p, `41-backend-health-breach-${lang}`, { fullPage: true });
+  await p.context().close();
+  p = await open("#/rooms/cup-final", { lang });
+  await p.getByRole("tab", { name: L.tabFlow }).click();
+  await p.locator('[data-verdict="stale"]').waitFor();
+  await p.waitForTimeout(400);
+  await shot(p, `42-backend-health-stale-${lang}`, { fullPage: true });
+  await p.context().close();
+
+  // Access mode and notifications.
+  p = await open("#/rooms/presale-members", { lang });
+  await p.waitForTimeout(900);
+  await shot(p, `43-room-access-invite-${lang}`, { fullPage: true });
+  await p.context().close();
+  p = await open("#/rooms/ahly-zamalek", { lang });
+  await p.getByRole("tab", { name: L.tabProtection }).click();
+  await p.waitForTimeout(600);
+  await shot(p, `44-room-notifications-${lang}`, { fullPage: true });
+  await p.context().close();
+
+  // Invites tab.
+  p = await open("#/rooms/presale-members", { lang });
+  await p.getByRole("tab", { name: L.tabInvites }).click();
+  await p.getByText("Partner codes").waitFor();
+  await p.waitForTimeout(500);
+  await shot(p, `45-invites-tab-${lang}`, { fullPage: true });
+  await p.getByRole("button", { name: L.newList }).click();
+  await p.getByRole("textbox", { name: L.nameLabel }).waitFor();
+  await p.waitForTimeout(400);
+  await shot(p, `46-invites-create-list-${lang}`);
+  await p.keyboard.press("Escape");
+  await p.waitForTimeout(400);
+  await p
+    .getByRole("row")
+    .filter({ hasText: "Partner codes" })
+    .getByRole("button", { name: L.import })
+    .click();
+  await p
+    .getByRole("textbox", { name: L.importCodes })
+    .fill("abcd-1234\nWXYZ 9876\nabcd1234\ncode\n");
+  await p.waitForTimeout(400);
+  await shot(p, `47-invites-import-${lang}`);
+  await p.keyboard.press("Escape");
+  await p.waitForTimeout(400);
+  await p
+    .getByRole("row")
+    .filter({ hasText: "Partner codes" })
+    .getByRole("button", { name: L.generate })
+    .click();
+  await p.locator("button", { hasText: L.generateGo }).last().click();
+  await p.getByText(L.reveal).waitFor();
+  await p.waitForTimeout(500);
+  await shot(p, `48-invites-codes-shown-once-${lang}`);
+  await p.context().close();
+
+  p = await open("#/rooms/presale-members", { lang });
+  await p.getByRole("tab", { name: L.tabInvites }).click();
+  await p.getByText("Press and sponsors").waitFor();
+  await p
+    .getByRole("row")
+    .filter({ hasText: "Press and sponsors" })
+    .getByRole("button", { name: L.issue })
+    .click();
+  await p.locator("button", { hasText: L.issueGo }).last().click();
+  await p.getByText(L.reveal).waitFor();
+  await p.waitForTimeout(500);
+  await shot(p, `49-invites-links-shown-once-${lang}`);
+  await p.context().close();
+
+  p = await open("#/rooms/presale-members", { lang });
+  await p.getByRole("tab", { name: L.tabInvites }).click();
+  await p.getByText("Press and sponsors").waitFor();
+  await p.getByRole("button", { name: new RegExp(`${L.deleteList}.*Press`) }).click();
+  await p.waitForTimeout(500);
+  await shot(p, `50-invites-delete-${lang}`);
+  await p.context().close();
+
+  // Report tab (light, dark, table fallback).
+  for (const dark of [false, true]) {
+    if (dark && lang === "ar") continue;
+    p = await open("#/rooms/egypt-morocco", { lang, dark });
+    await p.getByRole("tab", { name: L.tabReport }).click();
+    await p.locator("svg[role=img]").first().waitFor();
+    await p.waitForTimeout(600);
+    await p.getByRole("button", { name: L.showTable }).click();
+    await p.waitForTimeout(300);
+    await shot(p, `51-report-tab-${lang}${dark ? "-dark" : ""}`, { fullPage: true });
+    await p.context().close();
+  }
+
+  // Republish warning after a rule change: the presale room's Valkey instance is unreachable.
+  p = await open("#/access-rules", { lang });
+  await p.getByText("203.0.113.0/24").first().waitFor();
+  await p.getByRole("button", { name: L.del }).first().click();
+  await p.waitForTimeout(400);
+  await p.locator("button", { hasText: L.del }).last().click();
+  await p.getByRole("alert").first().waitFor();
+  await p.waitForTimeout(500);
+  await shot(p, `52-republish-warning-${lang}`);
+  await p.context().close();
+}
+
 await browser.close();
 stop();

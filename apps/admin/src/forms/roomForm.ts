@@ -1,4 +1,5 @@
 import type {
+  DynamicOutflowConfig,
   RoomDraft,
   RoomPhase,
   RoomStatus,
@@ -73,6 +74,25 @@ export function defaultSafetyNet(): SafetyNetConfig {
 export function withMode(d: RoomDraft, mode: RoomDraft["mode"]): Partial<RoomDraft> {
   if (mode === "safety_net") return { mode, safetyNet: d.safetyNet ?? defaultSafetyNet() };
   return { mode, safetyNet: null };
+}
+
+/**
+ * Starting values when dynamic outflow is switched on (doc 30 §6.4: decrease 0.7), scaled to the
+ * room's fixed outflow so `min ≤ outflowPerMin ≤ max` holds from the start.
+ */
+export function defaultDynamicOutflow(outflowPerMin: number): DynamicOutflowConfig {
+  const base = Number.isInteger(outflowPerMin) && outflowPerMin > 0 ? outflowPerMin : 1000;
+  return {
+    backend: "",
+    minPerMin: Math.max(1, Math.round(base * 0.2)),
+    maxPerMin: Math.min(1_000_000, base * 2),
+    increasePct: 10,
+    decreaseFactor: 0.7,
+    stepSec: 30,
+    sloP95Ms: 1500,
+    sloErrorRate: 0.02,
+    staleAfterSec: 90,
+  };
 }
 
 const err = (path: string, code: string, message: string): ValidationIssue => ({
@@ -209,6 +229,75 @@ export function validateRoomDraft(d: RoomDraft, opts: { isNew?: boolean } = {}):
     if (!isInt(a) || a < 0 || a > 24) out.push(err("attestedPowDiff", "range", V.attestedRange));
     else if (a > d.pow.diff) out.push(err("attestedPowDiff", "range", V.attestedOrder));
   }
+  out.push(...validateWave6(d));
+  return out;
+}
+
+/** True for a finite number (decimals allowed). */
+const isNum = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
+
+/** Mirrors the API's `dynamicOutflow` shape and "Wave 6 rules" (admin.ts); paths `dynamicOutflow.<field>`. */
+export function validateDynamicOutflow(
+  c: DynamicOutflowConfig,
+  d: Pick<RoomDraft, "outflowPerMin" | "bucketBurstSec">,
+): ValidationIssue[] {
+  const V = t.validation;
+  const L = V.labels;
+  const out: ValidationIssue[] = [];
+  const p = (k: keyof DynamicOutflowConfig) => `dynamicOutflow.${k}`;
+  if (!c.backend.trim() || c.backend.trim().length > 100) {
+    out.push(err(p("backend"), "required", V.doBackend));
+  }
+  intRange(out, p("minPerMin"), c.minPerMin, 1, 1_000_000, L.doMin);
+  intRange(out, p("maxPerMin"), c.maxPerMin, 1, 1_000_000, L.doMax);
+  if (!(isNum(c.increasePct) && c.increasePct >= 1 && c.increasePct <= 50)) {
+    out.push(err(p("increasePct"), "range", V.numRange(L.doIncrease, 1, 50)));
+  }
+  if (!(isNum(c.decreaseFactor) && c.decreaseFactor >= 0.3 && c.decreaseFactor <= 0.95)) {
+    out.push(err(p("decreaseFactor"), "range", V.numRange(L.doDecrease, 0.3, 0.95)));
+  }
+  intRange(out, p("stepSec"), c.stepSec, 10, 300, L.doStep);
+  intRange(out, p("sloP95Ms"), c.sloP95Ms, 1, 600_000, L.doSloP95);
+  if (!(isNum(c.sloErrorRate) && c.sloErrorRate >= 0 && c.sloErrorRate <= 1)) {
+    out.push(err(p("sloErrorRate"), "range", V.numRange(L.doSloError, 0, 1)));
+  }
+  intRange(out, p("staleAfterSec"), c.staleAfterSec, 30, 600, L.doStale);
+  if (isInt(c.minPerMin) && isInt(c.maxPerMin) && c.minPerMin > c.maxPerMin) {
+    out.push(err(p("maxPerMin"), "order", V.doMinMax));
+  }
+  if (isInt(c.minPerMin) && isInt(d.outflowPerMin) && d.outflowPerMin < c.minPerMin) {
+    out.push(err(p("minPerMin"), "order", V.doMinAboveOutflow(d.outflowPerMin)));
+  }
+  if (isInt(c.maxPerMin) && isInt(d.outflowPerMin) && d.outflowPerMin > c.maxPerMin) {
+    out.push(err(p("maxPerMin"), "order", V.doMaxBelowOutflow(d.outflowPerMin)));
+  }
+  if (isInt(c.minPerMin) && c.minPerMin >= 1 && d.bucketBurstSec * c.minPerMin < 60) {
+    out.push(err(p("minPerMin"), "bucket.capacity", V.doBucketAtMin(d.bucketBurstSec)));
+  }
+  return out;
+}
+
+/** Wave 6 room settings: access, dynamic outflow, concurrency cap, notifications, event id. */
+export function validateWave6(d: RoomDraft): ValidationIssue[] {
+  const V = t.validation;
+  const out: ValidationIssue[] = [];
+  if (d.access !== "public" && d.access !== "invite") {
+    out.push(err("access", "invalid", V.accessInvalid));
+  }
+  if (d.dynamicOutflow) out.push(...validateDynamicOutflow(d.dynamicOutflow, d));
+  if (d.concurrencyCap !== null) {
+    if (d.session.mode !== "f")
+      out.push(err("concurrencyCap", "concurrencyCap.sliding", V.capSliding));
+    else intRange(out, "concurrencyCap", d.concurrencyCap, 1, 10_000_000, V.labels.concurrency);
+  }
+  if (d.notify.enabled && d.identityPolicy === "none") {
+    out.push(err("notify.enabled", "notify.identity", V.notifyIdentity));
+  }
+  intRange(out, "notify.leadSec", d.notify.leadSec, 0, 3600, V.labels.notifyLead);
+  const ev = d.tazkartiEventId;
+  if (ev !== null && (!ev.trim() || ev.trim().length > 100 || /\s/.test(ev.trim()))) {
+    out.push(err("tazkartiEventId", "pattern", V.eventId));
+  }
   return out;
 }
 
@@ -267,7 +356,9 @@ type Kind =
   | "captcha"
   | "failPolicy"
   | "timeoutPolicy"
-  | "locale";
+  | "locale"
+  | "access"
+  | "percent";
 
 interface Leaf {
   path: string;
@@ -288,6 +379,24 @@ const SAFETY_NET_LEAVES: Leaf[] = (
   path: `safetyNet.${k}`,
   kind,
   get: (d: RoomDraft) => d.safetyNet?.[k],
+}));
+
+const DYNAMIC_LEAVES: Leaf[] = (
+  [
+    ["backend", "text"],
+    ["minPerMin", "num"],
+    ["maxPerMin", "num"],
+    ["increasePct", "num"],
+    ["decreaseFactor", "num"],
+    ["stepSec", "num"],
+    ["sloP95Ms", "num"],
+    ["sloErrorRate", "percent"],
+    ["staleAfterSec", "num"],
+  ] as const
+).map(([k, kind]) => ({
+  path: `dynamicOutflow.${k}`,
+  kind,
+  get: (d: RoomDraft) => d.dynamicOutflow?.[k],
 }));
 
 const LEAVES: Leaf[] = [
@@ -335,6 +444,13 @@ const LEAVES: Leaf[] = [
   { path: "redisInstance", kind: "text", get: (d) => d.redisInstance },
   { path: "attestedPowDiff", kind: "num", get: (d) => d.attestedPowDiff },
   ...SAFETY_NET_LEAVES,
+  { path: "access", kind: "access", get: (d) => d.access },
+  { path: "dynamicOutflow.enabled", kind: "bool", get: (d) => d.dynamicOutflow !== null },
+  ...DYNAMIC_LEAVES,
+  { path: "concurrencyCap", kind: "num", get: (d) => d.concurrencyCap },
+  { path: "notify.enabled", kind: "bool", get: (d) => d.notify.enabled },
+  { path: "notify.leadSec", kind: "num", get: (d) => d.notify.leadSec },
+  { path: "tazkartiEventId", kind: "text", get: (d) => d.tazkartiEventId },
 ];
 
 function formatValue(kind: Kind, v: unknown, tz: string): string {
@@ -361,6 +477,10 @@ function formatValue(kind: Kind, v: unknown, tz: string): string {
       return t.fields.timeoutPolicies[v as SafetyNetConfig["timeoutPolicy"]] ?? String(v);
     case "locale":
       return t.fields.locales[v as "ar" | "en"] ?? String(v);
+    case "access":
+      return t.fields.accessModes[v as RoomDraft["access"]] ?? String(v);
+    case "percent":
+      return `${Math.round(Number(v) * 10000) / 100}%`;
     default:
       return String(v);
   }

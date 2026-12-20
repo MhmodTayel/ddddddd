@@ -2,18 +2,25 @@ import type {
   AbuseReport,
   AccessRuleInput,
   AccessRuleRecord,
+  AddInviteEntriesRequest,
+  AddInviteEntriesResponse,
   AdminUser,
   AssetKind,
   AssetUploadResponse,
   AuditEntry,
+  BackendHealth,
   BroadcastRequest,
   CreateIntegrationRequest,
   CreateIntegrationResponse,
+  CreateInviteListRequest,
   CreateLayoutRequest,
   IntegrationDetail,
   IntegrationPatch,
   IntegrationSummary,
   IntegrationVersionSummary,
+  InviteListSummary,
+  IssueInviteTokensRequest,
+  IssueInviteTokensResponse,
   LayoutDetail,
   LayoutDoc,
   LayoutPresetSummary,
@@ -26,10 +33,12 @@ import type {
   PublishLayoutResponse,
   PublishRoomResponse,
   RedisInstanceSummary,
+  RepublishResult,
   RoomCommandRequest,
   RoomDetail,
   RoomDraft,
   RoomLive,
+  RoomReport,
   RoomStatsPoint,
   RoomStatus,
   RoomSummary,
@@ -107,4 +116,26 @@ export interface AdminClient {
   updateAccessRule(id: string, input: AccessRuleInput): Promise<AccessRuleRecord>;
   deleteAccessRule(id: string): Promise<void>;
   getAbuse(roomId: string, range: { from?: string; to?: string }): Promise<AbuseReport>;
+
+  // ----- wave 6 -----
+  listInviteLists(roomId: string): Promise<InviteListSummary[]>;
+  createInviteList(roomId: string, req: CreateInviteListRequest): Promise<InviteListSummary>;
+  /** `generate` answers with the raw codes ONCE; they cannot be fetched again. */
+  addInviteEntries(listId: string, req: AddInviteEntriesRequest): Promise<AddInviteEntriesResponse>;
+  /** Token lists only. The links are returned once. */
+  issueInviteTokens(
+    listId: string,
+    req: IssueInviteTokensRequest,
+  ): Promise<IssueInviteTokensResponse>;
+  deleteInviteList(listId: string): Promise<void>;
+  /** `from`/`to` are optional: the whole life of the room by default. */
+  getReport(roomId: string, range?: { from?: string; to?: string }): Promise<RoomReport>;
+  /** `GET /rooms/:id/report.csv` as text (`room_stats_minute` rows). */
+  getReportCsv(roomId: string): Promise<string>;
+  listBackendHealth(): Promise<BackendHealth[]>;
+  /**
+   * Called after a rule or integration change that republished rooms, with the outcome; only
+   * when some room failed (`failedRoomIds` not empty). Returns the unsubscribe function.
+   */
+  onRepublish(listener: (r: RepublishResult) => void): () => void;
 }

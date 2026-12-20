@@ -1,5 +1,13 @@
 export type RoomTab =
-  "general" | "schedule" | "flow" | "protection" | "display" | "advanced" | "abuse";
+  | "general"
+  | "schedule"
+  | "flow"
+  | "protection"
+  | "display"
+  | "advanced"
+  | "abuse"
+  | "invites"
+  | "report";
 
 export const ROOM_TABS: RoomTab[] = [
   "general",
@@ -9,6 +17,8 @@ export const ROOM_TABS: RoomTab[] = [
   "display",
   "advanced",
   "abuse",
+  "invites",
+  "report",
 ];
 
 /** Which tab owns a validation path (for the error dot on the tab). */
@@ -21,6 +31,7 @@ export function tabForPath(path: string): RoomTab {
     case "mode":
     case "safetyNet":
     case "enabled":
+    case "access":
       return "general";
     case "schedule":
       return "schedule";
@@ -33,6 +44,8 @@ export function tabForPath(path: string): RoomTab {
     case "itemTtlSec":
     case "session":
     case "admissionTtlSec":
+    case "dynamicOutflow":
+    case "concurrencyCap":
       return "flow";
     case "identityPolicy":
     case "pow":
@@ -40,6 +53,7 @@ export function tabForPath(path: string): RoomTab {
     case "captcha":
     case "singleUseAdmission":
     case "failPolicy":
+    case "notify":
       return "protection";
     case "layoutId":
     case "allowedLayoutIds":

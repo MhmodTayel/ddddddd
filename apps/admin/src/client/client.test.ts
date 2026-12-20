@@ -3,6 +3,7 @@ import { defaultRoomDraft } from "../forms/roomForm.ts";
 import { HttpAdminClient, qs } from "./http.ts";
 import { MockAdminClient } from "./mock.ts";
 import { AdminApiError, codeFromStatus, parseProblem } from "./problem.ts";
+import { REPUBLISH_HEADER } from "./republish.ts";
 
 describe("problem parsing", () => {
   it("parses application/problem+json with issues", () => {
@@ -166,9 +167,11 @@ describe("HttpAdminClient", () => {
 const mock = (role = "admin") => new MockAdminClient({ latencyMs: 0, role });
 
 describe("MockAdminClient", () => {
-  it("seeds 4 rooms in different phases", async () => {
+  it("seeds 5 rooms in different phases", async () => {
     const { items } = await mock().listRooms();
-    expect(items.map((r) => r.phase).sort()).toEqual([null, "dormant", "pre", "queue"].sort());
+    expect(items.map((r) => r.phase).sort()).toEqual(
+      [null, "dormant", "dormant", "pre", "queue"].sort(),
+    );
     expect((await mock().listRooms({ q: "ahly" })).items).toHaveLength(1);
     expect((await mock().listRooms({ status: "draft" })).items).toHaveLength(1);
   });
@@ -499,5 +502,253 @@ describe("access rules and abuse (wave 5)", () => {
       c.getAbuse("egypt-morocco", { from: "2026-12-30T00:00:00.000Z", to }),
     ).rejects.toMatchObject({ status: 422 });
     await expect(c.getAbuse("ghost", {})).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe("wave 6: mock invites, reports, health, republish", () => {
+  const c6 = (role = "admin") => new MockAdminClient({ latencyMs: 0, role });
+  const ROOM = "presale-members";
+
+  it("lists the seeded invite lists of the invite-only room", async () => {
+    const lists = await c6().listInviteLists(ROOM);
+    expect(lists.map((l) => l.type).sort()).toEqual(["code", "token", "userId"]);
+    expect(lists.find((l) => l.type === "userId")?.used).toBe(3120);
+    expect(await c6().listInviteLists("egypt-morocco")).toEqual([]);
+    await expect(c6().listInviteLists("ghost")).rejects.toMatchObject({ status: 404 });
+  });
+  it("creates and deletes lists with validation", async () => {
+    const c = c6();
+    const l = await c.createInviteList("egypt-morocco", { type: "code", name: "  VIP  " });
+    expect(l).toMatchObject({ name: "VIP", entries: 0, used: 0, roomId: "egypt-morocco" });
+    const bad = (await c
+      .createInviteList("egypt-morocco", { type: "code", name: " " })
+      .catch((x: unknown) => x)) as AdminApiError;
+    expect(bad.issues[0]?.path).toBe("name");
+    await c.deleteInviteList(l.id);
+    await expect(c.deleteInviteList(l.id)).rejects.toMatchObject({ status: 404 });
+  });
+  it("generates codes once: 10 Crockford characters, unique, counted", async () => {
+    const c = c6();
+    const l = await c.createInviteList("egypt-morocco", { type: "code", name: "Gen" });
+    const r = await c.addInviteEntries(l.id, { generate: 250 });
+    expect(r.added).toBe(250);
+    expect(new Set(r.codes).size).toBe(250);
+    expect(r.codes?.every((x) => /^[0-9A-HJKMNP-TV-Z]{10}$/.test(x))).toBe(true);
+    const after = (await c.listInviteLists("egypt-morocco")).find((x) => x.id === l.id);
+    expect(after?.entries).toBe(250);
+    // The summary never carries the codes again.
+    expect(JSON.stringify(after)).not.toContain(r.codes?.[0] ?? "?");
+    await expect(c.addInviteEntries(l.id, { generate: 50_001 })).rejects.toMatchObject({
+      status: 422,
+    });
+    await expect(c.addInviteEntries(l.id, { generate: 0 })).rejects.toMatchObject({ status: 422 });
+    await expect(c.addInviteEntries(l.id, {})).rejects.toMatchObject({ status: 422 });
+  });
+  it("imports keys, normalising codes and counting duplicates", async () => {
+    const c = c6();
+    const l = await c.createInviteList("egypt-morocco", { type: "code", name: "Imp" });
+    const r = await c.addInviteEntries(l.id, { keys: ["ab-cd 12", "ABCD12", "zz9"] });
+    expect(r).toEqual({ added: 2, duplicates: 1 });
+    expect(r.codes).toBeUndefined();
+    const u = await c.createInviteList("egypt-morocco", { type: "userId", name: "Users" });
+    await expect(c.addInviteEntries(u.id, { generate: 5 })).rejects.toMatchObject({ status: 422 });
+    await expect(c.addInviteEntries(u.id, { keys: [] })).rejects.toMatchObject({ status: 422 });
+    expect((await c.addInviteEntries(u.id, { keys: ["u-1", "u-2"] })).added).toBe(2);
+  });
+  it("issues token links only for token lists, within the room's end + 1 day", async () => {
+    const c = c6();
+    const tokens = (await c.listInviteLists(ROOM)).find((l) => l.type === "token");
+    const codes = (await c.listInviteLists(ROOM)).find((l) => l.type === "code");
+    const r = await c.issueInviteTokens(tokens?.id ?? "", { count: 3 });
+    expect(r.links).toHaveLength(3);
+    expect(r.links[0]).toMatch(/\/\?rid=presale-members&inv=[\w-]+\.[\w-]+\.[\w-]+$/);
+    await expect(c.issueInviteTokens(codes?.id ?? "", { count: 1 })).rejects.toMatchObject({
+      status: 422,
+    });
+    await expect(
+      c.issueInviteTokens(tokens?.id ?? "", { count: 1, exp: 4_102_444_800 }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(c.addInviteEntries(tokens?.id ?? "", { keys: ["x"] })).rejects.toMatchObject({
+      status: 422,
+    });
+  });
+  it("gates invites and reports by permission", async () => {
+    await expect(c6("viewer").listInviteLists(ROOM)).rejects.toMatchObject({ status: 403 });
+    expect(await c6("room_editor").listInviteLists(ROOM)).toHaveLength(3);
+    await expect(
+      c6("operator").createInviteList(ROOM, { type: "code", name: "x" }),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(c6("operator").deleteInviteList("inv-1")).rejects.toMatchObject({ status: 403 });
+    await expect(c6("layout_editor").getReport("egypt-morocco")).rejects.toMatchObject({
+      status: 403,
+    });
+    expect((await c6("viewer").getReport("egypt-morocco")).totals.enqueued).toBeGreaterThan(0);
+  });
+  it("publishing an invite-only room needs a list (422 access.noLists)", async () => {
+    const c = c6();
+    const r = await c.getRoom("egypt-morocco");
+    await c.patchRoom("egypt-morocco", { access: "invite" }, r.revision);
+    const e = (await c.publishRoom("egypt-morocco").catch((x: unknown) => x)) as AdminApiError;
+    expect(e.status).toBe(422);
+    expect(e.issues.some((i) => i.code === "access.noLists")).toBe(true);
+    const l = await c.createInviteList("egypt-morocco", { type: "code", name: "L" });
+    expect((await c.publishRoom("egypt-morocco")).version).toBeGreaterThan(14);
+    await c.deleteInviteList(l.id);
+  });
+  it("enforces the wave 6 settings rules on patch (422 with paths)", async () => {
+    const c = c6();
+    const r = await c.getRoom("egypt-morocco");
+    const paths = async (patch: Parameters<typeof c.patchRoom>[1]) =>
+      (
+        (await c
+          .patchRoom("egypt-morocco", patch, r.revision)
+          .catch((x: unknown) => x)) as AdminApiError
+      ).issues.map((i) => i.path);
+    expect(await paths({ session: { validityMin: 15, mode: "s" } })).toContain("concurrencyCap");
+    expect(await paths({ notify: { enabled: true, leadSec: 60 } })).toContain("notify.enabled");
+    const dyn = { ...(r.draft.dynamicOutflow as NonNullable<typeof r.draft.dynamicOutflow>) };
+    expect(await paths({ dynamicOutflow: { ...dyn, minPerMin: 9000, maxPerMin: 9500 } })).toContain(
+      "dynamicOutflow.minPerMin",
+    );
+  });
+  it("builds a report from per-minute rows and serves the CSV", async () => {
+    const c = c6();
+    const rep = await c.getReport("egypt-morocco");
+    expect(rep.minutes).toHaveLength(150);
+    expect(rep.totals.redeemed).toBe(rep.minutes.reduce((s, m) => s + m.redeemed, 0));
+    expect(rep.waitSec.p50).not.toBeNull();
+    // Dynamic outflow: the target moves (AIMD), unlike a fixed room.
+    expect(new Set(rep.minutes.map((m) => m.outflowTargetPerMin)).size).toBeGreaterThan(5);
+    const csv = await c.getReportCsv("egypt-morocco");
+    const lines = csv.trim().split("\r\n");
+    expect(lines[0]?.startsWith("roomId,minute,enqueued")).toBe(true);
+    expect(lines).toHaveLength(151);
+    const idle = await c.getReport("cup-final");
+    expect(idle.minutes).toEqual([]);
+    expect(idle.waitSec).toEqual({ p50: null, p95: null, max: null });
+  });
+  it("reports back-end health with the rooms that name each back end", async () => {
+    const list = await c6().listBackendHealth();
+    const main = list.find((b) => b.backend === "checkout-main");
+    expect(main?.roomIds).toEqual(["egypt-morocco"]);
+    expect(Date.now() - Date.parse(main?.at ?? "")).toBeLessThan(60_000);
+    const cup = list.find((b) => b.backend === "checkout-cup");
+    expect(Date.now() - Date.parse(cup?.at ?? "")).toBeGreaterThan(120_000);
+  });
+  it("emits failed republishes for rooms on an unreachable instance", async () => {
+    const c = c6();
+    const seen: string[][] = [];
+    const off = c.onRepublish((r) => seen.push(r.failedRoomIds));
+    await c.createAccessRule({
+      roomId: "egypt-morocco",
+      priority: 1,
+      action: "block",
+      conditions: { countries: ["RU"] },
+      expiresAt: null,
+      note: null,
+    });
+    expect(seen).toEqual([]);
+    await c.createAccessRule({
+      roomId: null,
+      priority: 2,
+      action: "block",
+      conditions: { countries: ["CN"] },
+      expiresAt: null,
+      note: null,
+    });
+    expect(seen).toEqual([[ROOM]]);
+    off();
+    await c.publishIntegration("partner-x").catch(() => undefined);
+    expect(seen).toHaveLength(1);
+  });
+});
+
+describe("wave 6: HttpAdminClient", () => {
+  it("calls the invite, report and health endpoints", async () => {
+    const { calls, f } = fakeFetch({ status: 200, body: [] });
+    const c = new HttpAdminClient({ baseUrl: "", getToken: () => null, fetch: f });
+    await c.listInviteLists("r 1");
+    await c.createInviteList("r1", { type: "code", name: "x" });
+    await c.addInviteEntries("l1", { generate: 5 });
+    await c.issueInviteTokens("l1", { count: 2 });
+    await c.deleteInviteList("l1");
+    await c.getReport("r1", { from: "a" });
+    await c.listBackendHealth();
+    expect(calls.map((x) => `${x.init.method} ${x.url}`)).toEqual([
+      "GET /admin/v1/rooms/r%201/invite-lists",
+      "POST /admin/v1/rooms/r1/invite-lists",
+      "POST /admin/v1/invite-lists/l1/entries",
+      "POST /admin/v1/invite-lists/l1/tokens",
+      "DELETE /admin/v1/invite-lists/l1",
+      "GET /admin/v1/rooms/r1/report?from=a",
+      "GET /admin/v1/backend-health",
+    ]);
+    expect(calls[2]?.init.body).toBe('{"generate":5}');
+  });
+  it("downloads the CSV as text", async () => {
+    const calls: Call[] = [];
+    const f = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return new Response("roomId,minute\r\nr1,2027\r\n", {
+        status: 200,
+        headers: { "content-type": "text/csv" },
+      });
+    }) as unknown as typeof fetch;
+    const c = new HttpAdminClient({ baseUrl: "", getToken: () => null, fetch: f });
+    expect(await c.getReportCsv("r1")).toBe("roomId,minute\r\nr1,2027\r\n");
+    expect((calls[0]?.init.headers as Record<string, string> | undefined)?.accept).toBe("text/csv");
+    expect(calls[0]?.url).toBe("/admin/v1/rooms/r1/report.csv");
+  });
+  it("surfaces a problem+json error from a CSV request", async () => {
+    const { f } = fakeFetch({
+      status: 403,
+      ct: "application/problem+json",
+      body: { title: "no", status: 403, code: "FORBIDDEN" },
+    });
+    const c = new HttpAdminClient({ baseUrl: "", getToken: () => null, fetch: f });
+    await expect(c.getReportCsv("r1")).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+  it("reports failed republishes from the header, the body, or both (rules and integrations only)", async () => {
+    const mk = (body: unknown, header?: unknown) => {
+      const f = (async () =>
+        new Response(body === undefined ? "" : JSON.stringify(body), {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            ...(header === undefined ? {} : { [REPUBLISH_HEADER]: JSON.stringify(header) }),
+          },
+        })) as unknown as typeof fetch;
+      const c = new HttpAdminClient({ baseUrl: "", getToken: () => null, fetch: f });
+      const seen: string[][] = [];
+      c.onRepublish((r) => seen.push(r.failedRoomIds));
+      return { c, seen };
+    };
+    const rule = {
+      roomId: null,
+      priority: 1,
+      action: "block" as const,
+      conditions: {},
+      expiresAt: null,
+      note: null,
+    };
+    const a = mk({ id: "1" }, { republishedRoomIds: ["a"], failedRoomIds: ["b", "c"] });
+    await a.c.createAccessRule(rule);
+    expect(a.seen).toEqual([["b", "c"]]);
+    const b = mk({
+      version: 2,
+      hash: "h",
+      republish: { republishedRoomIds: [], failedRoomIds: ["z"] },
+    });
+    await b.c.publishIntegration("i1");
+    expect(b.seen).toEqual([["z"]]);
+    const d = mk({ id: "1" }, { republishedRoomIds: ["a"], failedRoomIds: [] });
+    await d.c.createAccessRule(rule);
+    expect(d.seen).toEqual([]);
+    const e = mk({ failedRoomIds: ["q"] });
+    await e.c.getRoom("r1");
+    expect(e.seen).toEqual([]);
+    const g = mk(undefined, { failedRoomIds: ["gone"] });
+    await g.c.deleteAccessRule("9");
+    expect(g.seen).toEqual([["gone"]]);
   });
 });

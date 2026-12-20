@@ -26,6 +26,8 @@ import { navigate } from "../lib/router.ts";
 import { ErrorState, LoadingBlock, PageHeader, PhaseChip, StatusChip } from "../ui/common.tsx";
 import { ConfirmDialog } from "../ui/controls.tsx";
 import { AbuseTab } from "./AbuseTab.tsx";
+import { InvitesTab } from "./InvitesTab.tsx";
+import { ReportTab } from "./ReportTab.tsx";
 import {
   AdvancedTab,
   DisplayTab,
@@ -246,7 +248,12 @@ function EditorBody({
   );
   const captchaWarn = rules !== null && needsCaptchaKey(rules, f.id, f.captcha.siteKey);
   const showAbuse = !isNew && can("rules.read");
-  const tabs = ROOM_TABS.filter((k) => k !== "abuse" || showAbuse);
+  const tabs = ROOM_TABS.filter((k) => {
+    if (k === "abuse") return showAbuse;
+    if (k === "invites") return !isNew && f.access === "invite" && can("invites.read");
+    if (k === "report") return !isNew && can("reports.read");
+    return true;
+  });
   const title = isNew ? t.editor.newTitle : localized(detail?.draft.displayName) || id;
 
   return (
@@ -371,6 +378,10 @@ function EditorBody({
               <div className="rounded-2xl border border-border bg-surface p-6">
                 {k === "abuse" ? (
                   <AbuseTab roomId={f.id} />
+                ) : k === "invites" ? (
+                  <InvitesTab roomId={f.id} />
+                ) : k === "report" ? (
+                  <ReportTab roomId={f.id} dynamicOutflow={f.dynamicOutflow} />
                 ) : (
                   (() => {
                     const Tab = TAB_COMPONENTS[k];
