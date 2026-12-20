@@ -520,6 +520,12 @@ export interface ConnectorRoomConfig {
   singleUseAdmission: boolean;
   consumeFailPolicy: "open" | "closed";
   identityRequired: boolean;
+  /**
+   * Wave 7 (review #112): the room uses the visitor's login (identityPolicy ≠ "none"). When the
+   * connector knows the user, it appends an identity hand-off to the queue URL fragment.
+   * Optional for snapshots published before wave 7 (absent = false).
+   */
+  identityHandoff?: boolean;
   /** A valid session for any of these rooms also passes this room (rt=exempt). */
   linkedRoomIds: string[];
   /** mode = "safety_net": try-pass settings (null otherwise). */
@@ -562,7 +568,40 @@ export const HEADERS = {
   session: "x-flowgate-session",
   ticket: "x-flowgate-ticket", // GET /tickets/{qid}
   client: "x-flowgate-client", // "native" from the Tazkarti apps (ADR-0016)
+  /** Wave 7: identity hand-off (`IdentityHandoff` token) sent by the queue page on challenge/enqueue. */
+  identity: "x-flowgate-identity",
+  /** Wave 7: `RepublishResult` JSON on admin responses whose change republished rooms (review #117). */
+  republish: "x-flowgate-republish",
 } as const;
+
+// ---------- Wave 7: web login hand-off (review #112) ----------
+/**
+ * The queue page cannot read Tazkarti's login, so the connector (which knows the user and holds the
+ * integration's HMAC keys) hands it over on the redirect to the queue:
+ *
+ *   {queueUrl}#idt=<token>        (URL fragment: never sent to servers, CDNs or logs)
+ *   token = iid "." kid "." b64u(JSON IdentityHandoffClaims) "." b64u(HMAC-SHA256(secret, input))
+ *   input = "flowgate-idt.v1." iid "." kid "." b64u(JSON claims)
+ *
+ * `secret` is the integration's connector key `kid` (the same keyring as connector request signing,
+ * FRONT_INTEGRATION_KEYS on the Front API). The queue page removes the fragment with
+ * `history.replaceState`, keeps the token in memory (sessionStorage across reloads) and sends it in
+ * `x-flowgate-identity` on challenge and enqueue. The Front API accepts either a Tazkarti bearer JWT
+ * (native apps) or a valid hand-off: `rid` must match, `exp − iat ≤ 600`, now ≤ exp, active or
+ * retiring key. It is not single use (it only carries who the visitor is; the queue place is
+ * deduped by idh). An invalid or expired hand-off is treated as "no login" (identityPolicy
+ * "required" → ROOM_REQUIRES_LOGIN), never as an error that reveals why.
+ */
+export interface IdentityHandoffClaims {
+  v: 1;
+  rid: string;
+  /** Tazkarti user id (the same value the connector checks against `idh`). */
+  sub: string;
+  iat: number;
+  exp: number;
+}
+export const IDENTITY_HANDOFF_FRAGMENT = "idt";
+export const IDENTITY_HANDOFF_MAX_TTL_SEC = 600;
 export const QUERY_TOKEN = "flowgate_token";
 export const cookieName = (rid: string) => `flowgate_s_${rid}`;
 

@@ -53,6 +53,17 @@
  * | GET    /rooms/:id/report.csv                    | reports.read         | → text/csv (room_stats_minute rows)   |
  * | GET    /backend-health                          | rooms.read           | → BackendHealth[]                     |
  *
+ * Wave 7 rules:
+ * - Access rules carry `revision`; `PUT /access-rules/:id` and `DELETE /access-rules/:id` REQUIRE
+ *   `If-Match: "<revision>"` (428 / 409 like rooms), review #107.
+ * - Responses of changes that republish rooms (access rules, layouts) carry `RepublishResult` JSON in
+ *   the `x-flowgate-republish` header (HEADERS.republish, CORS-exposed), review #117.
+ * - `PUT /rooms/:id/outflow` on a room with `dynamicOutflow`: perMin must be within
+ *   [minPerMin, maxPerMin] (422 `perMin.range`), review #119.
+ * - `itemTtlSec ≥ queueNumberValiditySec + 900` (eligible items must outlive the archive grace),
+ *   422 `itemTtlSec.archive`, review #125.
+ * - `GET /rooms?missingCaptchaKey=true` lists published rooms with no CAPTCHA site key, review #109.
+ *
  * Wave 6 rules:
  * - `access = "invite"` needs at least one invite list before publish (422 `access.noLists`).
  *   Invite keys are never stored raw: entries hold `ih` (contract.ts InviteClaims). Code and
@@ -536,6 +547,8 @@ export interface AccessRuleInput {
 
 export interface AccessRuleRecord extends AccessRuleInput {
   id: string;
+  /** Wave 7: optimistic concurrency (If-Match on PUT/DELETE). */
+  revision: number;
   createdAt: string;
   createdBy: string;
   /** Hits in the last hour (from abuse analytics). */
