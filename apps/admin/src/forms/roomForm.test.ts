@@ -350,7 +350,7 @@ describe("wave 6 settings validation", () => {
     expect(paths({ ...valid(), tazkartiEventId: "evt-1042" })).toEqual([]);
     expect(paths({ ...valid(), tazkartiEventId: "has space" })).toEqual(["tazkartiEventId"]);
     expect(paths({ ...valid(), tazkartiEventId: " " })).toEqual(["tazkartiEventId"]);
-    expect(paths({ ...valid(), tazkartiEventId: "x".repeat(101) })).toEqual(["tazkartiEventId"]);
+    expect(paths({ ...valid(), tazkartiEventId: "x".repeat(65) })).toEqual(["tazkartiEventId"]);
   });
   it("rejects an unknown access mode", () => {
     expect(paths({ ...valid(), access: "vip" as never })).toEqual(["access"]);

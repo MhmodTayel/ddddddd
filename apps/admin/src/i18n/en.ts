@@ -967,7 +967,7 @@ export const en = {
     attestedOrder: "Cannot be higher than the proof-of-work difficulty.",
     numRange: (label: string, min: number, max: number) =>
       `${label} must be a number between ${min} and ${max}.`,
-    doBackend: "Enter the back-end name (up to 100 characters).",
+    doBackend: "Enter the back-end name (up to 64 characters).",
     doMinMax: "The minimum cannot be higher than the maximum.",
     doMinAboveOutflow: (v: number) =>
       `The minimum cannot be higher than the fixed outflow (${v} per minute).`,
@@ -980,7 +980,7 @@ export const en = {
       "A concurrency cap needs session mode “Fixed window”. Clear the cap or switch the mode.",
     notifyIdentity:
       "Notifications need an identity policy other than None: they go to a signed-in Tazkarti account.",
-    eventId: "Use up to 100 characters without spaces (or leave empty).",
+    eventId: "Use up to 64 characters without spaces (or leave empty).",
   },
   rules: {
     title: "Access rules",

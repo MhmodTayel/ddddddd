@@ -245,7 +245,7 @@ export function validateDynamicOutflow(
   const L = V.labels;
   const out: ValidationIssue[] = [];
   const p = (k: keyof DynamicOutflowConfig) => `dynamicOutflow.${k}`;
-  if (!c.backend.trim() || c.backend.trim().length > 100) {
+  if (!c.backend.trim() || c.backend.trim().length > 64) {
     out.push(err(p("backend"), "required", V.doBackend));
   }
   intRange(out, p("minPerMin"), c.minPerMin, 1, 1_000_000, L.doMin);
@@ -257,7 +257,7 @@ export function validateDynamicOutflow(
     out.push(err(p("decreaseFactor"), "range", V.numRange(L.doDecrease, 0.3, 0.95)));
   }
   intRange(out, p("stepSec"), c.stepSec, 10, 300, L.doStep);
-  intRange(out, p("sloP95Ms"), c.sloP95Ms, 1, 600_000, L.doSloP95);
+  intRange(out, p("sloP95Ms"), c.sloP95Ms, 1, 3_600_000, L.doSloP95);
   if (!(isNum(c.sloErrorRate) && c.sloErrorRate >= 0 && c.sloErrorRate <= 1)) {
     out.push(err(p("sloErrorRate"), "range", V.numRange(L.doSloError, 0, 1)));
   }
@@ -295,7 +295,7 @@ export function validateWave6(d: RoomDraft): ValidationIssue[] {
   }
   intRange(out, "notify.leadSec", d.notify.leadSec, 0, 3600, V.labels.notifyLead);
   const ev = d.tazkartiEventId;
-  if (ev !== null && (!ev.trim() || ev.trim().length > 100 || /\s/.test(ev.trim()))) {
+  if (ev !== null && (!ev.trim() || ev.trim().length > 64 || /\s/.test(ev.trim()))) {
     out.push(err("tazkartiEventId", "pattern", V.eventId));
   }
   return out;

@@ -409,3 +409,13 @@ Merged AIMD dynamic outflow (shared health cache read off the tick path, steps i
 | 126 | A `PUT /outflow` made while no controller leads is picked up only at the next edit (only `dynOutflow` is persisted) | minor | Open → wave 7: persist the published `outflowPerMin` alongside `dynOutflow` so a new leader can detect the change |
 | 127 | Controller tests and other suites leave published rooms in the shared dev DB (257 archived again today), and every local controller leads them all | minor (dev hygiene) | Open → wave 7: test harnesses archive their rooms on cleanup; `pnpm dev:clean` script |
 | 128 | `notify-pop.lua` replies with `{"OK", qid, uid, k, …}`; phase-event ids include `updatedAt` so a second pause/resume in one epoch is not swallowed | note | Accepted; SPEC updated by the builder |
+
+## Wave 6 review: admin console (architect) — 2026-12-20
+
+Merged the wave 6 console: access mode, dynamic outflow with a back-end health panel, concurrency cap, notifications and Tazkarti event id in room settings; an Invites tab (codes/links shown once, CSV import/export with a formula guard); a Report tab (outflow vs target and queue size, accessible SVG, CSV download); a shell-wide republish-failure banner reading `x-flowgate-republish`. Builder-run: 210 unit tests, screenshots 39–52 (EN/AR, light/dark). Not yet run against the real wave 6 endpoints (follows in the wave 7 console e2e).
+
+| # | Finding | Severity | Resolution |
+|---|---------|----------|------------|
+| 129 | Console limits differed from the server: back-end name and event id 100 chars (server 64), SLO p95 ≤ 600,000 ms (server 3,600,000) | minor | **Fixed** in `roomForm.ts`, tests and EN/AR messages |
+| 130 | 422 issue paths for `access.noLists`, `concurrencyCap.sliding`, `notify.identity` were guessed by the console | minor | Wave 7 console e2e against the real API checks them |
+| 131 | `GET /rooms/:id/report` has no documented `from`/`to` | note | Accepted: whole-room report; the CSV carries every minute |
