@@ -1,24 +1,7 @@
-import { createHmac } from "node:crypto";
-import { b64uEncode, type InviteClaims, JWS_TYP } from "@flowgate/protocol";
+import { type InviteClaims, JWS_TYP } from "@flowgate/protocol";
 import { type Keyring, verifyJws } from "@flowgate/protocol/node";
 
-export type InviteKeyType = "code" | "userId" | "token";
-
-/** Normal form of a typed invite code: upper case, spaces and dashes removed (contract `InviteClaims`). */
-export const normalizeInviteCode = (code: string): string =>
-  code.toUpperCase().replace(/[\s-]+/g, "");
-
-/** `ih` = b64u(HMAC-SHA256(pepper, "inv:" + rid + ":" + type + ":" + key)); the exact contract formula. */
-export function inviteHash(
-  pepper: Uint8Array | string,
-  rid: string,
-  type: InviteKeyType,
-  key: string,
-): string {
-  return b64uEncode(
-    createHmac("sha256", pepper).update(`inv:${rid}:${type}:${key}`, "utf8").digest(),
-  );
-}
+export { type InviteKeyType, inviteHash, normalizeInviteCode } from "@flowgate/protocol/node";
 
 /**
  * Verifies a `flowgate-inv+jws` token (verify-only keyring): signature, typ, `exp`, `rid`.

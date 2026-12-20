@@ -339,6 +339,7 @@ export function verifyPow(nonce: string, solution: string, diff: number): boolea
 }
 
 export * from "./connector-auth.ts";
+export { type InviteKeyType, inviteHash, normalizeInviteCode } from "./invite.ts";
 export * from "./kek.ts";
 export { type Keyring, type KeyringEntry, newKeyringEntry, parseKeyring } from "./keyring.ts";
 export { POW_PARAMS };

@@ -1,24 +1,7 @@
-import { createHmac, randomBytes } from "node:crypto";
-import type { InviteListType } from "@flowgate/protocol";
+import { randomBytes } from "node:crypto";
 import { b64uEncode } from "@flowgate/protocol";
 
-/**
- * `ih` per contract.ts InviteClaims: b64u(HMAC-SHA256(pepper, "inv:" + rid + ":" + type + ":" + key)).
- * Same formula as the Front API (it hashes what the visitor presents).
- */
-export function inviteHash(
-  pepper: Uint8Array,
-  rid: string,
-  type: InviteListType,
-  key: string,
-): string {
-  return b64uEncode(
-    createHmac("sha256", pepper).update(`inv:${rid}:${type}:${key}`, "utf8").digest(),
-  );
-}
-
-/** A code as typed by a visitor: upper-cased, spaces and dashes removed. */
-export const normalizeCode = (code: string): string => code.toUpperCase().replace(/[\s-]/g, "");
+export { inviteHash, normalizeInviteCode as normalizeCode } from "@flowgate/protocol/node";
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 export const CODE_LENGTH = 10;
