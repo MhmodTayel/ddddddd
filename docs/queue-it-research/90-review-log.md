@@ -221,3 +221,30 @@ Terraform validates. Nothing was applied to a real cluster, Cloudflare zone or V
 | 61 | `helm upgrade` resets HPA `minReplicas` raised by the pre-scale job | operational | Documented: deploy freeze during on-sales (`infra/README.md` §3) |
 | 62 | Node images are ~330 MB (base image) | minor | Accepted; distroless base can be evaluated later |
 | 63 | Example Valkey chart uses Bitnami images (licence-restricted since 2025) | platform | Open for the platform team: mirror or use an operator |
+
+## Wave 3 review: admin console, data-plane hardening, browser e2e (architect) — 2026-12-20
+
+Merged `@flowgate/admin` (54 tests, 17 screenshots, all reviewed by the architect) and the data-plane
+fixes. Whole repo after merge: 12 packages, 696 tests pass; smoke e2e 15/15; browser e2e 9/9
+(real Chromium: PoW worker → pre-queue → T0 → waiting → your turn → target with verified token).
+
+| # | Finding | Severity | Resolution |
+|---|---------|----------|------------|
+| 35 | Anonymous idempotent retry | major | **Fixed**: Lua order phase → dedupe → PoW; deterministic anonymous qid |
+| 36 | Same kid in two keyrings | minor | **Fixed**: rejected at config load |
+| 37 | Connector consume/cancel not room-scoped | major | **Fixed**: integration snapshot room list checked (401) |
+| 40 | Reveal key lost with Valkey | major | **Fixed**: KEK-encrypted `room_secret` in PostgreSQL is the source of truth; restore tested by wiping Redis |
+| 41 | Config not restored after Valkey loss | major | **Fixed**: latest `room_config_version` restored with `SET NX` |
+| 45 | No browser e2e | major | **Fixed**: `pnpm --filter @flowgate/e2e browser` |
+| 64 | Inspector checkboxes invisible on the drawer; times shown as `0:52` | minor | **Fixed** (HeroUI `secondary` variant; leading zeros) |
+| 65 | Redeem bucket below 1 token (`burstSec × outflow < 60`) stalls redeem forever | major | Open: admin API and `buildRoomSnapshot` must reject it (wave 4) |
+| 66 | Connector allowed-but-not-for-this-room returns 401 | minor | Open: add `FORBIDDEN` 403 to `ApiErrorCode` (wave 4) |
+| 67 | Queue page reads the Front API URL at build time | minor | Open: runtime `config.json` so one build serves every environment |
+| 68 | Room publish diff compares against the session start, not the published snapshot | minor | Open: add `publishedDraft` to `RoomDetail` |
+| 69 | Admin console has no Arabic UI, no OIDC login, no Integrations/Visitors screens | planned | Wave 4 |
+| 70 | Admin first-screen JS 308 KB gzip | minor | Accepted for an internal tool; split routes later |
+| 71 | Controller discovers every published room in a shared database; tests run files serially | note | Accepted for dev; production uses one database per environment |
+
+**Wave 3 complete.** Remaining before go-live: Sentinel support (#58), per-room Valkey routing (#51/#59),
+`/metrics` (#60), bucket validation (#65), OIDC login, Arabic admin, then the load test and failover drill
+on the real DC.
