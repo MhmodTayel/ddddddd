@@ -20,6 +20,10 @@ import { CONFIG, LOGGER, POOL } from "../tokens.ts";
 import { inTx } from "../util.ts";
 import { BUCKET_CAPACITY, loadDraft } from "./draft.ts";
 
+/** A snapshot patch, or a function computing it inside the publish transaction (room row locked). */
+export type SnapshotPatch =
+  Partial<RoomConfigSnapshot> | ((c: PoolClient) => Promise<Partial<RoomConfigSnapshot>>);
+
 const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
 
 /**
@@ -98,7 +102,7 @@ export class RoomPublisher implements OnModuleDestroy {
     rid: string,
     actor: string,
     action: string,
-    patch: Partial<RoomConfigSnapshot>,
+    patchOrFn: SnapshotPatch,
     rowUpdate?: (c: PoolClient) => Promise<void>,
     draftPatch: Partial<RoomDraft> = {},
   ): Promise<PublishRoomResponse> {
@@ -117,6 +121,7 @@ export class RoomPublisher implements OnModuleDestroy {
       const baseDraft = rows[0]?.draft as RoomDraft | null;
       const draft = baseDraft ? { ...baseDraft, ...draftPatch } : null;
       const version = room.version + 1;
+      const patch = typeof patchOrFn === "function" ? await patchOrFn(c) : patchOrFn;
       const snapshot: RoomConfigSnapshot = {
         ...base,
         ...patch,

@@ -114,6 +114,13 @@ export class RoomsService {
       publishedDraft = (rows[0]?.draft as RoomDraft | null) ?? null;
     }
     const draft = rowToDraft(x);
+    // Drafts stored before wave 5 lack the new keys: compare on equal terms.
+    if (publishedDraft)
+      publishedDraft = {
+        ...publishedDraft,
+        safetyNet: publishedDraft.safetyNet ?? null,
+        attestedPowDiff: publishedDraft.attestedPowDiff ?? null,
+      };
     return {
       draft,
       status: x.status,

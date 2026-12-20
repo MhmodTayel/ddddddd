@@ -27,6 +27,8 @@ export interface FrontConfig {
   integrationKeys: Map<string, ConnectorSecret[]>;
   jwksUrl: string | null;
   turnstileSecret: string | null;
+  /** Lower-case request header carrying the client ASN from the edge (`FRONT_ASN_HEADER`), or null. */
+  asnHeader: string | null;
   /** Dev mode allows `http://localhost` targets and the fake CAPTCHA verifier. */
   dev: boolean;
 }
@@ -127,6 +129,7 @@ export function loadConfig(env: Env = process.env): FrontConfig {
     integrationKeys: parseIntegrationKeys(env.FRONT_INTEGRATION_KEYS, errors),
     jwksUrl: env.TAZKARTI_JWKS_URL || null,
     turnstileSecret: env.FRONT_TURNSTILE_SECRET || null,
+    asnHeader: env.FRONT_ASN_HEADER?.trim().toLowerCase() || null,
     dev: env.NODE_ENV !== "production",
   };
   if (!Number.isInteger(cfg.metricsPort) || cfg.metricsPort < 1 || cfg.metricsPort > 65535)
@@ -145,6 +148,8 @@ export function loadConfig(env: Env = process.env): FrontConfig {
       errors.push("TAZKARTI_JWKS_URL is not a URL");
     }
   }
+  if (cfg.asnHeader && !/^[a-z0-9-]+$/.test(cfg.asnHeader))
+    errors.push("FRONT_ASN_HEADER must be a header name");
   rejectSharedKids(cfg.keyrings, errors);
   if (errors.length > 0)
     throw new Error(`Invalid front-api configuration:\n - ${errors.join("\n - ")}`);

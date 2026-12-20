@@ -59,6 +59,8 @@ export const DRAFT_DEFAULTS: Omit<RoomDraft, "id" | "displayName" | "outflowPerM
   linkedRoomIds: [],
   expectedPeak: null,
   redisInstance: "default",
+  safetyNet: null,
+  attestedPowDiff: null,
 };
 
 const nullable =
@@ -67,6 +69,28 @@ const nullable =
     v === null || f(v);
 
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+/** Shape + range checks for `SafetyNetConfig` (admin.ts "Wave 5 rules"). */
+function safetyNetShape(v: unknown): string | null {
+  if (!isObj(v)) return "must be an object or null";
+  if (!isInt(v.activatePerMin, 1)) return "activatePerMin must be an integer >= 1";
+  if (!isInt(v.deactivatePerMin, 0)) return "deactivatePerMin must be an integer >= 0";
+  if (v.deactivatePerMin >= v.activatePerMin) return "deactivatePerMin must be < activatePerMin";
+  if (!isInt(v.deactivateAfterMin, 1, 1440)) return "deactivateAfterMin must be 1..1440";
+  if (!oneOf(v.timeoutPolicy, ["open", "closed"])) return "timeoutPolicy must be open | closed";
+  if (!isInt(v.timeoutSessionMin, 1, 30)) return "timeoutSessionMin must be 1..30";
+  if (!isInt(v.tryPassTimeoutMs, 300, 800)) return "tryPassTimeoutMs must be 300..800";
+  const extra = Object.keys(v).filter((k) => !SAFETY_NET_KEYS.includes(k));
+  return extra.length > 0 ? `unknown field(s): ${extra.join(", ")}` : null;
+}
+const SAFETY_NET_KEYS = [
+  "activatePerMin",
+  "deactivatePerMin",
+  "deactivateAfterMin",
+  "timeoutPolicy",
+  "timeoutSessionMin",
+  "tryPassTimeoutMs",
+];
 
 /** Per-field shape checks. Each returns a message when invalid, else null. */
 const FIELD_CHECKS: { [K in keyof RoomDraft]: (v: unknown) => string | null } = {
@@ -140,6 +164,8 @@ const FIELD_CHECKS: { [K in keyof RoomDraft]: (v: unknown) => string | null } = 
   expectedPeak: (v) => (nullable((x) => isInt(x, 1))(v) ? null : "must be an integer >= 1 or null"),
   redisInstance: (v) =>
     isStr(v) && /^[a-z0-9][a-z0-9-]{0,62}$/.test(v) ? null : "must be a Valkey instance name",
+  safetyNet: (v) => (v === null ? null : safetyNetShape(v)),
+  attestedPowDiff: (v) => (nullable((x) => isInt(x, 0, 24))(v) ? null : "must be 0..24 or null"),
 };
 
 const KEYS = Object.keys(FIELD_CHECKS) as (keyof RoomDraft)[];
@@ -188,6 +214,12 @@ export function crossCheckDraft(d: RoomDraft): ValidationIssue[] {
         "bucketBurstSec × outflowPerMin must be >= 60 (the redeem bucket needs capacity for 1 token)",
       ),
     );
+  if (d.mode === "safety_net" && d.safetyNet === null)
+    out.push(issue("safetyNet", "required", "is required when mode is safety_net"));
+  if (d.mode !== "safety_net" && d.safetyNet !== null)
+    out.push(issue("safetyNet", "ignored", "only used when mode is safety_net", "warning"));
+  if (d.attestedPowDiff !== null && d.attestedPowDiff > d.pow.diff)
+    out.push(issue("attestedPowDiff", "range", "must be <= pow.diff"));
   if (d.mode === "scheduled" && s === null && d.enabled)
     out.push(issue("schedule.startAt", "required", "scheduled rooms need startAt", "warning"));
   return out;
@@ -249,6 +281,8 @@ export function rowToDraft(x: Raw): RoomDraft {
     linkedRoomIds: x.linked_room_ids,
     expectedPeak: x.expected_peak,
     redisInstance: x.redis_instance,
+    safetyNet: x.safety_net ?? null,
+    attestedPowDiff: x.attested_pow_diff ?? null,
   };
 }
 
@@ -297,6 +331,8 @@ export function draftColumns(d: RoomDraft): [string, unknown][] {
     ["linked_room_ids", d.linkedRoomIds],
     ["expected_peak", d.expectedPeak],
     ["redis_instance", d.redisInstance],
+    ["safety_net", d.safetyNet === null ? null : JSON.stringify(d.safetyNet)],
+    ["attested_pow_diff", d.attestedPowDiff],
   ];
 }
 
