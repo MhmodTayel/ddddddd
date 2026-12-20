@@ -66,7 +66,7 @@ Pass criteria `[ORG]` to confirm: a completed backup < 26 h old; WAL archiving n
 1. **Backups share a MinIO tenant and the data centre with the assets and the database.** A tenant or DC loss takes the backups too. D15 accepts this for v1, but name an owner for an off-site copy `[ORG]`.
 2. The example is "TODO(platform)" on storage classes and mirrors; the real values differ.
 3. The `flowgate-assets` bucket has **no versioning or replication** in `30-minio-tenant.yaml`.
-4. Check the MinIO public-read rule covers the prefixes the admin writes (`assets/`, `layouts/`, `presets/`; the platform file now names them, F15) and that the assets host has an Ingress [GAP F15, ingress part].
+4. Check the MinIO public-read rule covers the prefixes the admin writes (`assets/`, `layouts/`, `presets/`; the platform file now names them, F15) and that the assets host Ingress (`ingress.assets`) and the anonymous GetObject-only policy (`infra/k8s/platform/31-minio-assets-policy.json`) are in place.
 5. A restore has **never been rehearsed**. Do §4 on a scratch namespace before you rely on it.
 
 ## 4. Restore rehearsal (do this before you need it) **[UNVERIFIED]**

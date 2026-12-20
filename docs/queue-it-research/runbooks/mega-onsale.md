@@ -106,7 +106,7 @@ Review every item with the room owner and write it into the go/no-go sheet.
 | Redeem bucket | `outflowPerMin`, `bucketBurstSec` | `bucketBurstSec × outflowPerMin ≥ 60` |
 | `queueNumberValiditySec`, `pollAfterSec`, `usersAheadCap` | Room draft | Agreed with the owner; poll interval must be well below the validity window (doc 90 #14) |
 | `redisInstance` | Room draft | `mega-1` (§2.3) |
-| Layout | Room `layoutId`, published layout | Published, previewed in **every** state (theme porting guide §5), and reachable: the layout JSON and images are served from the **assets host** [GAP F15: the prefixes are fixed, but the chart still has no Ingress for that host]. Open one published `layouts/<id>/<version>.json` URL through Cloudflare. |
+| Layout | Room `layoutId`, published layout | Published, previewed in **every** state (theme porting guide §5), and reachable: the layout JSON and images are served from the **assets host** (chart `ingress.assets`, MinIO policy `31-minio-assets-policy.json`; F15 fixed). Open one published `layouts/<id>/<version>.json` URL through Cloudflare. |
 | Integration rules | Admin console, integrations | Every URL and API that books tickets matches a `queue` rule (integration guide §6). A missing rule is a queue bypass. |
 | Connector `FLOWGATE_CONNECTOR_MODE` | Each protected Tazkarti service | `enforce` for the event; see §6. |
 

@@ -73,6 +73,16 @@ ingress:
   annotations: {}
   queueHost: queue.tazkarti.com # reached only through Cloudflare Tunnel / allowlisted mTLS
   adminHost: flowgate-admin.tazkarti.internal # internal-only ingress class; never exposed to Cloudflare
+  # Assets host (F15): layout JSON + uploaded images from the MinIO bucket, reached only through Cloudflare
+  # (Terraform `assets_origin_service` points the tunnel at the queue ingress controller). Only the three
+  # prefixes the admin API writes are routed; MinIO's anonymous policy grants s3:GetObject on exactly those
+  # prefixes (infra/k8s/platform/31-minio-assets-policy.json), so writes and bucket listing stay 403.
+  assets:
+    enabled: true
+    host: assets.queue.tazkarti.com # must equal ASSETS_PUBLIC_BASE_URL's host
+    minioHost: minio.minio.svc.cluster.local # MinIO tenant Service (S3_ENDPOINT host)
+    minioPort: 9000
+    bucket: flowgate-assets # S3_BUCKET
   adminClassName: nginx-admin-internal
   adminAnnotations: {} # e.g. nginx.ingress.kubernetes.io/whitelist-source-range
   tls:

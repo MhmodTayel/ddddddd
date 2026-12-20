@@ -1,0 +1,16 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "FlowGatePublicAssetsReadOnly",
+      "Effect": "Allow",
+      "Principal": { "AWS": ["*"] },
+      "Action": ["s3:GetObject"],
+      "Resource": [
+        "arn:aws:s3:::flowgate-assets/assets/*",
+        "arn:aws:s3:::flowgate-assets/layouts/*",
+        "arn:aws:s3:::flowgate-assets/presets/*"
+      ]
+    }
+  ]
+}

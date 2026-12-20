@@ -38,5 +38,10 @@ spec:
   prometheusOperator: false
 # Public read of `flowgate-assets` (only the assets/, layouts/ and presets/ prefixes that the admin API writes:
 # assets/<sha256>.<ext>, layouts/<id>/<version>.json, presets/thumbnails/<id>.webp; never the bucket root listing) is
-# what lets Cloudflare serve it at ASSETS_PUBLIC_BASE_URL. Prefer fronting MinIO with an ingress that exposes ONLY
-# GET on those prefixes, instead of an anonymous bucket policy, and cache it in Cloudflare (see infra/cloudflare).
+# what lets Cloudflare serve it at ASSETS_PUBLIC_BASE_URL. Two layers: the chart's assets Ingress routes ONLY those
+# prefixes, and the anonymous policy below grants ONLY s3:GetObject on them; Cloudflare caches (see infra/cloudflare).
+# MinIO's NetworkPolicy (platform-owned) must admit the queue ingress controller on :9000.
+#
+# Applied (F15): anonymous s3:GetObject on exactly those three prefixes, no s3:ListBucket, no writes:
+#   mc anonymous set-json infra/k8s/platform/31-minio-assets-policy.json <alias>/flowgate-assets
+# The Helm chart's assets Ingress (values `ingress.assets`) routes only those prefixes to MinIO.

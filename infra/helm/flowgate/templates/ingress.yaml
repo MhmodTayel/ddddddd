@@ -70,4 +70,53 @@ spec:
             pathType: Prefix
             backend: {service: {name: {{ include "fg.fullname" $ad }}, port: {name: http}}}
 {{- end }}
+{{- with .Values.ingress.assets }}
+{{- if .enabled }}
+---
+# Assets origin (F15): MinIO lives in its own namespace, so the Ingress reaches it through an ExternalName Service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fg.fullname" (dict "root" $ "name" "assets-origin") }}
+  labels:
+    {{- include "fg.labels" (dict "root" $ "name" "assets") | nindent 4 }}
+spec:
+  type: ExternalName
+  externalName: {{ .minioHost | quote }}
+  ports:
+    - name: s3
+      port: {{ .minioPort }}
+      targetPort: {{ .minioPort }}
+---
+# assets.queue.tazkarti.com/<prefix>/... -> MinIO /<bucket>/<prefix>/... (path-style). Only assets/, layouts/ and
+# presets/ are routed; everything else (bucket root, listing, other prefixes) is a 404 from the ingress. MinIO's
+# anonymous policy allows only s3:GetObject on those prefixes, so any write through this host is a 403.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "fg.fullname" (dict "root" $ "name" "assets") }}
+  labels:
+    {{- include "fg.labels" (dict "root" $ "name" "assets") | nindent 4 }}
+  annotations:
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/rewrite-target: /{{ .bucket }}/$1
+    nginx.ingress.kubernetes.io/upstream-vhost: {{ printf "%s:%v" .minioHost .minioPort | quote }}
+    nginx.ingress.kubernetes.io/proxy-body-size: 1k
+    {{- with $.Values.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  ingressClassName: {{ $.Values.ingress.className }}
+  rules:
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          - path: /((?:assets|layouts|presets)/.+)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: {{ include "fg.fullname" (dict "root" $ "name" "assets-origin") }}
+                port: {name: s3}
+{{- end }}
+{{- end }}
 {{- end }}
