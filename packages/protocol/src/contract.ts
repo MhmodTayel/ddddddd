@@ -14,7 +14,15 @@ export type RoomPhase = "idle" | "pre" | "queue" | "paused" | "post" | "dormant"
 export type EnqueuePhase = "pre" | "q";
 export type ItemStatus = "waiting" | "redeemed" | "cancelled" | "blocked" | "completed";
 export type AdmissionReason =
-  "queue" | "safetynet" | "bypass" | "idle" | "after" | "disabled" | "timeout" | "debug";
+  | "queue"
+  | "safetynet"
+  | "bypass"
+  | "exempt" // valid session for a linked room (double-queue exemption, F15)
+  | "idle"
+  | "after"
+  | "disabled"
+  | "timeout"
+  | "debug";
 export type SessionMode = "f" | "s"; // fixed | sliding
 
 /** JWS `typ` values. Verifiers MUST allowlist both alg ("EdDSA") and typ. */
@@ -320,6 +328,7 @@ export const HEADERS = {
   token: "x-flowgate-token",
   session: "x-flowgate-session",
   ticket: "x-flowgate-ticket", // GET /tickets/{qid}
+  client: "x-flowgate-client", // "native" from the Tazkarti apps (ADR-0016)
 } as const;
 export const QUERY_TOKEN = "flowgate_token";
 export const cookieName = (rid: string) => `flowgate_s_${rid}`;

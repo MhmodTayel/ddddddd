@@ -18,7 +18,7 @@ import {
 } from "@flowgate/protocol/node";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type FlowgateConnectorOptions, flowgate } from "../src/index.ts";
+import { type FlowGateConnectorOptions, flowgate } from "../src/index.ts";
 
 const signing = ed25519FromSeed(new Uint8Array(32).fill(1), "k1");
 const secret = b64uEncode(new Uint8Array(32).fill(7));
@@ -126,7 +126,7 @@ const apps: FastifyInstance[] = [];
 
 async function sampleApp(
   bootstrap: IntegrationConfigSnapshot,
-  extra: Partial<FlowgateConnectorOptions> = {},
+  extra: Partial<FlowGateConnectorOptions> = {},
 ): Promise<FastifyInstance> {
   const app = Fastify({ trustProxy: true });
   await app.register(flowgate, {

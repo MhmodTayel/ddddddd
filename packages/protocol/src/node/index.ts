@@ -242,6 +242,7 @@ const REASONS: readonly string[] = [
   "queue",
   "safetynet",
   "bypass",
+  "exempt",
   "idle",
   "after",
   "disabled",

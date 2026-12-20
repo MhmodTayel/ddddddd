@@ -1,13 +1,10 @@
 import type { KeyObject } from "node:crypto";
-import type { IntegrationConfigSnapshot } from "@flowgate/protocol";
+import { HEADERS, type IntegrationConfigSnapshot } from "@flowgate/protocol";
 import type { ConnectorSecret } from "@flowgate/protocol/node";
 import type { CompiledRules } from "./matcher.ts";
 
-/**
- * CONTRACT GAP: the native-client marker header is not in `HEADERS` (contract.ts). Defined here
- * until the architect adds it.
- */
-export const NATIVE_CLIENT_HEADER = "x-flowgate-client";
+/** Native-app marker header (ADR-0016). */
+export const NATIVE_CLIENT_HEADER = HEADERS.client;
 export const NATIVE_CLIENT_VALUE = "native";
 
 export interface ConnectorRequest {

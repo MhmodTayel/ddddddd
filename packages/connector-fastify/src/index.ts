@@ -15,7 +15,7 @@ import type { IntegrationConfigSnapshot } from "@flowgate/protocol";
 import type { ConnectorSecret, Ed25519Jwk } from "@flowgate/protocol/node";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
-export interface FlowgateConnectorOptions {
+export interface FlowGateConnectorOptions {
   integrationId: string;
   /** Full URL of `GET /v1/integrations/{iid}/config`. */
   configUrl: string;
@@ -65,7 +65,7 @@ function applyHeaders(
   if (setCookies.length) reply.header("set-cookie", setCookies);
 }
 
-async function flowgateConnector(app: FastifyInstance, o: FlowgateConnectorOptions): Promise<void> {
+async function flowgateConnector(app: FastifyInstance, o: FlowGateConnectorOptions): Promise<void> {
   const jwksProvider = new JwksProvider({
     url: o.jwksUrl,
     pinned: o.pinnedJwks ?? [],
@@ -152,6 +152,6 @@ async function flowgateConnector(app: FastifyInstance, o: FlowgateConnectorOptio
 }
 
 (flowgateConnector as unknown as Record<symbol, boolean>)[SKIP_OVERRIDE] = true;
-export const flowgate: (app: FastifyInstance, o: FlowgateConnectorOptions) => Promise<void> =
+export const flowgate: (app: FastifyInstance, o: FlowGateConnectorOptions) => Promise<void> =
   flowgateConnector;
 export default flowgate;
