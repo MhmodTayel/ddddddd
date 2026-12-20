@@ -144,15 +144,24 @@ Signed by **admin-api**, verified by front-api and connectors. The signed integr
 
 Doc 50 target: yearly or on compromise.
 
-## 8. KEK and room secrets **[GAP F11]: not supported today**
+## 8. KEK and room secrets (`FLOWGATE_KEKS` + rekey)
 
-`FLOWGATE_KEK` encrypts each room's reveal key in `room_secret` (AES-256-GCM, AAD = room id, `kek_id` recorded). The controller refuses to start without a KEK and refuses a row whose `kek_id` differs from `FLOWGATE_KEK_ID`. **There is no multi-KEK keyring and no re-encryption tool** in the repository. Changing the KEK or its id today stops every room from starting ([valkey-failover §6](valkey-failover.md#6-reveal-key-recovery-from-room_secret)).
+A KEK encrypts each room's reveal key in `room_secret` (AES-256-GCM, AAD = room id, `kek_id` recorded in the row). Since F11 was fixed the controller holds a **keyring**: `FLOWGATE_KEKS` is a JSON array `[{"id":"kek-2026","key":"<base64url 32 bytes>","status":"retired"},{"id":"kek-2027","key":"...","status":"active"}]` with **exactly one `active`** entry. New secrets are encrypted under the active KEK; an existing row decrypts under whichever KEK its `kek_id` names. The legacy `FLOWGATE_KEK` + `FLOWGATE_KEK_ID` pair still works as a ring of one. An invalid ring fails fast at start with every problem listed. A row whose `kek_id` is not in the ring still stops that room from starting ([valkey-failover §6](valkey-failover.md#6-reveal-key-recovery-from-room_secret)).
 
-What you can do now:
+Rotation, without stopping any room:
 
-- **Protect it**: restrict Vault access, keep an offline sealed copy of the current KEK (`[ORG]` custodians) so a Vault loss does not lose all reveal keys.
-- **If it must be rotated** (compromise): ask the architect for a re-encryption tool. The format a tool needs to handle is `base64url(iv[12] ‖ ciphertext[32] ‖ tag[16])` with AAD = room id, and updating `kek_id` in the same transaction as the ciphertext. Do not hand-edit rows. Rooms that have ended need no key.
-- **Reveal key per room**: never rotate once pre-queue tickets exist (they hold `ke`, encrypted for it).
+1. Generate the new key (32 random bytes, base64url) and an id that is new (1-64 chars `A-Za-z0-9_.-`). Store it in Vault next to the old one (`[ORG]` custodians keep an offline sealed copy of every KEK).
+2. Set `FLOWGATE_KEKS` for the flow controller to the old KEK as `retired` and the new one as `active`. Roll the controller ([release-and-deploy](release-and-deploy.md)). Rooms keep running: old rows still decrypt.
+3. Re-encrypt the rows. Run from a machine with `DATABASE_URL` and the same `FLOWGATE_KEKS` (the ring must contain every KEK still referenced plus the new active one):
+   ```
+   pnpm --filter @flowgate/db rekey -- --dry-run   # decrypts every candidate with its retired KEK, writes nothing
+   pnpm --filter @flowgate/db rekey
+   ```
+   It prints `active=<id> total=<n> already-current=<n> rekeyed=<n> failed=<n>` and exits 1 if any row failed (an unknown `kek_id`, or a decryption failure). Each row is its own transaction (`FOR UPDATE`), so an interruption leaves rows either old or new, and a controller reading meanwhile succeeds either way. Re-running is safe.
+4. Verify: `SELECT kek_id, count(*) FROM room_secret GROUP BY 1;` shows only the new id, and `GET $ADMIN/rooms/<rid>/live` still shows `statePublished: true` for active rooms.
+5. Keep the retired KEK in the ring for as long as you might restore a PostgreSQL backup that predates step 3 (those rows are under the old KEK; run `rekey` again after such a restore). Remove it from `FLOWGATE_KEKS` only when the oldest restorable backup is newer than step 3. On a **compromised** KEK, do steps 1 to 4 immediately, then expire the older backups.
+
+Do not hand-edit `room_secret`. **Reveal key per room**: never rotate it once pre-queue tickets exist (they hold `ke`, encrypted for it): this is about the room's reveal key, not the KEK, which `rekey` changes safely. Rooms that have ended need no key.
 
 ## 9. Turnstile secret
 

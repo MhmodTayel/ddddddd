@@ -28,7 +28,7 @@ import {
 } from "../src/index.ts";
 import { migrate } from "../src/migrate.ts";
 import type { NewRoom } from "../src/repos.ts";
-import { newPool, newRedis, newRoom, uid } from "./helpers.ts";
+import { newPool, newRedis, newRoom, retireTenantRooms, uid } from "./helpers.ts";
 
 let pool: Pool;
 let redis: Redis;
@@ -43,6 +43,7 @@ beforeAll(async () => {
   await upsertTenant(pool, tenant, "Test tenant");
 });
 afterAll(async () => {
+  await retireTenantRooms(pool, redis, tenant);
   await pool.end();
   redis.disconnect();
   sub.disconnect();

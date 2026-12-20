@@ -24,7 +24,14 @@ import {
   thetaMonotone,
   type Verdict,
 } from "./drill-lib.ts";
-import { check, createAndPublishRoom, createStack, publishIntegrationFor, sleep } from "./stack.ts";
+import {
+  check,
+  createAndPublishRoom,
+  createStack,
+  publishIntegrationFor,
+  retireRoom,
+  sleep,
+} from "./stack.ts";
 
 const LEASE_TTL_MS = Number(process.env.DRILL_LEASE_TTL_MS ?? 3000);
 const STALL_BUDGET_MS = LEASE_TTL_MS + 5000;
@@ -166,6 +173,7 @@ main()
   })
   .finally(async () => {
     stack.stop();
+    await retireRoom(pool, redis, rid);
     await pool.end().catch(() => {});
     redis.disconnect();
     setTimeout(() => process.exit(), 500).unref();

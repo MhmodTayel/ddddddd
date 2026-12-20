@@ -15,11 +15,11 @@ Markers as in the [index](README.md#how-to-read-the-markers). **No restore in th
 | Data | Store | Durable? | Backed up by |
 |---|---|---|---|
 | Rooms, room config versions, integrations and their signed config versions, layouts and versions, access rules, invite lists, tenants, assets metadata, **audit log** | PostgreSQL | yes (3 instances, 1 sync standby) | CNPG base backup + WAL archive |
-| **Room reveal keys** (`room_secret`, encrypted under `FLOWGATE_KEK`) | PostgreSQL | yes | same. **Useless without the KEK** ([key-rotation §8](key-rotation.md#8-kek-and-room-secrets-gap-f11-not-supported-today)); the KEK is in Vault, not in this backup |
+| **Room reveal keys** (`room_secret`, encrypted under a KEK from `FLOWGATE_KEKS`) | PostgreSQL | yes | same. **Useless without the KEK** ([key-rotation §8](key-rotation.md#8-kek-and-room-secrets-flowgate_keks--rekey)); the KEK is in Vault, not in this backup |
 | Controller checkpoints (`room_checkpoint_latest`, `room_checkpoint` history, 1 s) | PostgreSQL | yes | same |
 | Fencing epoch (`controller_epoch_seq`) | PostgreSQL sequence | yes | same (see §5 warning) |
 | Visitor outcomes (`queue_item_outcome`: redeemed/cancelled/completed/blocked) | PostgreSQL via the Front API outbox | **best effort** (see below) | same |
-| `room_stats_minute`, `queue_item_archive`, `abuse_minute` | PostgreSQL | tables exist; **nothing writes `room_stats_minute` or `queue_item_archive`** [GAP F17] | same |
+| `room_stats_minute`, `queue_item_archive`, `abuse_minute` | PostgreSQL | written by the flow controller (F17 fixed): `room_stats_minute` per closed minute, `queue_item_archive` once per ended room | same |
 | Live queue: items, θ, FIFO counter, cohort set, state document, lease, commands, PoW/jti marks | **Valkey only** (primary + 1 replica, async) | **no**, apart from the checkpoint | **not backed up**. Valkey persistence settings are the platform team's `[UNVERIFIED]` |
 | Layout JSON and uploaded images (`layouts/…`, `assets/…`, `presets/…`) | MinIO bucket `flowgate-assets` | single tenant, **no versioning or replication in the example manifest** | **not in the PostgreSQL backup** |
 | PostgreSQL backups and WAL | MinIO bucket `flowgate-pg-backups` | same MinIO tenant, **same data centre** as the database | n/a |
@@ -34,7 +34,7 @@ Markers as in the [index](README.md#how-to-read-the-markers). **No restore in th
 | **A Valkey instance (primary and replica)** | The controller restores room config, θ, counters, and the reveal key from PostgreSQL; a room that was live comes back **paused** (one checkpointed in `idle`/`pre`/`dormant` comes back in that phase, review #94). The visitor items are gone, but a visitor who holds a ticket has the item **rebuilt when they redeem** (review #81). Visitors whose enqueue was never acknowledged to them are lost, a cancelled-then-lost item comes back, and visitors already eligible may see `ELIGIBILITY_EXPIRED` until θ advances ([valkey-failover §5.2](valkey-failover.md#52-what-is-lost-and-what-comes-back-repo)). | **Mostly for visitors' places** (not run in the real DC). Safe for fairness (no early admissions, θ never lowered). See [valkey-failover §5](valkey-failover.md#5-a-rooms-redis-data-is-gone-restore-from-postgresql) |
 | Up to ~1 s of θ/counters | Checkpoints are written every second | yes |
 | Last replication-lag seconds of visitor writes at a failover | Those visitors rejoin | accepted by design (ADR-0003) |
-| Stats rows | None written anyway [GAP F17] | n/a |
+| Stats rows | Rewritten by the controller for rooms still running; an ended room's archive is not re-created | Back them up with the rest of PostgreSQL |
 | PostgreSQL, **last seconds** (primary loss with sync standby) | `synchronous: any 1, dataDurability: required` means a commit waits for a standby; so a primary loss should lose no acknowledged commit `[UNVERIFIED]` | yes, by configuration |
 | PostgreSQL, **whole cluster and its backups** (DC loss) | Rooms, layouts, config, keys' ciphertext, audit are gone. Single site (D15), no warm standby. | **No.** See §6 |
 | MinIO `flowgate-assets` | Layouts and images 404; queue pages that reference them degrade; pages in `html` mode lose their images. Config in PostgreSQL still lists them | recoverable only by re-uploading/re-publishing (§7) |
@@ -66,7 +66,7 @@ Pass criteria `[ORG]` to confirm: a completed backup < 26 h old; WAL archiving n
 1. **Backups share a MinIO tenant and the data centre with the assets and the database.** A tenant or DC loss takes the backups too. D15 accepts this for v1, but name an owner for an off-site copy `[ORG]`.
 2. The example is "TODO(platform)" on storage classes and mirrors; the real values differ.
 3. The `flowgate-assets` bucket has **no versioning or replication** in `30-minio-tenant.yaml`.
-4. The README for MinIO prefixes `published/`/`uploads/` do not match the real prefixes (`assets/`, `layouts/`, `presets/`) [GAP F15]: check the public-read rule actually covers what the admin writes.
+4. Check the MinIO public-read rule covers the prefixes the admin writes (`assets/`, `layouts/`, `presets/`; the platform file now names them, F15) and that the assets host has an Ingress [GAP F15, ingress part].
 5. A restore has **never been rehearsed**. Do §4 on a scratch namespace before you rely on it.
 
 ## 4. Restore rehearsal (do this before you need it) **[UNVERIFIED]**

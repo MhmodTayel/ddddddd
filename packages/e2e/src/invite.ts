@@ -20,7 +20,7 @@ import {
 import { parseKeyring, signJws, verifyState } from "@flowgate/protocol/node";
 import { roomKeys } from "@flowgate/redis-scripts";
 import { Redis } from "ioredis";
-import { check, createAndPublishRoom, createStack, sleep } from "./stack.ts";
+import { check, createAndPublishRoom, createStack, retireRoom, sleep } from "./stack.ts";
 
 // Ports: fronts 18xxx, controllers 19xxx (smoke 18080, browser 18081, safetynet 18142, drills 18180+).
 const stack = createStack({ frontPort: 18090, controllerPort: 19110 });
@@ -220,6 +220,7 @@ main()
   })
   .finally(async () => {
     stack.stop();
+    await retireRoom(pool, redis, rid);
     await pool.end().catch(() => {});
     redis.disconnect();
     setTimeout(() => process.exit(), 500).unref();

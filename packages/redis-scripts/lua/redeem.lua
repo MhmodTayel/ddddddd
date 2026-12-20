@@ -1,6 +1,7 @@
 -- redeem.lua: see SPEC.md. KEYS: state, item, cohort, thetalog, bucket, active
 -- ARGV: qid, ticketK, validityMs, maxRedirects, rebuildTtlMs ("" = no rebuild), tgt,
---       cap ("" = no cap), sessionMs (fixed session length, used with cap)
+--       cap ("" = no cap), sessionMs (fixed session length, used with cap),
+--       [enqAtMs] (wave 7, #124: ticket enqueue time in epoch ms, set on a rebuilt item; "" = none)
 local FIFO_BASE = 4503599627370496
 
 local phase = redis.call("HGET", KEYS[1], "phase")
@@ -32,6 +33,9 @@ if not kStr then
     redis.call("ZADD", KEYS[3], "NX", rk, ARGV[1])
   end
   redis.call("HSET", KEYS[2], "k", ARGV[2], "ph", ph, "status", "waiting", "redirects", "0", "tgt", ARGV[6] or "", "rebuilt", "1")
+  if ARGV[9] and ARGV[9] ~= "" then
+    redis.call("HSET", KEYS[2], "enqAt", ARGV[9])
+  end
   redis.call("PEXPIRE", KEYS[2], ARGV[5])
   redis.call("HINCRBY", KEYS[1], "rebuilt", 1)
   item = { ARGV[2], "waiting", "0" }

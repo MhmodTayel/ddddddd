@@ -70,5 +70,11 @@ describe("tick ARGV 12 dynOutflow", () => {
     const d = await tick(redis, { ...base, dynOutflowPerMin: 90 });
     if (!d.ok) throw new Error("tick failed");
     expect(await redis.hget(roomKeys(c.rid).state, "dynOutflow")).toBe("90");
+    // wave 7 (#126): ARGV 13 persists the published base; omitted = unchanged
+    expect(await redis.hget(roomKeys(c.rid).state, "dynOutflowBase")).toBeNull();
+    await tick(redis, { ...base, dynOutflowPerMin: 90, dynOutflowBase: 120 });
+    expect(await redis.hget(roomKeys(c.rid).state, "dynOutflowBase")).toBe("120");
+    await tick(redis, { ...base, dynOutflowPerMin: 91 });
+    expect(await redis.hget(roomKeys(c.rid).state, "dynOutflowBase")).toBe("120");
   });
 });

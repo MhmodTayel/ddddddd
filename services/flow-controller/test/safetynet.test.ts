@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Controller } from "../src/controller.ts";
 import {
   cleanupRoom,
+  cleanupSeeded,
   connectPg,
   makeController,
   makeRedisPool,
@@ -42,6 +43,7 @@ afterEach(async () => {
 });
 afterAll(async () => {
   for (const rid of rooms) await cleanupRoom(redis, pool, rid);
+  await cleanupSeeded(redis, pool);
   await redisPool.quit();
   await pool.end();
 });

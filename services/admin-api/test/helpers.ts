@@ -1,6 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { newKeyringEntry } from "@flowgate/protocol/node";
+import { deleteRoom } from "@flowgate/redis-scripts";
 import type { NestFastifyApplication } from "@nestjs/platform-fastify";
+import { Redis } from "ioredis";
+import pg from "pg";
 import { pino } from "pino";
 import { buildApp } from "../src/app.ts";
 import { type AdminConfig, loadConfig } from "../src/config.ts";
@@ -42,6 +45,28 @@ export function testConfig(over: Partial<NodeJS.ProcessEnv> = {}): AdminConfig {
   });
 }
 
+/**
+ * Review #127: archives every room of the test's (unique) tenant and deletes its Redis keys, so a
+ * suite does not leave `published` rooms for the local flow controllers to lead.
+ */
+async function retireTenantRooms(cfg: AdminConfig): Promise<void> {
+  const pool = new pg.Pool({ connectionString: cfg.databaseUrl, max: 1 });
+  const base = process.env.REDIS_URL ?? "redis://localhost:6379";
+  const clients = [new Redis(base), new Redis(`${base}/1`)]; // default + "alt" instance
+  try {
+    const { rows } = await pool.query<{ id: string }>(
+      "UPDATE room SET status = 'archived', updated_at = now() WHERE tenant_id = $1 AND status <> 'archived' RETURNING id",
+      [cfg.tenantId],
+    );
+    for (const r of rows) for (const c of clients) await deleteRoom(c, r.id);
+  } catch {
+    // best effort: hygiene must never fail a suite
+  } finally {
+    for (const c of clients) c.disconnect();
+    await pool.end().catch(() => undefined);
+  }
+}
+
 export interface Api {
   app: NestFastifyApplication;
   cfg: AdminConfig;
@@ -58,6 +83,11 @@ export interface Api {
 export async function makeApi(over: Partial<NodeJS.ProcessEnv> = {}): Promise<Api> {
   const cfg = testConfig(over);
   const app = await buildApp(cfg, pino({ level: "silent" }));
+  const close = app.close.bind(app);
+  app.close = async () => {
+    await retireTenantRooms(cfg);
+    await close();
+  };
   const call: Api["call"] = async (method, url, who, body, headers = {}) => {
     const res = await app.inject({
       method,

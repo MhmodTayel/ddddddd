@@ -221,6 +221,10 @@ async function main(): Promise<boolean> {
         }
       }
     }
+    // review #127: archive the drill room (Valkey keys are left: the primary may still be recovering)
+    await pg
+      .query("UPDATE room SET status = 'archived', updated_at = now() WHERE id = $1", [rid])
+      .catch(() => {});
     await redisPool.quit().catch(() => {});
     await pg.end().catch(() => {});
   }
