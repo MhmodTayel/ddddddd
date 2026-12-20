@@ -46,6 +46,10 @@ export interface MockConfig {
   existing: boolean;
   /** The room asks for a Turnstile token in `RoomInfo.captcha`. */
   captchaInfo: boolean;
+  /** `?invite=1`: invite-only room; the code `MOCK-1234` (or any `inv` token) is accepted once. */
+  inviteOnly: boolean;
+  /** `?notify=1`: `RoomInfo.notifyAvailable = true`. */
+  notifyAvailable: boolean;
   /** `?hideahead=1`: `RoomInfo.showUsersAhead = false`. */
   showUsersAhead: boolean;
   /** Make `getTicketStatus` fail (tests the fallback). */
@@ -70,6 +74,8 @@ export const DEFAULT_MOCK: MockConfig = {
   skewSec: 0,
   existing: false,
   captchaInfo: false,
+  inviteOnly: false,
+  notifyAvailable: false,
   statusFails: false,
   showUsersAhead: true,
   powSec: 0.4,
@@ -99,6 +105,8 @@ export function mockConfigFromParams(params: URLSearchParams): MockConfig {
     skewSec: num("skew", 0),
     existing: params.get("existing") === "1",
     captchaInfo: params.get("scenario") === "captcha",
+    inviteOnly: params.get("invite") === "1",
+    notifyAvailable: params.get("notify") === "1",
     statusFails: params.get("statusfail") === "1",
     showUsersAhead: params.get("hideahead") !== "1",
     powSec: Math.max(0, num("pow", DEFAULT_MOCK.powSec)),
@@ -159,6 +167,8 @@ export class MockQueueClient implements QueueClient {
       bookingWindowSec: this.config.bookingWindowSec,
       showUsersAhead: this.config.showUsersAhead,
       captcha: this.config.captchaInfo ? { provider: "turnstile", siteKey: "mock-site-key" } : null,
+      access: this.config.inviteOnly ? "invite" : "public",
+      notifyAvailable: this.config.notifyAvailable,
     };
   }
 
@@ -263,6 +273,15 @@ export class MockQueueClient implements QueueClient {
   async enqueue(rid: string, req: EnqueueRequest): Promise<EnqueueResult> {
     if (this.config.scenario === "captcha" && !req.captchaToken) {
       throw new QueueApiError("CAPTCHA_REQUIRED", "mock: captcha required");
+    }
+    if (this.config.inviteOnly) {
+      const inv = req.invite;
+      if (!inv?.code && !inv?.token)
+        throw new QueueApiError("INVITE_REQUIRED", "mock: invite needed");
+      const code = inv.code?.toUpperCase().replace(/[\s-]+/g, "");
+      if (!inv.token && code !== "MOCK1234") {
+        throw new QueueApiError("INVITE_INVALID", "mock: invite not accepted");
+      }
     }
     const vt = this.virtualSec();
     const nowSec = Math.floor(this.now() / 1000);

@@ -89,3 +89,31 @@ describe("MockQueueClient wave 2", () => {
     expect(st.eligibleUntil).toBe(now + 5_000 - 12_000 + cfg.bookingWindowSec * 1000);
   });
 });
+
+describe("MockQueueClient invite and notify (wave 6)", () => {
+  const base = { challenge: "c", solution: "s", target: "x", idempotencyKey: "k" };
+  const invite = (p = "invite=1&notify=1") =>
+    new MockQueueClient(mockConfigFromParams(new URLSearchParams(p)));
+
+  it("reports access and notifyAvailable in RoomInfo", async () => {
+    expect(await invite().getRoomInfo()).toMatchObject({ access: "invite", notifyAvailable: true });
+    expect(await invite("").getRoomInfo()).toMatchObject({
+      access: "public",
+      notifyAvailable: false,
+    });
+  });
+
+  it("an invite-only room refuses no invite and a wrong code, accepts the code or a token", async () => {
+    const c = invite();
+    await expect(c.enqueue("r", base)).rejects.toMatchObject({ code: "INVITE_REQUIRED" });
+    await expect(c.enqueue("r", { ...base, invite: { code: "nope" } })).rejects.toMatchObject({
+      code: "INVITE_INVALID",
+    });
+    await expect(c.enqueue("r", { ...base, invite: { code: "mock-1234" } })).resolves.toBeTruthy();
+    await expect(c.enqueue("r", { ...base, invite: { token: "a.b.c" } })).resolves.toBeTruthy();
+  });
+
+  it("a public room ignores invites", async () => {
+    await expect(invite("").enqueue("r", base)).resolves.toBeTruthy();
+  });
+});

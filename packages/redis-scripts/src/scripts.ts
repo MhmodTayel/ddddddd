@@ -19,8 +19,8 @@ export const SCRIPT_NAMES = [
 export type ScriptName = (typeof SCRIPT_NAMES)[number];
 
 const NUM_KEYS: Record<ScriptName, number> = {
-  enqueue: 5,
-  redeem: 5,
+  enqueue: 7,
+  redeem: 6,
   lease: 2,
   tick: 6,
   consume: 1,

@@ -43,6 +43,13 @@ export interface EnqueueParams {
   itemTtlMs: number;
   /** PoW nonce + TTL; omit to disable the replay check. */
   pow?: { nonce: string; ttlMs: number };
+  /**
+   * Invite-only room: `mode` "set" (code/token hash) or "user" (userId list hash); `hash` is the invite
+   * hash `ih`. Omit for public rooms. A missing hash with a mode returns INVITE_REQUIRED.
+   */
+  invite?: { mode: "set" | "user"; hash?: string };
+  /** Tazkarti user id of a verified, opted-in visitor (stored on the item, indexed in `notify`). */
+  notifyUid?: string;
 }
 export type EnqueueResult =
   | { ok: true; k: number; ph: EnqueuePhase; enqAt: number }
@@ -60,6 +67,8 @@ export async function enqueue(redis: Redis, p: EnqueueParams): Promise<EnqueueRe
       keys.cohort,
       keys.seq,
       powKey(p.rid, p.pow?.nonce ?? "off"),
+      keys.invites,
+      keys.notify,
     ],
     [
       p.qid,
@@ -70,6 +79,9 @@ export async function enqueue(redis: Redis, p: EnqueueParams): Promise<EnqueueRe
       p.itemTtlMs,
       p.pow ? 1 : 0,
       p.pow?.ttlMs ?? 0,
+      p.invite?.hash ?? "",
+      p.invite?.mode ?? "",
+      p.notifyUid ?? "",
     ],
   );
   const f = r.fields;
@@ -103,6 +115,8 @@ export interface RedeemParams {
   rebuildTtlMs?: number;
   /** Ticket target, stored on a rebuilt item. */
   tgt?: string;
+  /** Concurrency cap (fixed sessions only): max live sessions; `sessionMs` = fixed session length. */
+  cap?: { max: number; sessionMs: number };
 }
 export type RedeemResult =
   | { ok: true; k: number; redirects: number; first: boolean }
@@ -115,7 +129,7 @@ export async function redeem(redis: Redis, p: RedeemParams): Promise<RedeemResul
   const r = await call(
     redis,
     "redeem",
-    [keys.state, itemKey(p.rid, p.qid), keys.cohort, keys.thetalog, keys.bucket],
+    [keys.state, itemKey(p.rid, p.qid), keys.cohort, keys.thetalog, keys.bucket, keys.active],
     [
       p.qid,
       p.ticketK === undefined ? "" : String(p.ticketK),
@@ -123,6 +137,8 @@ export async function redeem(redis: Redis, p: RedeemParams): Promise<RedeemResul
       p.maxRedirects,
       p.rebuildTtlMs === undefined ? "" : String(Math.max(1, Math.ceil(p.rebuildTtlMs))),
       p.tgt ?? "",
+      p.cap ? String(p.cap.max) : "",
+      p.cap ? String(p.cap.sessionMs) : "",
     ],
   );
   const f = r.fields;

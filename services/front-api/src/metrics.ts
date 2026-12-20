@@ -99,6 +99,10 @@ export class FrontMetrics {
     "flowgate_try_pass_total",
     "Safety-net try-pass answers by decision",
   );
+  readonly shed = new Counter(
+    "flowgate_shed_total",
+    "Data-plane requests answered 429 because the per-instance in-flight limit was reached",
+  );
   readonly redisErrors = new Counter("flowgate_redis_errors_total", "Failed Redis script calls");
 
   render(): string {
@@ -111,6 +115,7 @@ export class FrontMetrics {
       this.failClosed,
       this.redisDuration,
       this.redisErrors,
+      this.shed,
       this.tryPass,
     ])
       m.render(out);

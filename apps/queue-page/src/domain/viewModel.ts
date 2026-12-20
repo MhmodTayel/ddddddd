@@ -11,8 +11,8 @@ export const DEFAULT_BOOKING_WINDOW_SEC = 600;
 
 /** Flags that live only in the browser (the controller owns them and persists the useful ones). */
 export interface LocalFlags {
-  /** No ticket yet: "checking" = PoW running, "captcha" = Turnstile required. */
-  joinStatus: "checking" | "captcha";
+  /** No ticket yet: "checking" = PoW running, "captcha" = Turnstile required, "invite" = waiting for the join gate. */
+  joinStatus: "checking" | "captcha" | "invite";
   /** State polling or an API call keeps failing (fail closed: we cannot admit anyone). */
   offline: boolean;
   /** A fatal API error that is not a transient network error (e.g. BLOCKED_BY_RULE). */
@@ -67,7 +67,7 @@ interface Base {
 }
 
 export type QueueViewModel =
-  | (Base & { kind: "challenge"; status: "checking" | "captcha" })
+  | (Base & { kind: "challenge"; status: "checking" | "captcha" | "invite" })
   | (Base & { kind: "prequeue"; msUntilStart: number | null; startsAtMs: number | null })
   | (Base & { kind: "drawing" })
   | (Base & {

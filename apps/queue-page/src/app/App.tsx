@@ -90,7 +90,7 @@ function LiveRoot({ client, mock }: { client: QueueClient; mock: boolean }) {
     mock,
     origin: location.origin,
   });
-  const ctrl = useQueue(client, rid, target);
+  const ctrl = useQueue(client, rid, target, params.get("inv"));
   return <Root ctrl={ctrl} lang={lang} setLang={setLang} mock={mock} />;
 }
 

@@ -4,15 +4,19 @@ import {
   Button,
   buttonVariants,
   Card,
+  Checkbox,
   Chip,
+  FieldError,
+  Input,
   Label,
   Meter,
   ProgressBar,
   ProgressCircle,
   Skeleton,
   Spinner,
+  TextField,
 } from "@heroui/react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import type { QueueViewModel } from "../domain/viewModel.ts";
 import { effectiveShow, etaMinutes, splitDuration } from "../domain/viewModel.ts";
 import { pad2 } from "../i18n/index.ts";
@@ -98,7 +102,7 @@ function StateChip({ vm }: { vm: QueueViewModel }) {
     case "challenge":
       return (
         <Chip color="accent" variant="soft">
-          {t.challenge.chip}
+          {vm.status === "invite" ? t.invite.chip : t.challenge.chip}
         </Chip>
       );
   }
@@ -440,10 +444,84 @@ function Offline() {
   );
 }
 
+/** Join gate: invite code entry (invite-only rooms) and the "notify me" opt-in. */
+function InviteGate() {
+  const { ctrl, t } = useUi();
+  const { gate } = ctrl;
+  const [code, setCode] = useState("");
+  const [notify, setNotify] = useState(false);
+  const [touched, setTouched] = useState(false);
+  const missing = gate.needsCode && code.trim() === "";
+  const error = touched && missing ? t.invite.required : gate.error ? t.invite[gate.error] : "";
+  const submit = () => {
+    setTouched(true);
+    if (missing) return;
+    ctrl.actions.submitGate({ code: gate.needsCode ? code : undefined, notify });
+  };
+  return (
+    <form
+      className="flex flex-col gap-4 py-2"
+      noValidate
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit();
+      }}
+    >
+      <div>
+        <h2 className="text-xl font-semibold">
+          {gate.needsCode ? t.invite.title : t.invite.notifyTitle}
+        </h2>
+        <p className="mt-1 text-sm text-muted">
+          {gate.needsCode ? t.invite.body : t.invite.notifyBody}
+        </p>
+      </div>
+      {gate.needsCode ? (
+        <TextField
+          fullWidth
+          isRequired
+          isInvalid={error !== ""}
+          value={code}
+          onChange={setCode}
+          name="invite"
+          autoComplete="off"
+        >
+          <Label>{t.invite.label}</Label>
+          <Input dir="ltr" placeholder={t.invite.placeholder} className="font-mono" />
+          <FieldError>{error}</FieldError>
+        </TextField>
+      ) : gate.error ? (
+        <Alert status="danger">
+          <Alert.Indicator />
+          <Alert.Content>
+            <Alert.Description>{t.invite[gate.error]}</Alert.Description>
+          </Alert.Content>
+        </Alert>
+      ) : null}
+      {gate.notifyOffered ? (
+        <div className="space-y-1">
+          <Checkbox isSelected={notify} onChange={setNotify}>
+            <Checkbox.Content>
+              <Checkbox.Control>
+                <Checkbox.Indicator />
+              </Checkbox.Control>
+              {t.invite.notify}
+            </Checkbox.Content>
+          </Checkbox>
+          <p className="text-xs text-muted">{t.invite.notifyHint}</p>
+        </div>
+      ) : null}
+      <Button type="submit" variant="primary" className="w-full">
+        {t.invite.join}
+      </Button>
+    </form>
+  );
+}
+
 function Challenge() {
   const { ctrl, t } = useUi();
   const vm = ctrl.vm;
   if (vm.kind !== "challenge") return null;
+  if (vm.status === "invite") return <InviteGate />;
   const captcha = vm.status === "captcha";
   return (
     <div className="flex flex-col items-center gap-4 py-4 text-center" aria-busy={!captcha}>

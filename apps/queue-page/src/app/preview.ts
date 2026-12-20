@@ -2,7 +2,7 @@ import type { LayoutDoc, QueueUiState } from "@flowgate/protocol";
 import type { RoomInfo } from "../client/types.ts";
 import type { QueueViewModel } from "../domain/viewModel.ts";
 import { safeLayout } from "../layout/validate.ts";
-import { NOOP_ACTIONS, type QueueController } from "./controller.ts";
+import { NO_GATE, NOOP_ACTIONS, type QueueController } from "./controller.ts";
 
 export const UI_STATES: readonly QueueUiState[] = [
   "prequeue",
@@ -88,6 +88,7 @@ export function previewController(
     powProgress: null,
     layout,
     layoutReady: true,
+    gate: NO_GATE,
     actions: NOOP_ACTIONS,
   };
 }

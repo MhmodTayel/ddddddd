@@ -20,6 +20,10 @@ export interface FrontConfig {
     challenge: Keyring;
     snapshot: Keyring;
   };
+  /** Invite (presale) token keyring, verify-only here (admin-api signs). Null = invite tokens are refused. */
+  inviteKeyring: Keyring | null;
+  /** Per-pod cap on concurrent data-plane Redis script calls per instance (`FRONT_REDIS_MAX_INFLIGHT`). */
+  redisMaxInflight: number;
   /** HMAC secret for deterministic qids. */
   roomSecret: Uint8Array;
   /** Pepper for idh / iph hashing. */
@@ -79,7 +83,7 @@ function parseIntegrationKeys(raw: string | undefined, errors: string[]) {
 }
 
 /** One JWKS namespace serves all purposes, so a kid may appear in only one keyring (finding #36). */
-function rejectSharedKids(rings: FrontConfig["keyrings"], errors: string[]): void {
+function rejectSharedKids(rings: Record<string, Keyring | null>, errors: string[]): void {
   const owner = new Map<string, string>();
   for (const [purpose, ring] of Object.entries(rings)) {
     for (const kid of ring?.verify.keys() ?? []) {
@@ -124,6 +128,8 @@ export function loadConfig(env: Env = process.env): FrontConfig {
       challenge: keyring(env, "FLOWGATE_KEYS_CHALLENGE", errors),
       snapshot: keyring(env, "FLOWGATE_KEYS_SNAPSHOT", errors),
     },
+    inviteKeyring: env.FLOWGATE_KEYS_INVITE ? keyring(env, "FLOWGATE_KEYS_INVITE", errors) : null,
+    redisMaxInflight: Number(env.FRONT_REDIS_MAX_INFLIGHT ?? "2000"),
     roomSecret: secret32(env, "FLOWGATE_ROOM_SECRET", errors),
     hashPepper: secret32(env, "FLOWGATE_HASH_PEPPER", errors),
     integrationKeys: parseIntegrationKeys(env.FRONT_INTEGRATION_KEYS, errors),
@@ -150,7 +156,9 @@ export function loadConfig(env: Env = process.env): FrontConfig {
   }
   if (cfg.asnHeader && !/^[a-z0-9-]+$/.test(cfg.asnHeader))
     errors.push("FRONT_ASN_HEADER must be a header name");
-  rejectSharedKids(cfg.keyrings, errors);
+  if (!Number.isInteger(cfg.redisMaxInflight) || cfg.redisMaxInflight < 1)
+    errors.push("FRONT_REDIS_MAX_INFLIGHT must be a positive integer");
+  rejectSharedKids({ ...cfg.keyrings, invite: cfg.inviteKeyring }, errors);
   if (errors.length > 0)
     throw new Error(`Invalid front-api configuration:\n - ${errors.join("\n - ")}`);
   return cfg;
