@@ -676,6 +676,25 @@ describe("consume / cancel / rank / restore", () => {
     const after = await enq(c);
     expect(after.r.ok && after.r.k).toBe(FIFO_BASE + 1000);
   });
+
+  it("restore keeps a pre-T0 phase and pauses anything else (#94)", async () => {
+    const base = {
+      epoch: 1,
+      theta: 0,
+      seqHwm: 0,
+      margin: 0,
+      cohortN: 7,
+      admittedCohort: 0,
+      admittedSeq: 0,
+    };
+    const c = await room("idle");
+    await restore(redis, { rid: c.rid, ...base, phase: "pre" });
+    const st = await redis.hgetall(roomKeys(c.rid).state);
+    expect(st.phase).toBe("pre");
+    expect(st.cohortN).toBe("7");
+    await restore(redis, { rid: c.rid, ...base, phase: "queue" as "pre" });
+    expect(await redis.hget(roomKeys(c.rid).state, "phase")).toBe("paused");
+  });
 });
 
 describe("exactness", () => {

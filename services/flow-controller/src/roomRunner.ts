@@ -283,6 +283,9 @@ export class RoomRunner {
         bucket: { tokens: cap, cap, ratePerMs: cfg.outflowPerMin / 60_000 },
       });
       if (cp) {
+        // Before T0 nobody was admitted: come back in the same phase so the schedule, the cohort
+        // freeze at T0 and reveal-key hiding all still apply (review #94).
+        const preT0 = cp.phase === "idle" || cp.phase === "pre" || cp.phase === "dormant";
         const r = await restore(redis, {
           rid: this.rid,
           epoch,
@@ -292,10 +295,13 @@ export class RoomRunner {
           cohortN: cp.cohortN,
           admittedCohort: cp.admittedCohort,
           admittedSeq: cp.admittedSeq,
+          ...(preT0 ? { phase: cp.phase as "idle" | "pre" | "dormant" } : {}),
         });
         log.error(
           { rid: this.rid, checkpoint: cp, restored: r.ok },
-          "ROOM STATE MISSING IN REDIS: restored from PostgreSQL checkpoint; room is PAUSED, operator must resume",
+          preT0
+            ? `ROOM STATE MISSING IN REDIS: restored from PostgreSQL checkpoint in phase ${cp.phase} (before T0)`
+            : "ROOM STATE MISSING IN REDIS: restored from PostgreSQL checkpoint; room is PAUSED, operator must resume",
         );
         if (cp.phase === "post") this.pendingCmd = { cmd: "post", by: "controller", at: 0 };
       } else {

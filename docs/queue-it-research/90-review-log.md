@@ -323,3 +323,23 @@ hysteresis (activate/deactivate thresholds with `deactivateAfterMin`), and the c
 | 91 | Deviations accepted: try-pass tokens are not consumed (single-use doesn't fit an anonymous pass-through); new connector decision type `fail-closed`; `ConnectorRequest.ip` added; `PASS` for idle/pre/post dormant rooms; `FrontApiPort.tryPass` is required | note | Accepted; recorded for the contract owner |
 | 92 | e2e stack put front metrics at frontPort+1000, which collided with the safety-net suite's controller port (19142) | minor | Fixed: front metrics port = frontPort+2000 (20xxx range) |
 | 93 | Browser e2e logged a 404 for the optional `/config.json` | minor | Fixed: the suite writes `dist/config.json` the way production nginx does, so the runtime-config path is exercised. The suite also logs any ≥400 response |
+
+## Wave 5 review: native attestation, clients, runbooks (architect) — 2026-12-20
+
+Merged `@flowgate/attestation` (App Attest, Play Integrity; never throws: failure means a normal PoW),
+`@flowgate/client-reference` (full ADR-0016 flow with vectors), `@flowgate/spa-client` (640 B gzip),
+the mobile guide, seven runbooks and the theme-porting guide. Conflict with the access-rules merge
+resolved: an `allow` rule still skips PoW (diff 0) and short-circuits attestation; enqueue checks
+`requiredDiff` unless `allow`. smoke 15/15, browser 9/9, safetynet 13/13 after the merge.
+
+| # | Finding | Severity | Resolution |
+|---|---------|----------|------------|
+| 94 | (Runbook F3) Restoring a checkpoint taken in `idle`/`pre` forced `paused`: the reveal key would publish and `resume` would skip the T0 cohort freeze | **major** | **Fixed by architect**: `restore.lua` takes an optional phase (ARGV[8]); the runner keeps `idle`/`pre`/`dormant`, live phases still come back paused. Lua test added, SPEC updated |
+| 95 | (F14) Admin image built with `VITE_ADMIN_API_URL`, but the app reads `VITE_ADMIN_API`; `VITE_QUEUE_PAGE_ORIGIN` was not passed, so production would run in mock mode | **major** | **Fixed**: Dockerfile, `build.sh` and CI pass `VITE_ADMIN_API` and `VITE_QUEUE_PAGE_ORIGIN` |
+| 96 | (F8) Vault table in `infra/README.md` §4 listed the KEK under admin-api and not the controller | major (ops) | **Fixed**: table checked against `services/*/src/config.ts` |
+| 97 | (F10) Queue page imported the JWKS once, so a state-key rotation broke open pages | minor | **Fixed**: one rate-limited JWKS refetch (≤ 1/min) on an unknown `kid`; tests added |
+| 98 | Runbook F1, F2, F5, F6 | note | Already fixed before the runbooks merged (#82, #81, HA wave chart work). Runbooks are being corrected |
+| 99 | Attestation nonce: the server-keyed IP hash means apps cannot compute the spec's nonce; added `GET /v1/attest/nonce` and `POST /v1/attest/ios/register` | contract gap | Accepted. Types belong in `contract.ts` (architect follow-up in wave 6). Apple root CA was taken from a public mirror and fingerprint-checked; **compare with Apple's published file before go-live** |
+| 100 | Ticket keys are not in the JWKS, so native clients read ticket claims unsigned | note | Accepted: the server verifies tickets at redeem; tickets carry nothing secret |
+| 101 | Google Play Integrity default quota is 10,000 decodes/day | go-live gate | Raise the quota before a large sale (mobile guide says so) |
+| 102 | Runbook findings still open: F4 (`expectedPeak` unused), F9 (no secret hot-reload), F11 (no KEK rotation), F12/F13 (naming), F15 (MinIO prefixes), F16 (no deploy job), F17 (`room_stats_minute` writer), F18 (`signing_key` unused), F19 (no 429 smoothing) | open | Scheduled into wave 6 (F11, F17, F19, F15, F4) and wave 7 review (F9, F12, F13, F16, F18) |

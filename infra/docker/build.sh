@@ -41,7 +41,8 @@ else echo "skip admin-api: services/admin-api not present"; fi
 if [ -d apps/admin ]; then
   # shellcheck disable=SC2086
   docker build $EXTRA -f infra/docker/static-nginx.Dockerfile --build-arg APP_DIR=apps/admin \
-    --build-arg NGINX_CONF=admin --build-arg VITE_ADMIN_API_URL="$ADMIN_API_ORIGIN" \
+    --build-arg NGINX_CONF=admin --build-arg VITE_ADMIN_API="$ADMIN_API_ORIGIN" \
+    --build-arg VITE_QUEUE_PAGE_ORIGIN="$API_ORIGIN" \
     --build-arg VITE_ASSETS_URL="$ASSETS_ORIGIN" --build-arg CSP_API_ORIGIN="$ADMIN_API_ORIGIN" \
     --build-arg CSP_ASSETS_ORIGIN="$ASSETS_ORIGIN" --build-arg CSP_QUEUE_ORIGIN="$API_ORIGIN" \
     -t "$PREFIX/admin:$TAG" .

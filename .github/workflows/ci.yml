@@ -157,7 +157,8 @@ jobs:
             build_args: |
               APP_DIR=apps/admin
               NGINX_CONF=admin
-              VITE_ADMIN_API_URL=${{ vars.ADMIN_API_ORIGIN || 'https://flowgate-admin-api.tazkarti.internal' }}
+              VITE_ADMIN_API=${{ vars.ADMIN_API_ORIGIN || 'https://flowgate-admin-api.tazkarti.internal' }}
+              VITE_QUEUE_PAGE_ORIGIN=${{ vars.API_ORIGIN || 'https://queue.tazkarti.com' }}
               VITE_ASSETS_URL=${{ vars.ASSETS_ORIGIN || 'https://assets.queue.tazkarti.com' }}
               CSP_API_ORIGIN=${{ vars.ADMIN_API_ORIGIN || 'https://flowgate-admin-api.tazkarti.internal' }}
               CSP_ASSETS_ORIGIN=${{ vars.ASSETS_ORIGIN || 'https://assets.queue.tazkarti.com' }}

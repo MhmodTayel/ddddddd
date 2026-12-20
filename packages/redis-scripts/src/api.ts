@@ -289,6 +289,12 @@ export interface RestoreParams {
   cohortN: number;
   admittedCohort: number;
   admittedSeq: number;
+  /**
+   * Phase to come back in when the checkpoint was taken before T0 (`idle`, `pre`, `dormant`):
+   * nobody was admitted, so pausing would only skip the T0 cohort freeze and expose the reveal key
+   * (review #94). Omitted or any live phase: the room comes back `paused`.
+   */
+  phase?: "idle" | "pre" | "dormant";
 }
 export type RestoreResult = { ok: true } | ScriptError;
 
@@ -298,7 +304,16 @@ export async function restore(redis: Redis, p: RestoreParams): Promise<RestoreRe
     redis,
     "restore",
     [k.state, k.seq],
-    [p.epoch, p.theta, p.seqHwm, p.margin, p.cohortN, p.admittedCohort, p.admittedSeq],
+    [
+      p.epoch,
+      p.theta,
+      p.seqHwm,
+      p.margin,
+      p.cohortN,
+      p.admittedCohort,
+      p.admittedSeq,
+      p.phase ?? "",
+    ],
   );
   return r.status === "OK" ? { ok: true } : fail(r);
 }

@@ -124,10 +124,10 @@ KEYS: 1 state, 2 item, 3 cohort, 4 seq
 
 ## restore.lua (DR / failover floor, doc 60 §1.2)
 
-KEYS: 1 state, 2 seq ARGV: 1 epoch, 2 theta, 3 seqHwm, 4 margin, 5 cohortN, 6 admittedCohort, 7 admittedSeq
+KEYS: 1 state, 2 seq ARGV: 1 epoch, 2 theta, 3 seqHwm, 4 margin, 5 cohortN, 6 admittedCohort, 7 admittedSeq, 8 phase (optional)
 
 - `seq = max(GET seq or 0, seqHwm + margin)`. Then `theta`, `admittedCohort`, `admittedSeq` and `cohortN` = max(current, given).
-- Set `phase = paused` (rooms come back paused). Return `{"OK"}`.
+- Set `phase = ARGV[8]` when it is `idle`, `pre` or `dormant` (checkpoint taken before anyone was admitted); otherwise `phase = paused` (live rooms come back paused for an operator). Return `{"OK"}`.
 
 ## ticket-status.lua (wave 2; `GET /tickets/{qid}`, rate-limited by the API)
 

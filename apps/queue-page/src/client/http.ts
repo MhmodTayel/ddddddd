@@ -34,6 +34,8 @@ interface Jwks {
  */
 export class HttpQueueClient implements QueueClient {
   private keys: Promise<Map<string, CryptoKey>> | null = null;
+  /** When the JWKS was last refetched for an unknown `kid` (at most once a minute, F10). */
+  private lastKidRefresh = 0;
 
   constructor(
     private readonly baseUrl: string,
@@ -84,7 +86,16 @@ export class HttpQueueClient implements QueueClient {
     const res = await this.fetchOrThrow(`${this.baseUrl}/v1/rooms/${enc(rid)}/state`, { signal });
     const token = (await res.text()).trim();
     const { verifyState } = await web();
-    return verifyState(token, await this.stateKeys());
+    let keys = await this.stateKeys();
+    // A state key rotated while the page is open: refetch the JWKS once (rate-limited) instead of
+    // failing every poll until reload (runbook finding F10).
+    const kid = parseJws(token, [JWS_TYP.state]).header.kid;
+    if (!keys.has(kid) && Date.now() - this.lastKidRefresh > 60_000) {
+      this.lastKidRefresh = Date.now();
+      this.keys = null;
+      keys = await this.stateKeys();
+    }
+    return verifyState(token, keys);
   }
 
   async getLayout(layoutRef: string, signal?: AbortSignal): Promise<unknown> {
