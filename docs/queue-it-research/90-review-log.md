@@ -158,3 +158,12 @@ New open questions: D15–D19. New risks: on-prem elasticity, self-run HA operat
 | 37 | Minor | `consume` does not check that the calling integration is allowed for the room | Wave 3: check against the integration snapshot's rooms. |
 | 38 | Note | Target allowlist matching uses same origin plus a path prefix (not a raw string prefix), which blocks `https://a.com.evil/` | Accepted. Better than the spec. |
 | 39 | Note | Redis evidence: 1 command per enqueue, redeem, consume, status and state; 0 for challenge; 1 extra `MGET` per room on a cold cache | Meets the hard rule. |
+
+## Wave 2 review: Flow Controller (architect) — 2026-12-20
+
+| # | Severity | Finding | Resolution |
+|---|---|---|---|
+| 40 | **Major** | The per-room reveal key lives only in Redis. If a room's Redis data is lost **before T0**, the controller makes a new key, and every pre-queue ticket's encrypted `ke` becomes undecryptable. Those visitors could not be placed. | Wave 3: persist the reveal key in PostgreSQL (`room_secret`, encrypted at rest with a key-encryption key from Vault). The controller loads it at setup (`INSERT … ON CONFLICT DO NOTHING` + `SELECT`), and the Front API reads the same value. Restore never generates a new key when one exists. |
+| 41 | Minor | Wiping a room's Redis keys also removes its `config` key. A fresh replica cannot run the room until the control plane republishes. | Wave 3: on setup, the controller restores a missing config from the latest `room_config_version` (same as `republishRoom`). |
+| 42 | Note | Advance only counts while the phase stays `queue`, so resuming after a pause or T0 causes no catch-up burst. No-show compensation waits until a full validity window has been observed after failover. | Accepted: both prevent over-admission. |
+| 43 | Note | `REDIS_WAIT_REPLICAS` is wired but untested locally (no replica) | Covered by spike 4 (Sentinel failover) |
