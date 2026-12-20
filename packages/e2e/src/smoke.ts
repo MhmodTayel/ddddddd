@@ -175,6 +175,7 @@ async function main() {
         consumeFailPolicy: "closed",
         identityRequired: false,
         linkedRoomIds: [],
+        safetyNet: null,
       },
     },
     rules: [

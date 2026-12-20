@@ -47,6 +47,7 @@ const snapshot = (
       consumeFailPolicy: "closed",
       identityRequired: false,
       linkedRoomIds: [],
+      safetyNet: null,
       ...over,
     },
   },

@@ -147,6 +147,9 @@ export function buildRoomSnapshot(
         ? `${r.layoutId}@${r.layoutPublishedVersion}`
         : null,
     message: hasMessage ? { en: r.messageEn ?? "", ar: r.messageAr ?? "" } : null,
+    safetyNet: null,
+    accessRules: [],
+    attestedPowDiff: null,
     publishedAt: publishedAt.toISOString(),
   };
 }

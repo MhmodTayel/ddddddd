@@ -39,6 +39,17 @@
  * | POST   /integrations/:id/publish                | integrations.publish | → PublishIntegrationResponse          |
  * | POST   /integrations/:id/read-key               | integrations.write   | → RotateReadKeyResponse (shown once)  |
  * | GET    /integrations/:id/versions               | integrations.read    | → IntegrationVersionSummary[]         |
+ * | GET    /access-rules?roomId=                    | rules.read           | → AccessRuleRecord[]                  |
+ * | POST   /access-rules                            | rules.write          | AccessRuleInput → AccessRuleRecord    |
+ * | PUT    /access-rules/:id                        | rules.write          | AccessRuleInput → AccessRuleRecord    |
+ * | DELETE /access-rules/:id                        | rules.write          | → 204                                 |
+ * | GET    /rooms/:id/abuse?from=&to=               | rules.read           | → AbuseReport                         |
+ *
+ * Wave 5 rules:
+ * - Access-rule changes republish every affected room (rule `roomId` null = all rooms of the tenant),
+ *   like layout publishes; the data plane sees them within one tick.
+ * - `RoomDraft.safetyNet` is required when `mode = "safety_net"` (422 otherwise), with
+ *   deactivatePerMin < activatePerMin and tryPassTimeoutMs in 300..800.
  *
  * Wave 4 rules:
  * - PATCH /rooms/:id and PATCH /integrations/:id REQUIRE `If-Match: "<revision>"`: missing → 428
@@ -55,10 +66,12 @@
  */
 
 import type {
+  AccessRule,
   IdentityPolicy,
   IntegrationRule,
   RoomMode,
   RoomPhase,
+  SafetyNetConfig,
   SessionMode,
 } from "./contract.ts";
 import type { AssetRef, LayoutDoc, LayoutMode } from "./layout.ts";
@@ -84,7 +97,9 @@ export type AdminPermission =
   | "visitors.cancel"
   | "integrations.read"
   | "integrations.write"
-  | "integrations.publish";
+  | "integrations.publish"
+  | "rules.read"
+  | "rules.write";
 
 /** Which roles grant each permission. `admin` has every permission. */
 export const ROLE_PERMISSIONS: Record<AdminPermission, readonly AdminRole[]> = {
@@ -111,6 +126,8 @@ export const ROLE_PERMISSIONS: Record<AdminPermission, readonly AdminRole[]> = {
   "integrations.read": ["operator", "room_editor", "admin"],
   "integrations.write": ["admin"],
   "integrations.publish": ["admin"],
+  "rules.read": ["operator", "room_editor", "admin"],
+  "rules.write": ["operator", "admin"],
 };
 
 export const can = (user: Pick<AdminUser, "roles">, p: AdminPermission): boolean =>
@@ -200,6 +217,10 @@ export interface RoomDraft {
   expectedPeak: number | null;
   /** Valkey instance the room is pinned to (GET /redis-instances); default "default". */
   redisInstance: string;
+  /** Required for mode "safety_net"; null otherwise (wave 5). */
+  safetyNet: SafetyNetConfig | null;
+  /** PoW difficulty for attested native apps (D19); null = same as pow.diff. */
+  attestedPowDiff: number | null;
 }
 
 export interface RoomSummary {
@@ -458,4 +479,42 @@ export interface IntegrationVersionSummary {
   hash: string;
   publishedAt: string;
   publishedBy: string;
+}
+
+// ---------- access rules & abuse analytics (wave 5) ----------
+
+export interface AccessRuleInput {
+  /** null = every room of the tenant. */
+  roomId: string | null;
+  priority: number; // lower first; ties by id
+  action: AccessRule["action"];
+  conditions: AccessRule["conditions"];
+  expiresAt: string | null;
+  note: string | null;
+}
+
+export interface AccessRuleRecord extends AccessRuleInput {
+  id: string;
+  createdAt: string;
+  createdBy: string;
+  /** Hits in the last hour (from abuse analytics). */
+  recentHits: number;
+}
+
+export type AbuseReason =
+  "pow_failed" | "captcha_failed" | "rule_blocked" | "rate_limited" | "challenge_reuse";
+
+export interface AbuseReport {
+  rid: string;
+  from: string;
+  to: string;
+  /** Per-minute counts by reason. */
+  series: { minute: string; counts: Partial<Record<AbuseReason, number>> }[];
+  /** Busiest IP-prefix hashes (never raw IPs), with country when the edge supplied it. */
+  topPrefixes: {
+    iph: string;
+    country: string | null;
+    total: number;
+    byReason: Partial<Record<AbuseReason, number>>;
+  }[];
 }

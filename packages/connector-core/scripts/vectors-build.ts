@@ -44,6 +44,7 @@ const room = (over: Partial<ConnectorRoomConfig> & { rid: string }): ConnectorRo
   consumeFailPolicy: "open",
   identityRequired: false,
   linkedRoomIds: [],
+  safetyNet: null,
   ...over,
 });
 

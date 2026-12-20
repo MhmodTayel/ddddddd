@@ -55,6 +55,7 @@
         "consumeFailPolicy": "open",
         "identityRequired": false,
         "linkedRoomIds": [],
+        "safetyNet": null,
         "rid": "match-1"
       },
       "match-sliding": {
@@ -67,6 +68,7 @@
         "consumeFailPolicy": "open",
         "identityRequired": false,
         "linkedRoomIds": [],
+        "safetyNet": null,
         "rid": "match-sliding"
       },
       "match-single": {
@@ -79,6 +81,7 @@
         "consumeFailPolicy": "closed",
         "identityRequired": false,
         "linkedRoomIds": [],
+        "safetyNet": null,
         "rid": "match-single"
       },
       "match-single-open": {
@@ -91,6 +94,7 @@
         "consumeFailPolicy": "open",
         "identityRequired": false,
         "linkedRoomIds": [],
+        "safetyNet": null,
         "rid": "match-single-open"
       },
       "match-ident": {
@@ -103,6 +107,7 @@
         "consumeFailPolicy": "open",
         "identityRequired": true,
         "linkedRoomIds": [],
+        "safetyNet": null,
         "rid": "match-ident"
       },
       "match-linked": {
@@ -115,6 +120,7 @@
         "consumeFailPolicy": "open",
         "identityRequired": false,
         "linkedRoomIds": ["match-1"],
+        "safetyNet": null,
         "rid": "match-linked"
       },
       "match-disabled": {
@@ -127,6 +133,7 @@
         "consumeFailPolicy": "open",
         "identityRequired": false,
         "linkedRoomIds": [],
+        "safetyNet": null,
         "rid": "match-disabled"
       },
       "match-safety": {
@@ -139,6 +146,7 @@
         "consumeFailPolicy": "open",
         "identityRequired": false,
         "linkedRoomIds": [],
+        "safetyNet": null,
         "rid": "match-safety"
       }
     },

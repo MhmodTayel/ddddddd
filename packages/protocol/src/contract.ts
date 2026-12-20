@@ -102,6 +102,8 @@ export interface ChallengeClaims {
   diff: number; // difficulty (leading zero bits)
   algo: "scrypt-lz";
   exp: number;
+  /** Set when the challenge was issued to an attested native app (D19): lower `diff`. */
+  att?: "android" | "ios";
 }
 
 // ---------- Data-plane HTTP API (doc 40 §4) ----------
@@ -259,7 +261,82 @@ export interface RoomConfigSnapshot {
   noShow: { enabled: boolean; alpha: number; beta: number };
   layoutRef: string | null; // "{layoutId}@{version}"
   message: { en: string; ar: string } | null;
+  /** Safety-net settings; required when mode = "safety_net", otherwise null (wave 5). */
+  safetyNet: SafetyNetConfig | null;
+  /** Evaluated in memory by the Front API at challenge/enqueue, in order; first match wins. */
+  accessRules: AccessRule[];
+  /** PoW difficulty for attested native apps (D19); null = same as `pow.diff`. */
+  attestedPowDiff: number | null;
   publishedAt: string;
+}
+
+// ---------- Safety net (doc 30 §4.7, §5.4; wave 5) ----------
+/**
+ * Dormant → active when inflow over the last minute ≥ `activatePerMin`.
+ * Active → dormant when the queue is empty AND inflow stayed < `deactivatePerMin` for
+ * `deactivateAfterMin` consecutive minutes (hysteresis: deactivatePerMin < activatePerMin).
+ * Inflow = try-pass calls counted per pod in memory and flushed every second to
+ * `flowgate:{R}:inflow` (field `{podId}:{epochSec}`), summed by the controller over 60 s.
+ */
+export interface SafetyNetConfig {
+  activatePerMin: number;
+  deactivatePerMin: number;
+  deactivateAfterMin: number;
+  /** Connector behaviour when try-pass times out or errors while the room is DORMANT. */
+  timeoutPolicy: "open" | "closed";
+  /** Session minutes for an `rt=timeout` fail-open pass (Queue-it parity: 3). */
+  timeoutSessionMin: number;
+  /** Connector try-pass timeout, 300..800 ms. */
+  tryPassTimeoutMs: number;
+}
+
+/** `POST /v1/rooms/{rid}/try-pass`, connector → Front API, signed like consume/cancel. */
+export interface TryPassRequest {
+  clientIpHash: string; // iph (connector computes with the shared pepper)
+  ua: string; // truncated to 256 chars
+  url: string; // the protected URL (becomes `tgt` when passing)
+  idh?: string;
+}
+export type TryPassResponse =
+  | { decision: "pass"; admissionToken: string; expiresIn: number } // rt=safetynet
+  | { decision: "queue"; queueUrl: string };
+
+// ---------- Access rules (ADR-0014; wave 5) ----------
+/**
+ * Conditions are ANDed; each list matches if ANY entry matches. A rule with no conditions never
+ * matches. `iphs` are IP-prefix hashes (as in tickets), so analytics can produce rules without raw IPs.
+ * Actions: `block` → 403 BLOCKED_BY_RULE at challenge/enqueue; `challenge` → CAPTCHA required even if
+ * the room's captcha mode is off/risk; `allow` → exempt from PoW/CAPTCHA (trusted partner networks;
+ * never from the queue itself).
+ */
+export interface AccessRule {
+  id: string;
+  action: "block" | "challenge" | "allow";
+  conditions: {
+    cidrs?: string[]; // IPv4/IPv6 CIDR, checked against the trusted client IP
+    iphs?: string[];
+    countries?: string[]; // ISO-3166 alpha-2 from CF-IPCountry
+    asns?: number[]; // from the edge header configured in FRONT_ASN_HEADER (optional)
+    uaContains?: string[]; // case-insensitive substrings
+  };
+  expiresAt: string | null; // ISO-8601; expired rules are dropped at publish and ignored at runtime
+  note: string | null;
+}
+
+// ---------- Native apps (ADR-0016, D19; wave 5) ----------
+/**
+ * `POST /v1/rooms/{rid}/challenge` may carry an attestation (body below, JSON). When it verifies,
+ * the challenge has `att` set and `diff = attestedPowDiff`. Unverifiable or absent → normal challenge.
+ * The plain `GET`/body-less form keeps working for the web.
+ */
+export interface ChallengeRequest {
+  attestation?: {
+    platform: "android" | "ios";
+    /** Android: Play Integrity token. iOS: base64 App Attest assertion (CBOR). */
+    token: string;
+    /** iOS: App Attest key id (attested once via POST /v1/attest/ios/register). */
+    keyId?: string;
+  };
 }
 
 // ---------- Integration config snapshot (control plane → connectors) ----------
@@ -302,6 +379,11 @@ export interface ConnectorRoomConfig {
   identityRequired: boolean;
   /** A valid session for any of these rooms also passes this room (rt=exempt). */
   linkedRoomIds: string[];
+  /** mode = "safety_net": try-pass settings (null otherwise). */
+  safetyNet: Pick<
+    SafetyNetConfig,
+    "timeoutPolicy" | "timeoutSessionMin" | "tryPassTimeoutMs"
+  > | null;
 }
 /** Served by `GET /v1/integrations/{iid}/config` as a JWS (typ flowgate-snap+jws, see JWS_TYP). */
 export interface IntegrationConfigSnapshot {

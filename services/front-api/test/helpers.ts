@@ -100,6 +100,9 @@ export function roomConfig(
     layoutRef: null,
     message: null,
     showUsersAhead: true,
+    safetyNet: null,
+    accessRules: [],
+    attestedPowDiff: null,
     publishedAt: new Date().toISOString(),
     ...over,
   };

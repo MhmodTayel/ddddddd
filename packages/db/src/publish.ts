@@ -155,6 +155,7 @@ export function toConnectorRoom(r: RoomRow, cookieDomain: string | null): Connec
     consumeFailPolicy: r.failPolicy,
     identityRequired: r.identityPolicy === "required",
     linkedRoomIds: r.linkedRoomIds,
+    safetyNet: null,
   };
 }
 
