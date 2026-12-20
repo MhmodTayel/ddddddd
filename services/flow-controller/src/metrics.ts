@@ -1,39 +1,77 @@
-/** Hand-rolled Prometheus text exposition. */
+/**
+ * Hand-rolled Prometheus text exposition. Names and labels follow the contract in
+ * docs/queue-it-research/60-scalability-infrastructure-deployment.md §5.1; the label for a room is
+ * `rid`. Per-room gauges are only rendered while this replica leads the room.
+ */
 
-interface RoomGauges {
+const REDIS_BUCKETS = [0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1];
+
+export interface RoomGauges {
   leading: boolean;
   theta: number;
+  waiting: number;
+  outflowTargetPerMin: number;
+  outflowEffectivePerMin: number;
+  noshowRatio: number;
   tickLagMs: number;
   tickDurationMs: number;
   phase: string;
 }
 
+const EMPTY: RoomGauges = {
+  leading: false,
+  theta: 0,
+  waiting: 0,
+  outflowTargetPerMin: 0,
+  outflowEffectivePerMin: 0,
+  noshowRatio: 0,
+  tickLagMs: 0,
+  tickDurationMs: 0,
+  phase: "unknown",
+};
+
+const esc = (s: string) => s.replace(/[\\"\n]/g, (c) => (c === "\n" ? "\\n" : `\\${c}`));
+const lbl = (labels: Record<string, string>) => {
+  const parts = Object.entries(labels).map(([k, v]) => `${k}="${esc(v)}"`);
+  return parts.length ? `{${parts.join(",")}}` : "";
+};
+
+interface HistSeries {
+  labels: Record<string, string>;
+  counts: number[];
+  sum: number;
+  count: number;
+}
+
 export class Metrics {
   private rooms = new Map<string, RoomGauges>();
-  private durSum = 0;
-  private durCount = 0;
+  /** Lease changes survive `removeRoom` (counters never go backwards while the process lives). */
+  private leaseChanges = new Map<string, number>();
+  private redisHist = new Map<string, HistSeries>();
+  private redisErrs = new Map<string, { labels: Record<string, string>; n: number }>();
+  private tickDurSum = 0;
+  private tickDurCount = 0;
   tickErrors = 0;
   checkpointFailures = 0;
   checkpointsWritten = 0;
 
   updateRoom(rid: string, g: Partial<RoomGauges>): void {
-    const cur = this.rooms.get(rid) ?? {
-      leading: false,
-      theta: 0,
-      tickLagMs: 0,
-      tickDurationMs: 0,
-      phase: "unknown",
-    };
+    const cur = this.rooms.get(rid) ?? EMPTY;
+    if (g.leading !== undefined && g.leading !== cur.leading) {
+      this.leaseChanges.set(rid, (this.leaseChanges.get(rid) ?? 0) + 1);
+    }
     this.rooms.set(rid, { ...cur, ...g });
   }
 
   removeRoom(rid: string): void {
+    const cur = this.rooms.get(rid);
+    if (cur?.leading) this.leaseChanges.set(rid, (this.leaseChanges.get(rid) ?? 0) + 1);
     this.rooms.delete(rid);
   }
 
   observeTick(durationMs: number): void {
-    this.durSum += durationMs;
-    this.durCount++;
+    this.tickDurSum += durationMs;
+    this.tickDurCount++;
   }
 
   roomsLed(): number {
@@ -42,34 +80,117 @@ export class Metrics {
     return n;
   }
 
+  /** Times one Redis script call on `instance`; failures are counted and rethrown. */
+  async timeScript<T>(instance: string, script: string, fn: () => Promise<T>): Promise<T> {
+    const t0 = performance.now();
+    try {
+      return await fn();
+    } catch (e) {
+      const k = `${instance}\u0000${script}`;
+      const cur = this.redisErrs.get(k) ?? { labels: { instance, script }, n: 0 };
+      cur.n++;
+      this.redisErrs.set(k, cur);
+      throw e;
+    } finally {
+      this.observeRedis(instance, script, (performance.now() - t0) / 1000);
+    }
+  }
+
+  private observeRedis(instance: string, script: string, seconds: number): void {
+    const k = `${instance}\u0000${script}`;
+    let s = this.redisHist.get(k);
+    if (!s) {
+      s = { labels: { instance, script }, counts: REDIS_BUCKETS.map(() => 0), sum: 0, count: 0 };
+      this.redisHist.set(k, s);
+    }
+    REDIS_BUCKETS.forEach((le, i) => {
+      if (seconds <= le) (s.counts[i] as number)++;
+    });
+    s.sum += seconds;
+    s.count++;
+  }
+
   render(): string {
     const out: string[] = [];
-    const metric = (name: string, help: string, type: string) => {
+    const head = (name: string, help: string, type: string) =>
       out.push(`# HELP ${name} ${help}`, `# TYPE ${name} ${type}`);
+    const perRoom = (
+      name: string,
+      help: string,
+      pick: (g: RoomGauges) => number,
+      type = "gauge",
+    ) => {
+      head(name, help, type);
+      for (const [rid, g] of this.rooms)
+        if (g.leading) out.push(`${name}${lbl({ rid })} ${pick(g)}`);
     };
-    const esc = (s: string) => s.replace(/[\\"\n]/g, (c) => (c === "\n" ? "\\n" : `\\${c}`));
-    metric("flowgate_controller_rooms_led", "Rooms this replica currently leads", "gauge");
+
+    perRoom("flowgate_room_theta", "Current admission threshold", (g) => g.theta);
+    perRoom(
+      "flowgate_room_waiting",
+      "Visitors still waiting: (cohortN - admittedCohort) + (seq - admittedSeq)",
+      (g) => g.waiting,
+    );
+    perRoom(
+      "flowgate_room_outflow_target_per_min",
+      "Configured outflow",
+      (g) => g.outflowTargetPerMin,
+    );
+    perRoom(
+      "flowgate_room_outflow_effective_per_min",
+      "Admitted positions per minute (EWMA)",
+      (g) => g.outflowEffectivePerMin,
+    );
+    perRoom(
+      "flowgate_room_noshow_ratio",
+      "Share of the last 60 s target that was not redeemed",
+      (g) => g.noshowRatio,
+    );
+    perRoom(
+      "flowgate_controller_tick_lag_seconds",
+      "Delay of the last tick vs its schedule",
+      (g) => g.tickLagMs / 1000,
+    );
+    head("flowgate_controller_leading", "1 while this replica leads the room", "gauge");
+    for (const [rid, g] of this.rooms)
+      out.push(`flowgate_controller_leading${lbl({ rid })} ${g.leading ? 1 : 0}`);
+    head("flowgate_controller_lease_changes_total", "Leadership gained or lost", "counter");
+    for (const [rid, n] of this.leaseChanges)
+      out.push(`flowgate_controller_lease_changes_total${lbl({ rid })} ${n}`);
+    head("flowgate_checkpoint_failures_total", "Failed checkpoints", "counter");
+    out.push(`flowgate_checkpoint_failures_total ${this.checkpointFailures}`);
+
+    head(
+      "flowgate_redis_command_duration_seconds",
+      "Redis script round-trip duration",
+      "histogram",
+    );
+    for (const s of this.redisHist.values()) {
+      REDIS_BUCKETS.forEach((le, i) => {
+        const l = lbl({ ...s.labels, le: String(le) });
+        out.push(`flowgate_redis_command_duration_seconds_bucket${l} ${s.counts[i]}`);
+      });
+      out.push(
+        `flowgate_redis_command_duration_seconds_bucket${lbl({ ...s.labels, le: "+Inf" })} ${s.count}`,
+        `flowgate_redis_command_duration_seconds_sum${lbl(s.labels)} ${s.sum}`,
+        `flowgate_redis_command_duration_seconds_count${lbl(s.labels)} ${s.count}`,
+      );
+    }
+    head("flowgate_redis_errors_total", "Failed Redis script calls", "counter");
+    for (const e of this.redisErrs.values())
+      out.push(`flowgate_redis_errors_total${lbl(e.labels)} ${e.n}`);
+
+    // Controller extras (not part of the §5.1 contract).
+    head("flowgate_controller_rooms_led", "Rooms this replica currently leads", "gauge");
     out.push(`flowgate_controller_rooms_led ${this.roomsLed()}`);
-    metric("flowgate_controller_tick_lag_ms", "Delay of the last tick vs its schedule", "gauge");
-    for (const [rid, g] of this.rooms)
-      if (g.leading) out.push(`flowgate_controller_tick_lag_ms{room="${esc(rid)}"} ${g.tickLagMs}`);
-    metric("flowgate_controller_tick_duration_ms", "Duration of the last tick", "gauge");
-    for (const [rid, g] of this.rooms)
-      if (g.leading)
-        out.push(`flowgate_controller_tick_duration_ms{room="${esc(rid)}"} ${g.tickDurationMs}`);
-    metric("flowgate_controller_tick_duration_ms_total", "Sum of tick durations", "counter");
-    out.push(`flowgate_controller_tick_duration_ms_total ${this.durSum}`);
-    metric("flowgate_controller_ticks_total", "Ticks executed", "counter");
-    out.push(`flowgate_controller_ticks_total ${this.durCount}`);
-    metric("flowgate_controller_theta", "Current admission threshold", "gauge");
-    for (const [rid, g] of this.rooms)
-      if (g.leading) out.push(`flowgate_controller_theta{room="${esc(rid)}"} ${g.theta}`);
-    metric("flowgate_controller_tick_errors_total", "Failed ticks", "counter");
+    head("flowgate_controller_ticks_total", "Ticks executed", "counter");
+    out.push(`flowgate_controller_ticks_total ${this.tickDurCount}`);
+    head("flowgate_controller_tick_duration_seconds_sum", "Sum of tick durations", "counter");
+    out.push(`flowgate_controller_tick_duration_seconds_sum ${this.tickDurSum / 1000}`);
+    head("flowgate_controller_tick_errors_total", "Failed ticks", "counter");
     out.push(`flowgate_controller_tick_errors_total ${this.tickErrors}`);
-    metric("flowgate_controller_checkpoints_total", "Checkpoints written to PostgreSQL", "counter");
+    head("flowgate_controller_checkpoints_total", "Checkpoints written to PostgreSQL", "counter");
     out.push(`flowgate_controller_checkpoints_total ${this.checkpointsWritten}`);
-    metric("flowgate_controller_checkpoint_failures_total", "Failed checkpoints", "counter");
-    out.push(`flowgate_controller_checkpoint_failures_total ${this.checkpointFailures}`);
     return `${out.join("\n")}\n`;
   }
 }

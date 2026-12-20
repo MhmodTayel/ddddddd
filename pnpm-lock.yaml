@@ -335,6 +335,9 @@ importers:
       '@flowgate/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
+      '@flowgate/redis-pool':
+        specifier: workspace:*
+        version: link:../../packages/redis-pool
       '@flowgate/redis-scripts':
         specifier: workspace:*
         version: link:../../packages/redis-scripts
@@ -357,6 +360,9 @@ importers:
       '@flowgate/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
+      '@flowgate/redis-pool':
+        specifier: workspace:*
+        version: link:../../packages/redis-pool
       '@flowgate/redis-scripts':
         specifier: workspace:*
         version: link:../../packages/redis-scripts
@@ -367,12 +373,12 @@ importers:
         specifier: 6.2.0
         version: 6.2.0
       pg:
-        specifier: 8.23.1
-        version: 8.23.1
+        specifier: 8.16.3
+        version: 8.16.3
     devDependencies:
       '@types/pg':
-        specifier: 8.23.1
-        version: 8.23.1
+        specifier: 8.15.5
+        version: 8.15.5
 
 packages:
 
@@ -1472,9 +1478,6 @@ packages:
   '@types/pg@8.15.5':
     resolution: {integrity: sha512-LF7lF6zWEKxuT3/OR8wAZGzkg4ENGXFNyiV/JeOt9z5B+0ZVwbql9McqX5c/WStFq1GaGso7H1AzP/qSzmlCKQ==}
 
-  '@types/pg@8.23.1':
-    resolution: {integrity: sha512-fKVHpikPdg4GKks3JuLEhvwSyvwzF23hnabPy6DD8ljVbC7+6J5dQzdv4arV6jqq57djnMgs1HKBxX4P8aBI3A==}
-
   '@types/react-dom@19.3.0':
     resolution: {integrity: sha512-ZI7bU42mZXXKHn/qNLEw2IrbiINU7X5+vfgdixBHkCNpYWXjKgfQ/P+uyGb5CjOLB9UcnTeg3rylQtV2hym44Q==}
     peerDependencies:
@@ -2006,15 +2009,6 @@ packages:
 
   pg@8.16.3:
     resolution: {integrity: sha512-enxc1h0jA/aq5oSDMvqyW3q89ra6XIIDZgCX9vkMrnz5DFTw/Ny3Li2lFQ+pt3L6MCgm/5o2o8HW9hiJji+xvw==}
-    engines: {node: '>= 16.0.0'}
-    peerDependencies:
-      pg-native: '>=3.0.1'
-    peerDependenciesMeta:
-      pg-native:
-        optional: true
-
-  pg@8.23.1:
-    resolution: {integrity: sha512-aL96AHANtWjPLDOLqnhx+ngp9+UK7ETEU8VJrDCGvsSSi/mGLcWYsS6Herg7lmaBJe4uwrfqsa7gTEFaSizDoQ==}
     engines: {node: '>= 16.0.0'}
     peerDependencies:
       pg-native: '>=3.0.1'
@@ -3380,12 +3374,6 @@ snapshots:
       pg-protocol: 1.16.1
       pg-types: 2.2.0
 
-  '@types/pg@8.23.1':
-    dependencies:
-      '@types/node': 22.20.8
-      pg-protocol: 1.16.1
-      pg-types: 2.2.0
-
   '@types/react-dom@19.3.0(@types/react@19.3.4)':
     dependencies:
       '@types/react': 19.3.4
@@ -3935,10 +3923,6 @@ snapshots:
     dependencies:
       pg: 8.16.3
 
-  pg-pool@3.14.0(pg@8.23.1):
-    dependencies:
-      pg: 8.23.1
-
   pg-protocol@1.16.1: {}
 
   pg-types@2.2.0:
@@ -3953,16 +3937,6 @@ snapshots:
     dependencies:
       pg-connection-string: 2.14.1
       pg-pool: 3.14.0(pg@8.16.3)
-      pg-protocol: 1.16.1
-      pg-types: 2.2.0
-      pgpass: 1.0.5
-    optionalDependencies:
-      pg-cloudflare: 1.4.1
-
-  pg@8.23.1:
-    dependencies:
-      pg-connection-string: 2.14.1
-      pg-pool: 3.14.0(pg@8.23.1)
       pg-protocol: 1.16.1
       pg-types: 2.2.0
       pgpass: 1.0.5

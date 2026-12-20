@@ -150,13 +150,48 @@ describe("helpers", () => {
     );
   });
 
-  it("renders Prometheus text", () => {
+  it("renders the contract metrics (doc 60 §5.1)", async () => {
     const m = new Metrics();
-    m.updateRoom("room-a", { leading: true, theta: 42, tickLagMs: 3, tickDurationMs: 2 });
+    m.updateRoom("room-a", {
+      leading: true,
+      theta: 42,
+      waiting: 7,
+      outflowTargetPerMin: 600,
+      outflowEffectivePerMin: 590.5,
+      noshowRatio: 0.25,
+      tickLagMs: 1500,
+    });
     m.observeTick(2);
+    await m.timeScript("default", "tick", async () => 1);
+    await expect(
+      m.timeScript("second", "tick", async () => {
+        throw new Error("boom");
+      }),
+    ).rejects.toThrow("boom");
+    m.updateRoom("room-a", { leading: false });
+    m.updateRoom("room-a", { leading: true });
     const text = m.render();
-    expect(text).toContain("flowgate_controller_rooms_led 1");
-    expect(text).toContain('flowgate_controller_theta{room="room-a"} 42');
-    expect(text).toContain("flowgate_controller_ticks_total 1");
+    for (const line of [
+      'flowgate_room_theta{rid="room-a"} 42',
+      'flowgate_room_waiting{rid="room-a"} 7',
+      'flowgate_room_outflow_target_per_min{rid="room-a"} 600',
+      'flowgate_room_outflow_effective_per_min{rid="room-a"} 590.5',
+      'flowgate_room_noshow_ratio{rid="room-a"} 0.25',
+      'flowgate_controller_tick_lag_seconds{rid="room-a"} 1.5',
+      'flowgate_controller_leading{rid="room-a"} 1',
+      'flowgate_controller_lease_changes_total{rid="room-a"} 3',
+      "flowgate_checkpoint_failures_total 0",
+      'flowgate_redis_command_duration_seconds_count{instance="default",script="tick"} 1',
+      'flowgate_redis_command_duration_seconds_bucket{instance="default",script="tick",le="+Inf"} 1',
+      'flowgate_redis_errors_total{instance="second",script="tick"} 1',
+      "flowgate_controller_rooms_led 1",
+      "flowgate_controller_ticks_total 1",
+    ])
+      expect(text.split("\n")).toContain(line);
+    expect(text).toContain("# TYPE flowgate_redis_command_duration_seconds histogram");
+    expect(text).toContain("# TYPE flowgate_controller_lease_changes_total counter");
+    // A follower renders no per-room gauges.
+    m.updateRoom("room-a", { leading: false });
+    expect(m.render()).not.toContain('flowgate_room_theta{rid="room-a"}');
   });
 });

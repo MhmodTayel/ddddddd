@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { b64uEncode } from "@flowgate/protocol";
 import { decryptKey, encryptKey, encryptSecret, generateRevealKey } from "@flowgate/protocol/node";
+import type { RedisPool } from "@flowgate/redis-pool";
 import { deleteRoom, roomKeys } from "@flowgate/redis-scripts";
 import type { Redis } from "ioredis";
 import type pg from "pg";
@@ -12,14 +13,15 @@ import { ensureRevealKey, restoreConfigIfMissing } from "../src/roomSecrets.ts";
 import {
   cleanupRoom,
   connectPg,
-  connectRedis,
   makeController,
+  makeRedisPool,
   newRid,
   seedRoom,
   testKek,
   waitFor,
 } from "./harness.ts";
 
+let redisPool: RedisPool;
 let redis: Redis;
 let pool: pg.Pool;
 const rooms: string[] = [];
@@ -27,7 +29,8 @@ const controllers: Controller[] = [];
 const log = pino({ level: "silent" });
 
 beforeAll(async () => {
-  redis = connectRedis();
+  redisPool = makeRedisPool();
+  redis = redisPool.get("default");
   pool = await connectPg();
 });
 afterEach(async () => {
@@ -35,7 +38,7 @@ afterEach(async () => {
 });
 afterAll(async () => {
   for (const rid of rooms) await cleanupRoom(redis, pool, rid);
-  redis.disconnect();
+  await redisPool.quit();
   await pool.end();
 });
 
@@ -171,7 +174,7 @@ describe("controller: Redis wiped before T0", () => {
        VALUES ($1,1,$2,'h','test')`,
       [rid, JSON.stringify(cfg)],
     );
-    const a = makeController(redis, pool, "ctl-wipe-a");
+    const a = makeController(redisPool, pool, "ctl-wipe-a");
     controllers.push(a);
     await a.start();
     const key1 = await waitFor(() => redis.get(roomKeys(rid).reveal));
@@ -182,7 +185,7 @@ describe("controller: Redis wiped before T0", () => {
     await deleteRoom(redis, rid); // total loss of the room's Redis data, config included
     expect(await redis.get(roomKeys(rid).config)).toBeNull();
 
-    const b = makeController(redis, pool, "ctl-wipe-b");
+    const b = makeController(redisPool, pool, "ctl-wipe-b");
     controllers.push(b);
     await b.start();
     // The restored room is paused for the operator, but the key the controller will reveal at T0

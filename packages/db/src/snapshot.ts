@@ -76,6 +76,12 @@ export function checkAllowlistEntry(entry: string): string | null {
 export function validateRoomRow(r: RoomRow): string[] {
   const issues: string[] = [];
   if (!(r.outflowPerMin > 0)) issues.push("outflowPerMin must be > 0");
+  // The redeem bucket must hold at least one whole token (review #65): burst seconds x per-minute
+  // rate >= 60, otherwise capacity < 1 and nobody could ever be admitted.
+  if (r.outflowPerMin > 0 && r.bucketBurstSec * r.outflowPerMin < 60)
+    issues.push(
+      `bucket.capacity: bucketBurstSec x outflowPerMin must be >= 60 (got ${r.bucketBurstSec} x ${r.outflowPerMin}); raise the burst or the outflow`,
+    );
   const t = (d: Date | null) => (d ? d.getTime() : null);
   const [p, s, e] = [t(r.prequeueStartAt), t(r.startAt), t(r.endAt)];
   if (p !== null && s !== null && p > s) issues.push("prequeueStartAt must be <= startAt");

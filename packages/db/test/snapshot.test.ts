@@ -42,6 +42,13 @@ describe("buildRoomSnapshot", () => {
     expect(bad({ outflowPerMin: 0 })).toThrow(ConfigValidationError);
   });
 
+  it("rejects a bucket that cannot hold one token (bucket.capacity)", () => {
+    expect(bad({ bucketBurstSec: 1, outflowPerMin: 59 })).toThrow(/bucket\.capacity/);
+    expect(bad({ bucketBurstSec: 5, outflowPerMin: 11 })).toThrow(ConfigValidationError);
+    expect(() => bad({ bucketBurstSec: 1, outflowPerMin: 60 })()).not.toThrow();
+    expect(() => bad({ bucketBurstSec: 10, outflowPerMin: 6 })()).not.toThrow();
+  });
+
   it("rejects bad schedule order", () => {
     expect(bad({ prequeueStartAt: new Date("2030-01-01T10:01:00Z") })).toThrow(/prequeueStartAt/);
     expect(bad({ endAt: new Date("2030-01-01T09:00:00Z") })).toThrow(/startAt must be <= endAt/);

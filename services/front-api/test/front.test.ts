@@ -651,9 +651,9 @@ describe("connector room scope (#37)", () => {
       });
 
     const c1 = await callConsume();
-    expect(c1.statusCode).toBe(401);
-    expect(c1.json().code).toBe("UNAUTHORIZED");
-    expect((await callCancel()).statusCode).toBe(401);
+    expect(c1.statusCode).toBe(403);
+    expect(c1.json().code).toBe("FORBIDDEN");
+    expect((await callCancel()).statusCode).toBe(403);
     expect(await env.redis.hget(`flowgate:{${s.rid}}:q:${e.qid}`, "status")).toBe("waiting");
 
     await grantRoom(s.rid);

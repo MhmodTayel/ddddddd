@@ -12,12 +12,13 @@
   },
   "dependencies": {
     "@flowgate/protocol": "workspace:*",
+    "@flowgate/redis-pool": "workspace:*",
     "@flowgate/redis-scripts": "workspace:*",
     "fastify": "5.12.10",
     "ioredis": "6.2.0",
-    "pg": "8.23.1"
+    "pg": "8.16.3"
   },
   "devDependencies": {
-    "@types/pg": "8.23.1"
+    "@types/pg": "8.15.5"
   }
 }
