@@ -567,6 +567,14 @@ describe("enqueue guards", () => {
     expect((await doEnqueue(env, s.rid, { captchaToken: "ok" })).res.statusCode).toBe(201);
   });
 
+  it("legacy captcha mode risk: treated as always with a siteKey, off without (H4)", async () => {
+    const withKey = await room({ captcha: { mode: "risk", siteKey: "sk" } });
+    expect((await doEnqueue(env, withKey.rid)).res.json().code).toBe("CAPTCHA_REQUIRED");
+    expect((await doEnqueue(env, withKey.rid, { captchaToken: "ok" })).res.statusCode).toBe(201);
+    const noKey = await room({ captcha: { mode: "risk", siteKey: null } });
+    expect((await doEnqueue(env, noKey.rid)).res.statusCode).toBe(201);
+  });
+
   it("maps Lua errors: ended → 410, idle → 425, unknown room → 404", async () => {
     const s = await room({}, "pre");
     await ctlTick(env, s, { cmd: "queue" });

@@ -1,6 +1,6 @@
 import { writeAudit } from "@flowgate/db";
 import { FIFO_BASE, type VisitorLookup, type VisitorStatus } from "@flowgate/protocol";
-import { cancel, itemKey, rank, ticketStatus } from "@flowgate/redis-scripts";
+import { cancel, itemKey, rank, roomKeys, ticketStatus } from "@flowgate/redis-scripts";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Pool } from "pg";
 import type { AdminConfig } from "../config.ts";
@@ -44,10 +44,19 @@ export class VisitorsService {
     if (!QID_RE.test(qid)) throw validationFailed([issue("qid", "invalid", "malformed queue id")]);
   }
 
-  async lookup(rid: string, qid: string): Promise<VisitorLookup> {
+  /** Every lookup (a GET included) is audited: it reveals one visitor's queue state. */
+  async lookup(rid: string, qid: string, actor: string): Promise<VisitorLookup> {
     this.checkQid(qid);
     const room = await this.loadRoom(rid);
-    return this.read(rid, qid, room);
+    const result = await this.read(rid, qid, room);
+    await writeAudit(this.pool, {
+      actor,
+      action: "visitor.lookup",
+      entity: "room",
+      entityId: rid,
+      after: { qid, status: result.status, lane: result.lane },
+    });
+    return result;
   }
 
   private async read(
@@ -80,12 +89,17 @@ export class VisitorsService {
     const ts = await ticketStatus(redis, { rid, qid, validityMs: room.validityMs });
     if (!ts.ok) return { ...base, status: ts.code === "ROOM_NOT_FOUND" ? "waiting" : "unknown" };
     const r = await rank(redis, { rid, qid });
+    // Before T0 a cohort rank is a random-draw position, not a queue position: showing it would let
+    // support staff leak the draw order. Hide it while the phase is idle/pre (or unreadable).
+    const phase = await redis.hget(roomKeys(rid).state, "phase");
+    const hideAhead =
+      base.lane === "cohort" && (phase === null || phase === "idle" || phase === "pre");
     const eligibleUntil = ts.eligibleUntil;
     const expired = ts.eligible && eligibleUntil !== null && eligibleUntil < ts.now;
     return {
       ...base,
       status: expired ? "expired" : ts.eligible ? "eligible" : "waiting",
-      usersAhead: r.ok ? r.ahead : ts.ahead,
+      usersAhead: hideAhead ? null : r.ok ? r.ahead : ts.ahead,
       eligibleUntil: iso(eligibleUntil),
     };
   }

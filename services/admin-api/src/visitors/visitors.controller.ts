@@ -8,8 +8,8 @@ export class VisitorsController {
 
   @Get()
   @Perm("visitors.read")
-  get(@Param("id") id: string, @Param("qid") qid: string) {
-    return this.visitors.lookup(id, qid);
+  get(@Param("id") id: string, @Param("qid") qid: string, @Req() req: AuthedRequest) {
+    return this.visitors.lookup(id, qid, req.user.id);
   }
 
   @Post("cancel")

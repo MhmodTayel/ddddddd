@@ -122,6 +122,11 @@ frontApi:
     FRONT_TRUST_PROXY: "true" # Cloudflare in front: client IP from CF-Connecting-IP
     FRONT_CORS_ORIGINS: https://flowgate-admin.tazkarti.internal
     TAZKARTI_JWKS_URL: ""
+    # Required (non-empty) whenever TAZKARTI_JWKS_URL is set: front-api refuses to start in production without them.
+    TAZKARTI_JWT_ISSUER: ""
+    TAZKARTI_JWT_AUDIENCE: ""
+    FRONT_CAPTCHA_FAIL_POLICY: closed # closed | open (Turnstile verifier error/timeout)
+    FRONT_CAPTCHA_TIMEOUT_MS: "3000"
     FRONT_METRICS_PORT: "9101" # /metrics on its own port; never exposed through the ingress
     LOG_LEVEL: info
   metricsPort: 9101 # must equal env.FRONT_METRICS_PORT

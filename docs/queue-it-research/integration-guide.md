@@ -170,6 +170,7 @@ Rollback is the reverse switch (`shadow`), or disabling the room / rule in the a
 | Situation | What happens |
 |---|---|
 | Config endpoint down / bad signature / `iid` mismatch / version regression | Last good snapshot (or the bootstrap config) stays in force; warning logged. Rooms stay enforced. |
+| Every login in an identity room is rejected (`ROOM_REQUIRES_LOGIN`) right after enabling `TAZKARTI_JWT_ISSUER` / `TAZKARTI_JWT_AUDIENCE` | The Front API now requires `iss` to equal `TAZKARTI_JWT_ISSUER` exactly (no trailing-slash tolerance) and `aud` (string or array) to contain `TAZKARTI_JWT_AUDIENCE`. Decode a failing JWT and compare both claims. Both variables are mandatory in production whenever `TAZKARTI_JWKS_URL` is set; the service refuses to start without them. |
 | JWKS down | Cached keys plus `pinnedJwks`. With neither, tokens cannot verify, so visitors without a session are sent to the queue (closed). |
 | No `active` key in `integrationKeys` | Internal error → `503` in enforce mode (closed). |
 | Front API `consume` unreachable (timeout, 5xx) | The room's `consumeFailPolicy` decides (`closed` → queue, `open` → admit). It is a per-room setting in the integration config; use `closed` unless the room owner explicitly chooses otherwise. |

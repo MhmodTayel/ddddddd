@@ -30,6 +30,8 @@ frontApi:
     FRONT_TRUST_PROXY: "true"
     FRONT_CORS_ORIGINS: https://flowgate-admin.tazkarti.internal
     TAZKARTI_JWKS_URL: https://tazkarti.com/.well-known/jwks.json # TODO(platform): confirm the real URL
+    TAZKARTI_JWT_ISSUER: https://tazkarti.com # TODO(platform): must equal the `iss` of the Tazkarti login JWT exactly
+    TAZKARTI_JWT_AUDIENCE: flowgate # TODO(platform): the `aud` Tazkarti puts in the JWT (string or array member)
 
 flowController:
   replicas: 3
