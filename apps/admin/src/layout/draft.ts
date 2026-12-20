@@ -14,7 +14,13 @@ import {
 } from "@flowgate/protocol";
 import { t } from "../i18n/index.ts";
 import { contrastLevel, contrastRatio } from "../lib/color.ts";
+import { contrastPairs } from "./contrast.ts";
 import { COPY_KEYS, unknownPlaceholders } from "./copyKeys.ts";
+
+/** Second argument of every editor `onChange`: structural edits get their own undo step. */
+export interface ChangeOpts {
+  discrete?: boolean;
+}
 
 export type Region = "header" | "main" | "aside" | "footer";
 export const REGIONS: Region[] = ["header", "main", "aside", "footer"];
@@ -275,6 +281,18 @@ export function localIssues(doc: LayoutDoc): ValidationIssue[] {
         );
       }
     }
+    for (const pair of contrastPairs(c, scheme)) {
+      if (pair.id !== "textSurface" && pair.id !== "secondarySurface") continue;
+      if (pair.pass || pair.ratio === null) continue;
+      out.push(
+        issue(
+          `theme.${scheme}.${pair.id}`,
+          "contrast",
+          t.layoutIssues.contrastSurface(t.layoutEditor.pairs[pair.id], pair.ratio.toFixed(1)),
+          "warning",
+        ),
+      );
+    }
     const r = contrastRatio(
       c.accentForeground ?? (scheme === "light" ? "#ffffff" : "#000000"),
       c.accent,
@@ -338,3 +356,45 @@ export function localIssues(doc: LayoutDoc): ValidationIssue[] {
 }
 
 export const hasErrors = (issues: ValidationIssue[]) => issues.some((i) => i.severity === "error");
+
+/** Regions in visual order for "move up past the start / down past the end" (hidden ones skipped). */
+export const regionsFor = (arrangement: BlockPage["arrangement"]): Region[] =>
+  arrangement === "single" ? REGIONS.filter((r) => r !== "aside") : REGIONS;
+
+export interface StepResult {
+  doc: LayoutDoc;
+  region: Region;
+  /** 1-based position inside `region` after the move, and that region's size. */
+  position: number;
+  size: number;
+}
+
+/**
+ * Keyboard-friendly move: one place up/down inside the region; past the first/last position the
+ * block continues into the previous/next region. Null at the very first/last place of the page.
+ */
+export function stepBlock(doc: LayoutDoc, id: string, dir: -1 | 1): StepResult | null {
+  if (!doc.page) return null;
+  const regions = regionsFor(doc.page.arrangement);
+  const at = findBlock(doc, id);
+  if (!at) return null;
+  const ri = regions.indexOf(at.region);
+  if (ri < 0) return null;
+  const idx = (doc.page[at.region] as LayoutBlock[]).findIndex((b) => b.id === id);
+  const size = doc.page[at.region].length;
+  let region = at.region;
+  let index = idx + dir;
+  if (index < 0 || index >= size) {
+    const next = regions[ri + dir];
+    if (!next) return null;
+    region = next;
+    index = dir < 0 ? doc.page[next].length : 0;
+  }
+  const moved = moveBlock(doc, id, region, index);
+  return {
+    doc: moved,
+    region,
+    position: index + 1,
+    size: moved.page?.[region].length ?? 0,
+  };
+}

@@ -55,6 +55,10 @@ export interface ListRoomsQuery {
   /** Published rooms with no CAPTCHA site key (review #109). */
   missingCaptchaKey?: boolean;
 }
+export interface UploadOptions {
+  onProgress?: (fraction: number) => void;
+  signal?: AbortSignal;
+}
 export interface AuditQuery {
   entity?: string;
   entityId?: string;
@@ -89,7 +93,8 @@ export interface AdminClient {
   listLayoutVersions(id: string): Promise<LayoutVersionSummary[]>;
   rollbackLayout(id: string, version: number): Promise<PublishLayoutResponse>;
 
-  uploadAsset(file: File, kind: AssetKind): Promise<AssetUploadResponse>;
+  /** `onProgress` gets 0..1 while the file is sent; `signal` cancels the upload. */
+  uploadAsset(file: File, kind: AssetKind, opts?: UploadOptions): Promise<AssetUploadResponse>;
   listAudit(q?: AuditQuery): Promise<Page<AuditEntry>>;
 
   listRedisInstances(): Promise<RedisInstanceSummary[]>;

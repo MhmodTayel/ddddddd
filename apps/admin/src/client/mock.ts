@@ -73,7 +73,7 @@ import {
 } from "./mockWave6.ts";
 import { AdminApiError } from "./problem.ts";
 import type { RepublishListener } from "./republish.ts";
-import type { AdminClient, AuditQuery, ListRoomsQuery } from "./types.ts";
+import type { AdminClient, AuditQuery, ListRoomsQuery, UploadOptions } from "./types.ts";
 
 interface RoomRec {
   draft: RoomDraft;
@@ -860,9 +860,23 @@ export class MockAdminClient implements AdminClient {
 
   // ---------- assets & audit ----------
 
-  async uploadAsset(file: File, kind: AssetKind): Promise<AssetUploadResponse> {
+  async uploadAsset(
+    file: File,
+    kind: AssetKind,
+    opts: UploadOptions = {},
+  ): Promise<AssetUploadResponse> {
     await this.wait();
     this.need("assets.write");
+    // Simulated transfer so the console shows its progress bar (instant when latency is 0).
+    if (this.latency > 0) {
+      for (const f of [0.25, 0.6, 0.9]) {
+        if (opts.signal?.aborted) throw new DOMException("Upload cancelled", "AbortError");
+        opts.onProgress?.(f);
+        await new Promise((r) => setTimeout(r, this.latency));
+      }
+    }
+    if (opts.signal?.aborted) throw new DOMException("Upload cancelled", "AbortError");
+    opts.onProgress?.(1);
     const mimes = ["image/png", "image/jpeg", "image/webp", "image/avif", "image/svg+xml"];
     if (!mimes.includes(file.type)) {
       throw new AdminApiError(

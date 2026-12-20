@@ -4,14 +4,19 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { QUEUE_PAGE_ORIGIN } from "../client/index.ts";
 import { t } from "../i18n/index.ts";
 import {
+  DEVICE_VIEWPORT,
+  DEVICES,
+  type Device,
   layoutMessage,
   PREVIEW_STATES,
+  previewDir,
+  previewScale,
   previewUrl,
   stateLabel,
   stateMessage,
   targetOrigin,
 } from "../layout/preview.ts";
-import { IconDesktop, IconPhone } from "../ui/icons.tsx";
+import { IconDesktop, IconPhone, IconTablet } from "../ui/icons.tsx";
 
 /**
  * Live preview: the real queue page (`?preview=1&mock=1`) in an iframe. The draft goes over
@@ -31,7 +36,9 @@ export function Preview({
   const frame = useRef<HTMLIFrameElement>(null);
   const [lang, setLang] = useState<LayoutLocale>("en");
   const [scheme, setScheme] = useState<"auto" | "light" | "dark">("auto");
-  const [width, setWidth] = useState<"mobile" | "desktop">("mobile");
+  const [device, setDevice] = useState<Device>("mobile");
+  const stage = useRef<HTMLDivElement>(null);
+  const [avail, setAvail] = useState(0);
   const [ready, setReady] = useState(false);
   const initial = useRef(state);
   const src = useMemo(
@@ -39,6 +46,18 @@ export function Preview({
     [lang],
   );
   const origin = targetOrigin(src);
+
+  // The stage's width decides how much a tablet / desktop viewport is scaled down.
+  useEffect(() => {
+    const el = stage.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setAvail(el.clientWidth));
+    ro.observe(el);
+    setAvail(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+  const vp = DEVICE_VIEWPORT[device];
+  const scale = previewScale(avail, device);
 
   // Send the draft (debounced) whenever it, the scheme or the frame's readiness changes.
   useEffect(() => {
@@ -60,19 +79,17 @@ export function Preview({
           <ToggleButtonGroup
             selectionMode="single"
             disallowEmptySelection
-            selectedKeys={[width]}
-            onSelectionChange={(k) => setWidth([...k][0] as "mobile" | "desktop")}
+            selectedKeys={[device]}
+            onSelectionChange={(k) => setDevice([...k][0] as Device)}
             size="sm"
             aria-label={L.previewWidth}
           >
-            <ToggleButton id="mobile" aria-label={L.mobile}>
-              <IconPhone />
-              {L.mobile}
-            </ToggleButton>
-            <ToggleButton id="desktop" aria-label={L.desktop}>
-              <IconDesktop />
-              {L.desktop}
-            </ToggleButton>
+            {DEVICES.map((d) => (
+              <ToggleButton key={d} id={d} aria-label={`${L[d]} (${DEVICE_VIEWPORT[d].width}px)`}>
+                {d === "mobile" ? <IconPhone /> : d === "tablet" ? <IconTablet /> : <IconDesktop />}
+                {L[d]}
+              </ToggleButton>
+            ))}
           </ToggleButtonGroup>
           <ToggleButtonGroup
             selectionMode="single"
@@ -83,10 +100,14 @@ export function Preview({
               setLang([...k][0] as LayoutLocale);
             }}
             size="sm"
-            aria-label={L.previewLang}
+            aria-label={L.previewDir}
           >
-            <ToggleButton id="en">EN</ToggleButton>
-            <ToggleButton id="ar">AR</ToggleButton>
+            <ToggleButton id="en" aria-label={`English, ${previewDir("en")}`}>
+              <bdi dir="ltr">{L.dirLtr}</bdi>
+            </ToggleButton>
+            <ToggleButton id="ar" aria-label={`العربية, ${previewDir("ar")}`}>
+              <bdi dir="ltr">{L.dirRtl}</bdi>
+            </ToggleButton>
           </ToggleButtonGroup>
           <ToggleButtonGroup
             selectionMode="single"
@@ -118,17 +139,40 @@ export function Preview({
           </Tabs.List>
         </Tabs.ListContainer>
       </Tabs>
-      <div className="flex justify-center rounded-2xl border border-border bg-default/50 p-3">
-        <iframe
-          key={src}
-          ref={frame}
-          src={src}
-          title={L.preview}
-          onLoad={() => setReady(true)}
-          className="h-[640px] rounded-xl border border-border bg-background shadow-sm transition-[width]"
-          style={{ width: width === "mobile" ? 390 : "100%" }}
-        />
+      <div
+        ref={stage}
+        className="relative flex justify-center overflow-hidden rounded-2xl border border-border bg-default/50 p-3"
+      >
+        {/* Layout box = scaled size, so the page below does not leave a gap. */}
+        <div style={{ width: vp.width * scale, height: vp.height * scale }}>
+          <iframe
+            key={src}
+            ref={frame}
+            src={src}
+            title={L.preview}
+            dir={previewDir(lang)}
+            onLoad={() => setReady(true)}
+            className="rounded-xl border border-border bg-background shadow-sm"
+            style={{
+              width: vp.width,
+              height: vp.height,
+              transform: `scale(${scale})`,
+              transformOrigin: "top left",
+            }}
+          />
+        </div>
+        {!ready ? (
+          <div
+            role="status"
+            className="pointer-events-none absolute inset-3 grid place-items-center rounded-xl bg-background/70 text-sm text-muted motion-safe:animate-pulse"
+          >
+            {L.previewWaiting}
+          </div>
+        ) : null}
       </div>
+      {scale < 1 ? (
+        <p className="tnum text-xs text-muted">{L.previewScaled(Math.round(scale * 100))}</p>
+      ) : null}
       <p className="text-xs text-muted">{L.previewNote}</p>
     </div>
   );

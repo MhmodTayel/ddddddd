@@ -6,12 +6,22 @@ import type {
   QueueUiState,
 } from "@flowgate/protocol";
 import { Alert, Breadcrumbs, Button, Chip, Tabs } from "@heroui/react";
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AdminApiError } from "../client/problem.ts";
 import { useAdmin, useNotify } from "../hooks/admin.tsx";
 import { useAsync } from "../hooks/useAsync.ts";
+import { useUnsavedGuard } from "../hooks/useUnsavedGuard.tsx";
 import { t } from "../i18n/index.ts";
-import { hasErrors, localIssues, switchMode } from "../layout/draft.ts";
+import { type ChangeOpts, hasErrors, localIssues, switchMode } from "../layout/draft.ts";
+import {
+  canRedo,
+  canUndo,
+  createHistory,
+  push,
+  redo,
+  replacePresent,
+  undo,
+} from "../layout/history.ts";
 import { BlocksEditor } from "../layout-ui/BlocksEditor.tsx";
 import { CopyEditor } from "../layout-ui/CopyEditor.tsx";
 import { HtmlEditor } from "../layout-ui/HtmlEditor.tsx";
@@ -20,6 +30,7 @@ import { PublishPanel } from "../layout-ui/PublishPanel.tsx";
 import { ThemeEditor } from "../layout-ui/ThemeEditor.tsx";
 import { ErrorState, LoadingBlock, PageHeader } from "../ui/common.tsx";
 import { ConfirmDialog } from "../ui/controls.tsx";
+import { IconRedo, IconUndo } from "../ui/icons.tsx";
 
 type EditTab = "theme" | "structure" | "copy" | "publish";
 
@@ -56,7 +67,8 @@ function Editor({
   const { client, can } = useAdmin();
   const notify = useNotify();
   const L = t.layoutEditor;
-  const [doc, setDoc] = useState<LayoutDoc>(detail.draft);
+  const [hist, setHist] = useState(() => createHistory<LayoutDoc>(detail.draft));
+  const doc = hist.present;
   const [tab, setTab] = useState<EditTab>("theme");
   const [state, setState] = useState<QueueUiState>("waiting");
   const [result, setResult] = useState<LayoutValidationResult | null>(null);
@@ -78,17 +90,38 @@ function Editor({
   const needsApproval = doc.mode === "html" && !detail.approvedBy;
   const canWrite = can("layouts.write");
 
-  const change = (d: LayoutDoc) => {
-    setDoc(d);
+  const change = useCallback((d: LayoutDoc, o?: ChangeOpts) => {
+    setHist((h) => push(h, d, Date.now(), o));
     setResult(null);
-  };
+  }, []);
+  const stepHistory = useCallback((dir: "undo" | "redo") => {
+    setHist((h) => (dir === "undo" ? undo(h) : redo(h)));
+    setResult(null);
+  }, []);
+  const { dialog: guardDialog } = useUnsavedGuard(dirty);
+
+  // Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl+Y: outside text fields only (those keep their own undo).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      if (el?.closest("input, textarea, select, [contenteditable='true'], .cm-editor")) return;
+      const k = e.key.toLowerCase();
+      if (k === "z") stepHistory(e.shiftKey ? "redo" : "undo");
+      else if (k === "y") stepHistory("redo");
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [stepHistory]);
 
   const save = async (): Promise<boolean> => {
     setBusy("save");
     try {
       const saved = await client.putLayoutDraft(detail.id, doc);
       onDetail(saved);
-      setDoc(saved.draft);
+      setHist((h) => replacePresent(h, saved.draft));
       return true;
     } catch (e) {
       notify.error(e);
@@ -137,6 +170,7 @@ function Editor({
         page: structuredClone(BLOCKS_FALLBACK),
         template: structuredClone(HTML_FALLBACK),
       }),
+      { discrete: true },
     );
     setTab(m === "theme" ? "theme" : "structure");
   };
@@ -185,6 +219,26 @@ function Editor({
         subtitle={L.draftUpdatedBy(detail.draftUpdatedBy)}
         actions={
           <>
+            <div className="flex gap-1">
+              <Button
+                isIconOnly
+                variant="ghost"
+                aria-label={L.undoHint}
+                isDisabled={!canWrite || !canUndo(hist)}
+                onPress={() => stepHistory("undo")}
+              >
+                <IconUndo />
+              </Button>
+              <Button
+                isIconOnly
+                variant="ghost"
+                aria-label={L.redoHint}
+                isDisabled={!canWrite || !canRedo(hist)}
+                onPress={() => stepHistory("redo")}
+              >
+                <IconRedo />
+              </Button>
+            </div>
             <Button
               variant="outline"
               isDisabled={!canWrite || !dirty}
@@ -329,6 +383,7 @@ function Editor({
           <Preview doc={doc} state={state} onState={setState} />
         </div>
       </div>
+      {guardDialog}
       <ConfirmDialog
         isOpen={confirm}
         onOpenChange={setConfirm}

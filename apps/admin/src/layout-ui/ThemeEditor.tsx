@@ -2,11 +2,12 @@ import type { LayoutDoc, ThemeColors } from "@flowgate/protocol";
 import { Chip, Label, Slider, Tabs } from "@heroui/react";
 import { useState } from "react";
 import { t } from "../i18n/index.ts";
+import { THEME_DEFAULTS } from "../layout/contrast.ts";
 import { setThemeColor } from "../layout/draft.ts";
-import { contrastLevel, contrastRatio } from "../lib/color.ts";
 import { SelectField, SwitchRow } from "../ui/controls.tsx";
 import { AssetUpload } from "./AssetUpload.tsx";
 import { ColorInput } from "./ColorInput.tsx";
+import { ContrastChecker, failingPairs } from "./ContrastChecker.tsx";
 
 const COLOR_KEYS: (keyof ThemeColors)[] = [
   "accent",
@@ -17,39 +18,6 @@ const COLOR_KEYS: (keyof ThemeColors)[] = [
   "muted",
   "success",
 ];
-const DEFAULTS = {
-  light: {
-    background: "#ffffff",
-    surface: "#ffffff",
-    foreground: "#18181b",
-    muted: "#71717a",
-    accentForeground: "#ffffff",
-    success: "#17c964",
-  },
-  dark: {
-    background: "#18181b",
-    surface: "#27272a",
-    foreground: "#fafafa",
-    muted: "#a1a1aa",
-    accentForeground: "#000000",
-    success: "#17c964",
-  },
-} as const;
-
-function ContrastChip({ label, ratio }: { label: string; ratio: number | null }) {
-  if (ratio === null) return null;
-  const lvl = contrastLevel(ratio);
-  return (
-    <Chip
-      size="sm"
-      variant="soft"
-      color={lvl === "ok" ? "success" : lvl === "warn" ? "warning" : "danger"}
-    >
-      {label} {ratio.toFixed(1)}:1
-    </Chip>
-  );
-}
-
 const opts = <K extends string>(m: Record<K, string>) =>
   (Object.keys(m) as K[]).map((id) => ({ id, label: m[id] }));
 
@@ -62,8 +30,7 @@ export function ThemeEditor({
 }) {
   const [scheme, setScheme] = useState<"light" | "dark">("light");
   const colors = scheme === "light" ? doc.theme.light : (doc.theme.dark ?? doc.theme.light);
-  const def = DEFAULTS[scheme];
-  const bg = colors.background ?? def.background;
+  const def = THEME_DEFAULTS[scheme];
   const L = t.layoutEditor;
   const b = doc.branding;
   const bgc = b.background ?? {
@@ -90,14 +57,21 @@ export function ThemeEditor({
         >
           <Tabs.ListContainer>
             <Tabs.List aria-label={L.colors}>
-              <Tabs.Tab id="light">
-                {L.light}
-                <Tabs.Indicator />
-              </Tabs.Tab>
-              <Tabs.Tab id="dark">
-                {L.dark}
-                <Tabs.Indicator />
-              </Tabs.Tab>
+              {(["light", "dark"] as const).map((k) => {
+                const own = k === "light" ? doc.theme.light : doc.theme.dark;
+                const bad = own ? failingPairs(own, k) : 0;
+                return (
+                  <Tabs.Tab key={k} id={k}>
+                    {k === "light" ? L.light : L.dark}
+                    {bad ? (
+                      <Chip size="sm" variant="soft" color="warning" className="ms-1.5">
+                        {L.contrastSchemeIssues(bad)}
+                      </Chip>
+                    ) : null}
+                    <Tabs.Indicator />
+                  </Tabs.Tab>
+                );
+              })}
             </Tabs.List>
           </Tabs.ListContainer>
         </Tabs>
@@ -111,25 +85,7 @@ export function ThemeEditor({
             />
           ))}
         </div>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <span className="sr-only">{L.contrast}</span>
-          <ContrastChip
-            label={L.contrastText}
-            ratio={contrastRatio(colors.foreground ?? def.foreground, bg)}
-          />
-          <ContrastChip
-            label={L.contrastSecondary}
-            ratio={contrastRatio(colors.muted ?? def.muted, bg)}
-          />
-          <ContrastChip
-            label={L.contrastSecondarySurface}
-            ratio={contrastRatio(colors.muted ?? def.muted, colors.surface ?? def.surface)}
-          />
-          <ContrastChip
-            label={L.contrastButton}
-            ratio={contrastRatio(colors.accentForeground ?? def.accentForeground, colors.accent)}
-          />
-        </div>
+        <ContrastChecker doc={doc} scheme={scheme} colors={colors} onChange={onChange} />
       </section>
 
       <section aria-labelledby="h-shape" className="grid gap-4 sm:grid-cols-3">
