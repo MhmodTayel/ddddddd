@@ -21,6 +21,15 @@ export const ROOM_TABS: RoomTab[] = [
   "report",
 ];
 
+/**
+ * Tab for one issue. The API reports some publish problems without a field path (`path: ""`, the
+ * code carries the rule, e.g. `access.noLists`): those go by code prefix (review #130).
+ */
+export function tabForIssue(i: { path: string; code?: string | undefined }): RoomTab {
+  if (i.path === "" && i.code?.startsWith("access.")) return "invites";
+  return tabForPath(i.path);
+}
+
 /** Which tab owns a validation path (for the error dot on the tab). */
 export function tabForPath(path: string): RoomTab {
   const root = path.split(/[.[]/)[0] ?? "";

@@ -18,7 +18,7 @@ import {
   redisInstanceLocked,
   validateRoomDraft,
 } from "../forms/roomForm.ts";
-import { ROOM_TABS, type RoomTab, tabForPath } from "../forms/roomTabs.ts";
+import { ROOM_TABS, type RoomTab, tabForIssue } from "../forms/roomTabs.ts";
 import { useAdmin, useNotify } from "../hooks/admin.tsx";
 import { useAsync } from "../hooks/useAsync.ts";
 import { localized, t } from "../i18n/index.ts";
@@ -143,7 +143,7 @@ function EditorBody({
   const show = attempted || !isNew;
   const err = useMemo(() => (show ? issuesByPath(issues) : {}), [issues, show]);
   const tabsWithErrors = useMemo(
-    () => new Set(show ? issues.map((i) => tabForPath(i.path)) : []),
+    () => new Set(show ? issues.map((i) => tabForIssue(i)) : []),
     [issues, show],
   );
   const ro = !canWrite;
@@ -155,7 +155,7 @@ function EditorBody({
 
   const jumpToFirstError = () => {
     const first = issues[0];
-    if (first) setTab(tabForPath(first.path));
+    if (first) setTab(tabForIssue(first));
     notify.error(t.editor.fixErrors, t.editor.issueCount(issues.length));
   };
 
@@ -177,7 +177,7 @@ function EditorBody({
         await explainConflict(e);
       } else if (e instanceof AdminApiError && e.issues.length) {
         setServer(e.issues);
-        setTab(tabForPath(e.issues[0]?.path ?? ""));
+        setTab(tabForIssue(e.issues[0] as ValidationIssue));
         notify.error(e.message);
       } else notify.error(e);
       return null;
@@ -229,7 +229,12 @@ function EditorBody({
       if (isNew) navigate("rooms", (current as RoomDetail).draft.id);
       else onDetail(await client.getRoom((current as RoomDetail).draft.id));
     } catch (e) {
-      if (e instanceof AdminApiError && e.issues.length) setServer(e.issues);
+      if (e instanceof AdminApiError && e.issues.length) {
+        // Show the API's reasons (some have no field path) and open the tab that owns the first.
+        setServer(e.issues);
+        setAttempted(true);
+        setTab(tabForIssue(e.issues[0] as ValidationIssue));
+      }
       notify.error(e);
       setConfirm(false);
     } finally {
@@ -323,6 +328,33 @@ function EditorBody({
             <Alert.Title>{conflict}</Alert.Title>
             <Button size="sm" variant="outline" className="mt-2" onPress={onReload}>
               {t.editor.reload}
+            </Button>
+          </Alert.Content>
+        </Alert>
+      ) : null}
+      {server.some((i) => i.severity === "error" && i.path === "") ? (
+        <Alert status="danger" className="mb-4">
+          <Alert.Indicator />
+          <Alert.Content>
+            <Alert.Title>{t.editor.publishBlocked}</Alert.Title>
+            <ul className="list-disc ps-5 text-sm">
+              {server
+                .filter((i) => i.path === "")
+                .map((i) => (
+                  <li key={`${i.code}:${i.message}`}>
+                    <bdi>{i.message}</bdi>
+                  </li>
+                ))}
+            </ul>
+            <Button
+              size="sm"
+              variant="outline"
+              className="mt-2"
+              onPress={() =>
+                setTab(tabForIssue(server.find((i) => i.path === "") as ValidationIssue))
+              }
+            >
+              {t.editor.openTab}
             </Button>
           </Alert.Content>
         </Alert>

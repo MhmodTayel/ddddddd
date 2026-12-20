@@ -120,6 +120,8 @@ export const en = {
       "Someone else changed this room. Reload to get the latest version, then re-apply your edits.",
     reload: "Reload room",
     fixErrors: "Fix the highlighted fields first.",
+    publishBlocked: "The server refused to publish this room",
+    openTab: "Go to the tab that fixes it",
     publishTitle: "Publish this room?",
     publishBody:
       "Visitors and connectors get the new configuration within one tick. These settings differ from the published version:",

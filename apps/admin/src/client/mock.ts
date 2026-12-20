@@ -440,7 +440,7 @@ export class MockAdminClient implements AdminClient {
       ![...this.inviteLists.values()].some((l) => l.summary.roomId === id)
     ) {
       issues.push({
-        path: "access",
+        path: "", // as the real API: the code carries the rule (review #130)
         code: "access.noLists",
         message: "An invite-only room needs at least one invite list before it can be published.",
         severity: "error",
