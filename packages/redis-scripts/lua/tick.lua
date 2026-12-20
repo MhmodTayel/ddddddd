@@ -1,6 +1,7 @@
 -- tick.lua: controller tick (fenced). See SPEC.md.
 -- KEYS: state, lease, thetalog, bucket, cohort, seq
--- ARGV: controllerId, epoch, advanceN, refillTokens, bucketCap, ratePerMs, phaseCmd, maxLogEntries
+-- ARGV: controllerId, epoch, advanceN, refillTokens, bucketCap, ratePerMs, phaseCmd, maxLogEntries,
+--       [autoPreAtMs, autoT0AtMs, autoEndAtMs]  (wave 2, optional, "" = off)
 local FIFO_BASE = 4503599627370496
 
 local function fmt(n)
@@ -22,6 +23,25 @@ redis.call("HSET", KEYS[1], "epoch", ARGV[2])
 
 local tm = redis.call("TIME")
 local now = tonumber(tm[1]) * 1000 + math.floor(tonumber(tm[2]) / 1000)
+
+-- Wave 2: automatic schedule transitions (only when no operator command). At most one per tick,
+-- except idle->queue when both the pre and T0 times are due.
+if ARGV[7] == "" then
+  local preAt = tonumber(ARGV[9] or "")
+  local t0Due = tonumber(ARGV[10] or "")
+  local endAt = tonumber(ARGV[11] or "")
+  local t0Reached = t0Due ~= nil and now >= t0Due
+  if (phase == "idle" or phase == "pre") and t0Reached then
+    redis.call("HSET", KEYS[1], "phase", "queue", "t0At", fmt(now), "cohortN", redis.call("ZCARD", KEYS[5]))
+    phase = "queue"
+  elseif phase == "idle" and preAt ~= nil and now >= preAt then
+    redis.call("HSET", KEYS[1], "phase", "pre")
+    phase = "pre"
+  elseif phase ~= "post" and endAt ~= nil and now >= endAt then
+    redis.call("HSET", KEYS[1], "phase", "post")
+    phase = "post"
+  end
+end
 
 local cmd = ARGV[7]
 if cmd ~= "" then
@@ -123,6 +143,7 @@ local tokStr = string.format("%.6f", tokens)
 redis.call("HSET", KEYS[4], "tokens", tokStr, "cap", ARGV[5], "refilledAt", fmt(now), "ratePerMs", ARGV[6])
 
 redis.call("HSET", KEYS[1], "updatedAt", fmt(now))
+redis.call("HINCRBY", KEYS[1], "sv", 1)
 local out = { "OK" }
 local all = redis.call("HGETALL", KEYS[1])
 for i = 1, #all do
