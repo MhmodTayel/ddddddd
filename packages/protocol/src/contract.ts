@@ -72,9 +72,24 @@ export interface AdmissionClaims {
   iph?: string;
 }
 
+/**
+ * Review H13: every JWK in `/.well-known/flowgate-jwks.json` carries `fg_use` naming the one JWS
+ * purpose the key may sign. Verifiers select keys by purpose: connectors verify admission tokens
+ * only with `fg_use: "admission"` keys; the queue page verifies state docs only with "state" keys.
+ * A JWKS (or `pinnedJwks`) in which no key has `fg_use` is legacy: all keys are accepted, with a
+ * warning event. Retired keys stay in the JWKS only until every token they signed has expired.
+ */
+export type FlowGateKeyUse = "state" | "admission" | "snapshot";
+
 /** Signed room state (doc 40 §3.4), served as a JWS (typ flowgate-state+jws). */
 export interface RoomStateDoc {
-  v: number; // monotonically increasing version
+  /**
+   * Monotonically increasing version. Review H5: after a restore the controller floors it at the
+   * checkpoint's wall time in ms (`v ≥ checkpointAtMs`), so it never goes backwards across a DR
+   * restore. Clients drop a doc with a lower `v` UNLESS its `issuedAt` is newer than the newest
+   * doc seen (then they accept it and reset their `v` watermark).
+   */
+  v: number;
   rid: string;
   phase: RoomPhase;
   startsAt: string | null; // ISO-8601
@@ -239,6 +254,11 @@ export type IdentityPolicy = "none" | "optional" | "required";
 export type RoomMode = "scheduled" | "safety_net" | "always";
 
 /**
+ * Review H14: the push into Redis is a compare-and-set on `version` (a newer version is never
+ * overwritten by an older one). The Redis copy is not signed: Redis is inside the data-plane trust
+ * boundary (whoever can write it can already rewrite θ and the room state), and PostgreSQL's
+ * `room_config_version` stays the signed system of record (ADR-0010 amendment).
+ *
  * Published by the control plane into Redis key `flowgate:{R}:config` (JSON) and announced on
  * pub/sub channel `flowgate:config` (message = rid). Front API and Flow Controller cache it in
  * memory (refresh on message, and every 5 s as a fallback). Immutable per `version`.
@@ -450,6 +470,17 @@ export interface TryPassRequest {
 export type TryPassResponse =
   | { decision: "pass"; admissionToken: string; expiresIn: number } // rt=safetynet
   | { decision: "queue"; queueUrl: string };
+
+/**
+ * Review H1 (fail policy, ADR-0008 / doc 30 §4.8). The connector applies `timeoutPolicy` ONLY when
+ * no HTTP response arrived (timeout, connection error). ANY HTTP response other than 200 (429,
+ * 503, 404, 400, 401/403, 5xx) means the Front API decided or is degraded: the connector fails
+ * CLOSED for that request (queue redirect when it can build one, else 503). Additionally the
+ * connector remembers the last try-pass answer per room for `TRY_PASS_ACTIVE_MEMORY_SEC`: if the
+ * room was last answered "queue", a later timeout also fails closed. The Front API never sheds
+ * (429) try-pass; it answers "queue" when the room is active and overloaded.
+ */
+export const TRY_PASS_ACTIVE_MEMORY_SEC = 60;
 
 // ---------- Access rules (ADR-0014; wave 5) ----------
 /**
