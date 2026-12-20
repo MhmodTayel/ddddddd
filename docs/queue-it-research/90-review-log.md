@@ -70,7 +70,10 @@ New open questions: D15–D19. New risks: on-prem elasticity, self-run HA operat
 ## Round 4 — Implementation go-ahead (2026-12-20)
 
 - You authorized implementation, with Opus as architect and reviewer and Sonnet agents as implementers.
-- Wave 1 (in progress): `@flowgate/protocol` (merged, 50 tests), `@flowgate/redis-scripts` (merged, 31 integration tests on Valkey), and `apps/queue-page` (in progress).
+- Wave 1 is complete:
+  - `@flowgate/protocol`: 50 tests.
+  - `@flowgate/redis-scripts`: 31 integration tests on Valkey.
+  - `apps/queue-page`: 81 tests. The first screen is 132.5 KB gzip JS against a 150 KB budget, and 12.5 KB CSS against 30 KB. It renders all three layout modes, and 18 screenshots were reviewed.
 
 ## Round 5 — Configurable waiting-room UI (2026-12-20)
 
@@ -104,4 +107,8 @@ New open questions: D15–D19. New risks: on-prem elasticity, self-run HA operat
 | 25 | Minor | SPEC `cancel` incremented `cancelled` on retries | The implementation increments only when the status changes. Accepted. |
 | 26 | Minor | A stale controller could acquire a free lease | The implementation checks `epoch < state.epoch → FENCED` first. Accepted. |
 | 27 | Note | thetalog is trimmed by count. An old item whose log entry was trimmed maps to a later entry, so its booking window is slightly longer (lenient, never stricter). | `maxLogEntries` must cover `validityMs / tickMs` (e.g. 10 min at 250 ms = 2,400 entries). The Flow Controller (wave 2) sets it from room config. |
-| 28 | Note | `RoomStateDoc` has no `exp`. | By design: the client uses `v` and `issuedAt` for staleness, and the CDN TTL is 1 s. Documented in doc 40 §3.4. |
+| 28 | Note | `RoomStateDoc` has no `exp`. | By design: the client uses `v` and `issuedAt` for staleness, and the CDN TTL is 1 s. Documented in doc 40 §3.4. || 29 | Major | The queue page needs room metadata (event title, venue, booking window), which no contract carries. The implementer added a provisional `GET /v1/rooms/{rid}/info`. | Wave 2: the architect adds `RoomInfo` to contract.ts, served from the published room snapshot and cached on the CDN. |
+| 30 | Major | The booking-window deadline is not in the contract. The page counts from when it first sees eligibility, which can drift from the server's `max(tEligible, lastResumeAt) + validity`. | Wave 2: the `redeem` and `NOT_YET_ELIGIBLE` replies, or a per-ticket status call, return `eligibleUntil` computed in Lua from Redis TIME. |
+| 31 | Minor | The layout URL was guessed as `layouts/{id}@{v}.json`. | Corrected to `layouts/{layoutId}/{version}.json` (ADR-0018). |
+| 32 | Minor | `ALREADY_IN_QUEUE` (409, existing ticket) is treated as fatal in the join flow; PoW runs on the main thread. | Wave 2: return the existing ticket, which the page then resumes; PoW moves to a Web Worker. |
+| 33 | Note | The Arabic copy has grammar to fix (for example "حوالي دقيقتان" → "حوالي دقيقتين"). | A native copywriter reviews it before launch (doc 45 §7). |

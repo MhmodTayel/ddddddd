@@ -87,11 +87,12 @@ export class HttpQueueClient implements QueueClient {
   }
 
   async getLayout(layoutRef: string, signal?: AbortSignal): Promise<unknown> {
-    // layoutRef = "{layoutId}@{version}" (ADR-0018). Path is an assumption until the assets
-    // origin is specified: published layouts are immutable, so they are cached forever by the CDN.
-    if (!/^[A-Za-z0-9_-]{1,64}@\d{1,9}$/.test(layoutRef))
-      throw new QueueApiError("BAD_REQUEST", "bad layoutRef");
-    const res = await this.fetchOrThrow(`${this.assetsUrl}/layouts/${layoutRef}.json`, { signal });
+    // layoutRef = "{layoutId}@{version}"; object path layouts/{layoutId}/{version}.json (ADR-0018).
+    // Published layouts are immutable, so the CDN caches them forever.
+    const m = /^([A-Za-z0-9_-]{1,64})@(\d{1,9})$/.exec(layoutRef);
+    if (!m) throw new QueueApiError("BAD_REQUEST", "bad layoutRef");
+    const url = `${this.assetsUrl}/layouts/${m[1]}/${m[2]}.json`;
+    const res = await this.fetchOrThrow(url, { signal });
     return res.json();
   }
 
