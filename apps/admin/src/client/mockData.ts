@@ -10,6 +10,8 @@ export interface SeedRoom {
   phase: "queue" | "pre" | "dormant" | null;
   version: number | null;
   updatedBy: string;
+  /** Signed state document present in Redis (default true). */
+  statePublished?: boolean;
 }
 
 export function seedRooms(base = Date.now()): SeedRoom[] {
@@ -58,12 +60,42 @@ export function seedRooms(base = Date.now()): SeedRoom[] {
     captcha: { mode: "off", siteKey: null },
     schedule: { prequeueStartAt: null, startAt: null, endAt: null, timezone: "Africa/Cairo" },
   };
+  c.redisInstance = "tickets-hot";
+  const d: RoomDraft = {
+    ...defaultRoomDraft("cup-final"),
+    displayName: { en: "Cup Final", ar: "نهائي الكأس" },
+    venue: { en: "Borg El Arab Stadium", ar: "استاد برج العرب" },
+    outflowPerMin: 4000,
+    redisInstance: "tickets-hot",
+    schedule: {
+      prequeueStartAt: iso(2 * 24 * 60, base),
+      startAt: iso(2 * 24 * 60 + 30, base),
+      endAt: iso(2 * 24 * 60 + 300, base),
+      timezone: "Africa/Cairo",
+    },
+  };
   return [
     { draft: a, status: "published", phase: "queue", version: 14, updatedBy: "mona.tarek" },
     { draft: b, status: "published", phase: "pre", version: 3, updatedBy: "omar.hassan" },
     { draft: c, status: "draft", phase: null, version: null, updatedBy: "mona.tarek" },
+    {
+      draft: d,
+      status: "published",
+      phase: "dormant",
+      version: 1,
+      updatedBy: "omar.hassan",
+      statePublished: false,
+    },
   ];
 }
+
+/** Configured Valkey instances (`GET /redis-instances`); `roomCount` is computed by the mock. */
+export const REDIS_INSTANCES: { name: string; kind: "url" | "sentinel"; pingMs: number | null }[] =
+  [
+    { name: "default", kind: "url", pingMs: 1 },
+    { name: "tickets-hot", kind: "sentinel", pingMs: 3 },
+    { name: "tickets-eu", kind: "sentinel", pingMs: null },
+  ];
 
 export const ROLE_SETS: Record<string, AdminRole[]> = {
   admin: ["admin"],

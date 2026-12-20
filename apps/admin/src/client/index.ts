@@ -1,3 +1,4 @@
+import { sso } from "../auth/index.ts";
 import { HttpAdminClient } from "./http.ts";
 import { MockAdminClient } from "./mock.ts";
 import type { AdminClient } from "./types.ts";
@@ -28,10 +29,12 @@ export const setToken = (t: string | null) => {
 
 export const isMock = (params: URLSearchParams): boolean => params.get("mock") === "1" || !API;
 
-/**
- * TODO(wave4): production login is OIDC (authorization-code + PKCE against the IdP); replace
- * `getToken` with the token provider and drop the dev token form in `screens/Login.tsx`.
- */
+/** Set by `App`: what to do when the API answers 401 (SSO: silent re-login; dev: login form). */
+export const authHooks: { onUnauthenticated: () => void } = { onUnauthenticated: () => {} };
+
+/** Bearer for API calls: the SSO session when configured, else the pasted dev token. */
+const bearer = (): Promise<string | null> | string | null => (sso ? sso.bearer() : getToken());
+
 export function createClient(params: URLSearchParams): { client: AdminClient; mock: boolean } {
   if (isMock(params)) {
     return {
@@ -42,5 +45,12 @@ export function createClient(params: URLSearchParams): { client: AdminClient; mo
       mock: true,
     };
   }
-  return { client: new HttpAdminClient({ baseUrl: API ?? "", getToken }), mock: false };
+  return {
+    client: new HttpAdminClient({
+      baseUrl: API ?? "",
+      getToken: async () => (await bearer()) ?? getToken(),
+      onUnauthenticated: () => authHooks.onUnauthenticated(),
+    }),
+    mock: false,
+  };
 }

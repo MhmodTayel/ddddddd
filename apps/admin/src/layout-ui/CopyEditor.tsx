@@ -2,7 +2,14 @@ import type { CopyKey, LayoutDoc, LayoutLocale, QueueUiState } from "@flowgate/p
 import { Chip, Input, Tabs, TextArea } from "@heroui/react";
 import { useRef, useState } from "react";
 import { t } from "../i18n/index.ts";
-import { COPY_GROUPS, COPY_KEYS, COPY_STATE, PLACEHOLDERS } from "../layout/copyKeys.ts";
+import {
+  COPY_GROUPS,
+  COPY_KEYS,
+  COPY_STATE,
+  copyLabel,
+  groupLabel,
+  PLACEHOLDERS,
+} from "../layout/copyKeys.ts";
 import { setCopy } from "../layout/draft.ts";
 
 /** Copy overrides per `CopyKey`, one tab per locale, with click-to-insert placeholder chips. */
@@ -36,7 +43,7 @@ export function CopyEditor({
         variant="secondary"
       >
         <Tabs.ListContainer>
-          <Tabs.List aria-label="Copy language">
+          <Tabs.List aria-label={t.layoutEditor.copyLangAria}>
             <Tabs.Tab id="en">
               {t.layoutEditor.copyEn}
               <Tabs.Indicator />
@@ -50,7 +57,7 @@ export function CopyEditor({
       </Tabs>
       {COPY_GROUPS.map((g) => (
         <fieldset key={g} className="flex flex-col gap-4 rounded-2xl border border-border p-4">
-          <legend className="px-1 text-sm font-semibold">{g}</legend>
+          <legend className="px-1 text-sm font-semibold">{groupLabel(g)}</legend>
           {COPY_KEYS.filter((k) => k.group === g).map((k) => {
             const id = `copy-${k.key}-${locale}`;
             const value = doc.copy[k.key]?.[locale] ?? "";
@@ -70,7 +77,7 @@ export function CopyEditor({
             return (
               <div key={k.key} className="flex flex-col gap-1.5">
                 <label htmlFor={id} className="flex items-center gap-2 text-sm font-medium">
-                  {k.label}
+                  {copyLabel(k.key)}
                   <code className="text-xs font-normal text-muted">{k.key}</code>
                 </label>
                 {k.multiline ? (
@@ -98,7 +105,7 @@ export function CopyEditor({
                       type="button"
                       onClick={() => insert(k.key, p)}
                       className="rounded-full focus-visible:outline-2 focus-visible:outline-accent"
-                      aria-label={`Insert {${p}} into ${k.label}`}
+                      aria-label={t.layoutEditor.insertInto(p, copyLabel(k.key))}
                     >
                       <Chip size="sm" variant="tertiary">{`{${p}}`}</Chip>
                     </button>

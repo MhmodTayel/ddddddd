@@ -4,7 +4,13 @@ import type {
   AssetUploadResponse,
   AuditEntry,
   BroadcastRequest,
+  CreateIntegrationRequest,
+  CreateIntegrationResponse,
   CreateLayoutRequest,
+  IntegrationDetail,
+  IntegrationPatch,
+  IntegrationSummary,
+  IntegrationVersionSummary,
   LayoutDetail,
   LayoutDoc,
   LayoutPresetSummary,
@@ -13,8 +19,10 @@ import type {
   LayoutVersionSummary,
   OutflowRequest,
   Page,
+  PublishIntegrationResponse,
   PublishLayoutResponse,
   PublishRoomResponse,
+  RedisInstanceSummary,
   RoomCommandRequest,
   RoomDetail,
   RoomDraft,
@@ -23,6 +31,9 @@ import type {
   RoomStatus,
   RoomSummary,
   RoomVersionSummary,
+  RotateReadKeyResponse,
+  VisitorCancelRequest,
+  VisitorLookup,
 } from "@flowgate/protocol";
 
 export interface ListRoomsQuery {
@@ -66,4 +77,23 @@ export interface AdminClient {
 
   uploadAsset(file: File, kind: AssetKind): Promise<AssetUploadResponse>;
   listAudit(q?: AuditQuery): Promise<Page<AuditEntry>>;
+
+  listRedisInstances(): Promise<RedisInstanceSummary[]>;
+
+  lookupVisitor(rid: string, qid: string): Promise<VisitorLookup>;
+  cancelVisitor(rid: string, qid: string, req: VisitorCancelRequest): Promise<VisitorLookup>;
+
+  listIntegrations(): Promise<IntegrationSummary[]>;
+  /** The response carries the read key: it is never returned again. */
+  createIntegration(req: CreateIntegrationRequest): Promise<CreateIntegrationResponse>;
+  getIntegration(id: string): Promise<IntegrationDetail>;
+  /** `revision` is sent as `If-Match: "<revision>"` (428 without, 409 when stale). */
+  patchIntegration(
+    id: string,
+    patch: IntegrationPatch,
+    revision: number,
+  ): Promise<IntegrationDetail>;
+  publishIntegration(id: string): Promise<PublishIntegrationResponse>;
+  rotateReadKey(id: string): Promise<RotateReadKeyResponse>;
+  listIntegrationVersions(id: string): Promise<IntegrationVersionSummary[]>;
 }

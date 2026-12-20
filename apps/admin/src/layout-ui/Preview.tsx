@@ -7,6 +7,7 @@ import {
   layoutMessage,
   PREVIEW_STATES,
   previewUrl,
+  stateLabel,
   stateMessage,
   targetOrigin,
 } from "../layout/preview.ts";
@@ -62,7 +63,7 @@ export function Preview({
             selectedKeys={[width]}
             onSelectionChange={(k) => setWidth([...k][0] as "mobile" | "desktop")}
             size="sm"
-            aria-label="Preview width"
+            aria-label={L.previewWidth}
           >
             <ToggleButton id="mobile" aria-label={L.mobile}>
               <IconPhone />
@@ -95,7 +96,7 @@ export function Preview({
             size="sm"
             aria-label={L.previewScheme}
           >
-            <ToggleButton id="auto">Auto</ToggleButton>
+            <ToggleButton id="auto">{t.common.auto}</ToggleButton>
             <ToggleButton id="light">{t.common.lightMode}</ToggleButton>
             <ToggleButton id="dark">{t.common.darkMode}</ToggleButton>
           </ToggleButtonGroup>
@@ -110,7 +111,7 @@ export function Preview({
           <Tabs.List aria-label={L.previewState}>
             {PREVIEW_STATES.map((s) => (
               <Tabs.Tab key={s.state} id={s.state} className="whitespace-nowrap">
-                {s.label}
+                {stateLabel(s.state)}
                 <Tabs.Indicator />
               </Tabs.Tab>
             ))}

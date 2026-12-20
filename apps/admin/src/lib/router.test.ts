@@ -13,6 +13,8 @@ describe("router", () => {
     expect(matchRoute(["rooms", "x", "live"])).toEqual({ name: "room", id: "x", view: "live" });
     expect(matchRoute(["rooms", "x"])).toEqual({ name: "room", id: "x", view: "edit" });
     expect(matchRoute(["layouts", "l1"])).toEqual({ name: "layout", id: "l1" });
+    expect(matchRoute(["integrations"])).toEqual({ name: "integrations" });
+    expect(matchRoute(["integrations", "web"])).toEqual({ name: "integration", id: "web" });
     expect(matchRoute(["nope"])).toEqual({ name: "not-found" });
   });
 });

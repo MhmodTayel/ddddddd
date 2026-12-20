@@ -1,8 +1,8 @@
 import type { AssetRef, LayoutBlock, LocalizedText, QueueUiState } from "@flowgate/protocol";
 import { Button, Checkbox, CheckboxGroup, Drawer } from "@heroui/react";
-import { t } from "../i18n/index.ts";
+import { getLang, t } from "../i18n/index.ts";
 import { blockLabel } from "../layout/draft.ts";
-import { PREVIEW_STATES } from "../layout/preview.ts";
+import { PREVIEW_STATES, stateLabel } from "../layout/preview.ts";
 import { SelectField, SwitchRow, TextAreaInput, TextInput } from "../ui/controls.tsx";
 import { AssetUpload } from "./AssetUpload.tsx";
 
@@ -21,12 +21,13 @@ function Bilingual({
   return (
     <div className="grid gap-3 sm:grid-cols-2">
       <C
-        label={`${label} (English)`}
+        label={t.layoutEditor.bilingualEn(label)}
         value={value?.en ?? ""}
         onChange={(en) => onChange({ ...value, en })}
+        dir="ltr"
       />
       <C
-        label={`${label} (العربية)`}
+        label={t.layoutEditor.bilingualAr(label)}
         value={value?.ar ?? ""}
         onChange={(ar) => onChange({ ...value, ar })}
         dir="rtl"
@@ -35,9 +36,11 @@ function Bilingual({
   );
 }
 
-const opts = <K extends string>(ids: K[]) => ids.map((id) => ({ id, label: id }));
+const opts = <K extends string>(ids: readonly K[], names?: Record<string, string>) =>
+  ids.map((id) => ({ id, label: names?.[id] ?? id }));
 
 function Fields({ b, onChange }: { b: LayoutBlock; onChange: (b: LayoutBlock) => void }) {
+  const F = t.blocks.fields;
   switch (b.type) {
     case "queue-status":
       return (
@@ -45,7 +48,7 @@ function Fields({ b, onChange }: { b: LayoutBlock; onChange: (b: LayoutBlock) =>
           {(Object.keys(b.show) as (keyof typeof b.show)[]).map((k) => (
             <SwitchRow
               key={k}
-              label={k}
+              label={t.blocks.show[k] ?? k}
               value={b.show[k]}
               onChange={(v) => onChange({ ...b, show: { ...b.show, [k]: v } })}
             />
@@ -56,18 +59,18 @@ function Fields({ b, onChange }: { b: LayoutBlock; onChange: (b: LayoutBlock) =>
     case "spacer":
       return (
         <SelectField
-          label="Size"
+          label={F.size}
           value={b.size}
-          options={opts(["sm", "md", "lg"] as const)}
+          options={opts(["sm", "md", "lg"] as const, t.blocks.sizes)}
           onChange={(size) => onChange({ ...b, size })}
         />
       );
     case "heading":
       return (
         <div className="flex flex-col gap-4">
-          <Bilingual label="Text" value={b.text} onChange={(text) => onChange({ ...b, text })} />
+          <Bilingual label={F.text} value={b.text} onChange={(text) => onChange({ ...b, text })} />
           <SelectField
-            label="Level"
+            label={F.level}
             value={String(b.level) as "1" | "2" | "3"}
             options={opts(["1", "2", "3"] as const)}
             onChange={(l) => onChange({ ...b, level: Number(l) as 1 | 2 | 3 })}
@@ -77,7 +80,7 @@ function Fields({ b, onChange }: { b: LayoutBlock; onChange: (b: LayoutBlock) =>
     case "text":
       return (
         <Bilingual
-          label="Text (Markdown)"
+          label={F.markdown}
           multiline
           value={b.markdown}
           onChange={(markdown) => onChange({ ...b, markdown })}
@@ -87,19 +90,19 @@ function Fields({ b, onChange }: { b: LayoutBlock; onChange: (b: LayoutBlock) =>
       return (
         <div className="flex flex-col gap-4">
           <AssetUpload
-            label="Image"
+            label={F.image}
             kind="image"
             value={b.asset}
             onChange={(a: AssetRef | undefined) => a && onChange({ ...b, asset: a })}
           />
           <TextInput
-            label="Link (https, optional)"
+            label={F.link}
             value={b.href ?? ""}
             onChange={(href) => onChange({ ...b, ...(href ? { href } : { href: undefined }) })}
             dir="ltr"
           />
           <SwitchRow
-            label="Rounded corners"
+            label={F.rounded}
             value={b.rounded}
             onChange={(rounded) => onChange({ ...b, rounded })}
           />
@@ -109,18 +112,21 @@ function Fields({ b, onChange }: { b: LayoutBlock; onChange: (b: LayoutBlock) =>
       return (
         <div className="flex flex-col gap-4">
           <SelectField
-            label="Style"
+            label={F.style}
             value={b.status}
-            options={opts(["default", "accent", "success", "warning", "danger"] as const)}
+            options={opts(
+              ["default", "accent", "success", "warning", "danger"] as const,
+              t.blocks.statuses,
+            )}
             onChange={(status) => onChange({ ...b, status })}
           />
           <Bilingual
-            label="Title"
+            label={F.title}
             value={b.title}
             onChange={(title) => onChange({ ...b, title })}
           />
           <Bilingual
-            label="Body"
+            label={F.body}
             multiline
             value={b.body}
             onChange={(body) => onChange({ ...b, body })}
@@ -128,11 +134,7 @@ function Fields({ b, onChange }: { b: LayoutBlock; onChange: (b: LayoutBlock) =>
         </div>
       );
     case "countdown":
-      return (
-        <p className="text-sm text-muted">
-          Counts down to the room's start time. Nothing to configure.
-        </p>
-      );
+      return <p className="text-sm text-muted">{F.countdownNote}</p>;
     case "faq":
       return (
         <div className="flex flex-col gap-4">
@@ -140,14 +142,14 @@ function Fields({ b, onChange }: { b: LayoutBlock; onChange: (b: LayoutBlock) =>
             // biome-ignore lint/suspicious/noArrayIndexKey: items have no ids; order is the identity
             <div key={i} className="flex flex-col gap-3 rounded-xl border border-border p-3">
               <Bilingual
-                label={`Question ${i + 1}`}
+                label={F.question(i + 1)}
                 value={it.q}
                 onChange={(q) =>
                   onChange({ ...b, items: b.items.map((x, j) => (j === i ? { ...x, q } : x)) })
                 }
               />
               <Bilingual
-                label="Answer"
+                label={F.answer}
                 multiline
                 value={it.a}
                 onChange={(a) =>
@@ -160,7 +162,7 @@ function Fields({ b, onChange }: { b: LayoutBlock; onChange: (b: LayoutBlock) =>
                 className="self-start"
                 onPress={() => onChange({ ...b, items: b.items.filter((_, j) => j !== i) })}
               >
-                Remove question
+                {F.removeQuestion}
               </Button>
             </div>
           ))}
@@ -175,7 +177,7 @@ function Fields({ b, onChange }: { b: LayoutBlock; onChange: (b: LayoutBlock) =>
               })
             }
           >
-            Add question
+            {F.addQuestion}
           </Button>
         </div>
       );
@@ -183,20 +185,23 @@ function Fields({ b, onChange }: { b: LayoutBlock; onChange: (b: LayoutBlock) =>
       return (
         <div className="flex flex-col gap-4">
           <Bilingual
-            label="Label"
+            label={F.label}
             value={b.label}
             onChange={(label) => onChange({ ...b, label })}
           />
           <TextInput
-            label="Link (https, allowlisted host)"
+            label={F.linkAllow}
             value={b.href}
             onChange={(href) => onChange({ ...b, href })}
             dir="ltr"
           />
           <SelectField
-            label="Style"
+            label={F.style}
             value={b.variant}
-            options={opts(["primary", "secondary", "tertiary", "ghost"] as const)}
+            options={opts(
+              ["primary", "secondary", "tertiary", "ghost"] as const,
+              t.blocks.variants,
+            )}
             onChange={(variant) => onChange({ ...b, variant })}
           />
         </div>
@@ -205,14 +210,14 @@ function Fields({ b, onChange }: { b: LayoutBlock; onChange: (b: LayoutBlock) =>
       return (
         <div className="flex flex-col gap-4">
           <Bilingual
-            label="Title"
+            label={F.title}
             value={b.title}
             onChange={(title) => onChange({ ...b, title })}
           />
           {b.assets.map((a, i) => (
             <AssetUpload
               key={a.id}
-              label={`Logo ${i + 1}`}
+              label={F.logoN(i + 1)}
               kind="image"
               value={a}
               onChange={(n) =>
@@ -226,7 +231,7 @@ function Fields({ b, onChange }: { b: LayoutBlock; onChange: (b: LayoutBlock) =>
             />
           ))}
           <AssetUpload
-            label="Add logo"
+            label={F.addLogo}
             kind="image"
             value={undefined}
             onChange={(n) => n && onChange({ ...b, assets: [...b.assets, n] })}
@@ -234,7 +239,7 @@ function Fields({ b, onChange }: { b: LayoutBlock; onChange: (b: LayoutBlock) =>
         </div>
       );
     case "divider":
-      return <p className="text-sm text-muted">A thin horizontal line. Nothing to configure.</p>;
+      return <p className="text-sm text-muted">{F.dividerNote}</p>;
   }
 }
 
@@ -251,7 +256,7 @@ export function BlockInspector({
   return (
     <Drawer>
       <Drawer.Backdrop isOpen={!!block} onOpenChange={(o) => !o && onClose()}>
-        <Drawer.Content placement="right">
+        <Drawer.Content placement={getLang() === "ar" ? "left" : "right"}>
           <Drawer.Dialog>
             <Drawer.CloseTrigger />
             <Drawer.Header>
@@ -281,7 +286,7 @@ export function BlockInspector({
                           <Checkbox.Control>
                             <Checkbox.Indicator />
                           </Checkbox.Control>
-                          {s.label}
+                          {stateLabel(s.state)}
                         </Checkbox.Content>
                       </Checkbox>
                     ))}

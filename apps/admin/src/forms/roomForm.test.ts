@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  bucketHoldsAToken,
   buildPatch,
   defaultRoomDraft,
-  diffSummary,
+  diffRoom,
   issuesByPath,
+  redisInstanceLocked,
   validateRoomDraft,
 } from "./roomForm.ts";
 
@@ -82,15 +84,63 @@ describe("patch and diff", () => {
     expect(Object.keys(buildPatch(a, b)).sort()).toEqual(["outflowPerMin", "schedule"]);
     expect(buildPatch(a, a)).toEqual({});
   });
-  it("diffSummary flattens nested changes", () => {
+  it("diffRoom lists field-level, labelled changes against the published draft", () => {
     const a = valid();
     const b = structuredClone(a);
     b.pow.diff = 20;
     b.outflowPerMin = 100;
-    const d = diffSummary(a, b);
-    expect(d.map((x) => x.field).sort()).toEqual(["outflowPerMin", "pow.diff"]);
-    expect(d.find((x) => x.field === "pow.diff")).toMatchObject({ from: "16", to: "20" });
-    expect(diffSummary(null, b)[0]?.field).toBe("(first publish)");
+    b.enabled = false;
+    b.captcha.mode = "always";
+    const d = diffRoom(a, b);
+    expect(d.map((x) => x.field).sort()).toEqual([
+      "captcha.mode",
+      "enabled",
+      "outflowPerMin",
+      "pow.diff",
+    ]);
+    expect(d.find((x) => x.field === "pow.diff")).toMatchObject({
+      label: "Proof-of-work difficulty",
+      from: "16",
+      to: "20",
+    });
+    expect(d.find((x) => x.field === "enabled")).toMatchObject({ from: "On", to: "Off" });
+    expect(d.find((x) => x.field === "captcha.mode")?.to).toBe("Always");
+    expect(diffRoom(null, b)).toEqual([]);
+    expect(diffRoom(a, a)).toEqual([]);
+  });
+  it("diffRoom treats null and empty alike and shows times in the room timezone", () => {
+    const a = valid();
+    const b = structuredClone(a);
+    b.venue = { en: "Cairo", ar: "القاهرة" };
+    b.schedule.startAt = "2027-01-10T16:00:00.000Z";
+    const d = diffRoom(a, b);
+    expect(d.find((x) => x.field === "venue.en")).toMatchObject({ from: "—", to: "Cairo" });
+    expect(d.find((x) => x.field === "schedule.startAt")?.to).toMatch(/10 Jan 2027/);
+  });
+});
+
+describe("wave-4 rules", () => {
+  it("requires the redeem bucket to hold at least one token (review #65)", () => {
+    const d = valid();
+    d.outflowPerMin = 5;
+    d.bucketBurstSec = 10; // 50 < 60
+    expect(issuesByPath(validateRoomDraft(d))["bucket.capacity"]).toBeTruthy();
+    d.bucketBurstSec = 12; // 60
+    expect(issuesByPath(validateRoomDraft(d))["bucket.capacity"]).toBeUndefined();
+    expect(bucketHoldsAToken({ bucketBurstSec: 1, outflowPerMin: 60 })).toBe(true);
+    expect(bucketHoldsAToken({ bucketBurstSec: 1, outflowPerMin: 59 })).toBe(false);
+  });
+  it("locks the Valkey instance while a published room is live", () => {
+    expect(redisInstanceLocked("draft", "queue")).toBe(false);
+    expect(redisInstanceLocked("published", null)).toBe(false);
+    expect(redisInstanceLocked("published", "idle")).toBe(false);
+    expect(redisInstanceLocked("published", "post")).toBe(false);
+    for (const p of ["pre", "queue", "paused", "dormant"] as const) {
+      expect(redisInstanceLocked("published", p)).toBe(true);
+    }
+  });
+  it("defaults the room to the default instance", () => {
+    expect(defaultRoomDraft("x").redisInstance).toBe("default");
   });
 });
 
@@ -104,5 +154,7 @@ describe("tabForPath", () => {
     expect(tabForPath("displayName.en")).toBe("general");
     expect(tabForPath("tickMs")).toBe("flow");
     expect(tabForPath("message")).toBe("display");
+    expect(tabForPath("bucket.capacity")).toBe("flow");
+    expect(tabForPath("redisInstance")).toBe("advanced");
   });
 });

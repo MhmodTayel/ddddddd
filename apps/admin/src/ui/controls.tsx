@@ -194,7 +194,7 @@ export function SelectField<K extends string>({
       isDisabled={isDisabled}
       className={className}
       fullWidth
-      placeholder="Select"
+      placeholder={t.common.select}
     >
       <Label>{label}</Label>
       <Select.Trigger>

@@ -46,13 +46,13 @@ export function HtmlEditor({
         variant="secondary"
       >
         <Tabs.ListContainer>
-          <Tabs.List aria-label="HTML language">
+          <Tabs.List aria-label={L.htmlLangAria}>
             <Tabs.Tab id="en">
-              English
+              {t.fields.locales.en}
               <Tabs.Indicator />
             </Tabs.Tab>
             <Tabs.Tab id="ar">
-              العربية
+              {t.fields.locales.ar}
               <Tabs.Indicator />
             </Tabs.Tab>
           </Tabs.List>
@@ -61,7 +61,7 @@ export function HtmlEditor({
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between">
           <label htmlFor={`html-${locale}`} className="text-sm font-medium">
-            {L.html.htmlLabel} ({locale})
+            {L.html.htmlLabel} (<bdi>{locale}</bdi>)
           </label>
           <FileTrigger
             acceptedFileTypes={[".html", "text/html"]}

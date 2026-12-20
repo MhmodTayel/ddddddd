@@ -75,6 +75,70 @@ describe("HttpAdminClient", () => {
       message: "Stale revision",
     });
   });
+  it("maps 428 to PRECONDITION_REQUIRED and calls onUnauthenticated on 401", async () => {
+    expect(parseProblem(428, "application/problem+json", { title: "x" }).code).toBe(
+      "PRECONDITION_REQUIRED",
+    );
+    expect(codeFromStatus(428)).toBe("PRECONDITION_REQUIRED");
+    const lost: string[] = [];
+    const { f } = fakeFetch({
+      status: 401,
+      body: { title: "no", code: "UNAUTHENTICATED" },
+      ct: "application/problem+json",
+    });
+    const c = new HttpAdminClient({
+      baseUrl: "",
+      getToken: async () => "t",
+      onUnauthenticated: () => lost.push("401"),
+      fetch: f,
+    });
+    await expect(c.me()).rejects.toMatchObject({ status: 401, isUnauthenticated: true });
+    expect(lost).toEqual(["401"]);
+  });
+  it("awaits an async token provider (SSO refresh) before each request", async () => {
+    const { calls, f } = fakeFetch({ status: 200, body: {} });
+    let n = 0;
+    const c = new HttpAdminClient({
+      baseUrl: "",
+      getToken: async () => `tok-${++n}`,
+      fetch: f,
+    });
+    await c.me();
+    await c.me();
+    const auth = calls.map((x) => (x.init.headers as Record<string, string>).authorization);
+    expect(auth).toEqual(["Bearer tok-1", "Bearer tok-2"]);
+  });
+  it("matches the wave-4 contract paths, methods and If-Match", async () => {
+    const { calls, f } = fakeFetch({ status: 200, body: {} });
+    const c = new HttpAdminClient({ baseUrl: "http://api", getToken: () => "t", fetch: f });
+    await c.listRedisInstances();
+    await c.lookupVisitor("r 1", "q/1");
+    await c.cancelVisitor("r1", "q1", { reason: "dup" });
+    await c.listIntegrations();
+    await c.createIntegration({ id: "w", name: "W", hmacKid: "k", queueBaseUrl: "https://q.x" });
+    await c.getIntegration("w");
+    await c.patchIntegration("w", { name: "W2" }, 7);
+    await c.publishIntegration("w");
+    await c.rotateReadKey("w");
+    await c.listIntegrationVersions("w");
+    const seen = calls.map((x) => `${x.init.method} ${x.url.replace("http://api/admin/v1", "")}`);
+    expect(seen).toEqual([
+      "GET /redis-instances",
+      "GET /rooms/r%201/visitors/q%2F1",
+      "POST /rooms/r1/visitors/q1/cancel",
+      "GET /integrations",
+      "POST /integrations",
+      "GET /integrations/w",
+      "PATCH /integrations/w",
+      "POST /integrations/w/publish",
+      "POST /integrations/w/read-key",
+      "GET /integrations/w/versions",
+    ]);
+    expect(calls[2]?.init.body).toBe('{"reason":"dup"}');
+    const patchHeaders = calls[6]?.init.headers as Record<string, string>;
+    expect(patchHeaders["if-match"]).toBe('"7"');
+    expect(calls[6]?.init.body).toBe('{"name":"W2"}');
+  });
   it("maps network failures to an AdminApiError", async () => {
     const c = new HttpAdminClient({
       baseUrl: "",
@@ -102,9 +166,9 @@ describe("HttpAdminClient", () => {
 const mock = (role = "admin") => new MockAdminClient({ latencyMs: 0, role });
 
 describe("MockAdminClient", () => {
-  it("seeds 3 rooms in different phases", async () => {
+  it("seeds 4 rooms in different phases", async () => {
     const { items } = await mock().listRooms();
-    expect(items.map((r) => r.phase).sort()).toEqual([null, "pre", "queue"].sort());
+    expect(items.map((r) => r.phase).sort()).toEqual([null, "dormant", "pre", "queue"].sort());
     expect((await mock().listRooms({ q: "ahly" })).items).toHaveLength(1);
     expect((await mock().listRooms({ status: "draft" })).items).toHaveLength(1);
   });
@@ -219,5 +283,115 @@ describe("MockAdminClient", () => {
     ).rejects.toMatchObject({ status: 415 });
     const big = new File([new Uint8Array(500 * 1024)], "a.png", { type: "image/png" });
     await expect(c.uploadAsset(big, "logo")).rejects.toMatchObject({ status: 413 });
+  });
+
+  it("pins rooms to Valkey instances and locks live rooms (409)", async () => {
+    const c = mock();
+    const inst = await c.listRedisInstances();
+    expect(inst.map((i) => i.name)).toEqual(["default", "tickets-hot", "tickets-eu"]);
+    expect(inst.find((i) => i.name === "default")?.roomCount).toBe(2);
+    expect(inst.find((i) => i.name === "tickets-eu")?.pingMs).toBeNull();
+    const live = await c.getRoom("egypt-morocco");
+    await expect(
+      c.patchRoom("egypt-morocco", { redisInstance: "tickets-hot" }, live.revision),
+    ).rejects.toMatchObject({ status: 409 });
+    const draft = await c.getRoom("jazz-night"); // draft room: free to move
+    const moved = await c.patchRoom("jazz-night", { redisInstance: "default" }, draft.revision);
+    expect(moved.draft.redisInstance).toBe("default");
+    await expect(
+      c.patchRoom("jazz-night", { redisInstance: "nope" }, moved.revision),
+    ).rejects.toMatchObject({ status: 422 });
+  });
+  it("answers 428 without a revision and reports publishedDraft / statePublished", async () => {
+    const c = mock();
+    const r = await c.getRoom("egypt-morocco");
+    expect(r.publishedDraft?.id).toBe("egypt-morocco");
+    expect((await c.getRoom("jazz-night")).publishedDraft).toBeNull();
+    await expect(c.patchRoom("egypt-morocco", { tickMs: 500 }, Number.NaN)).rejects.toMatchObject({
+      status: 428,
+      code: "PRECONDITION_REQUIRED",
+    });
+    const cup = await c.getLive("cup-final");
+    expect(cup.statePublished).toBe(false);
+    expect(cup.redisInstance).toBe("tickets-hot");
+    await c.publishRoom("cup-final");
+    expect((await c.getLive("cup-final")).statePublished).toBe(true);
+  });
+  it("rejects a redeem bucket under one token (422 bucket.capacity)", async () => {
+    const c = mock();
+    const r = await c.getRoom("jazz-night");
+    const e = (await c
+      .patchRoom("jazz-night", { outflowPerMin: 5, bucketBurstSec: 10 }, r.revision)
+      .catch((x) => x)) as AdminApiError;
+    expect(e.issues.map((i) => i.path)).toContain("bucket.capacity");
+  });
+  it("looks up and cancels visitors with a mandatory reason", async () => {
+    const c = mock();
+    const w = await c.lookupVisitor("egypt-morocco", "q-7f3a91c2d0");
+    expect(w).toMatchObject({ status: "waiting", lane: "cohort", identityBound: true });
+    expect((await c.lookupVisitor("egypt-morocco", "nope")).status).toBe("unknown");
+    await expect(
+      c.cancelVisitor("egypt-morocco", "q-7f3a91c2d0", { reason: "  " }),
+    ).rejects.toMatchObject({ status: 422 });
+    const done = await c.cancelVisitor("egypt-morocco", "q-7f3a91c2d0", { reason: "duplicate" });
+    expect(done.status).toBe("cancelled");
+    await expect(
+      c.cancelVisitor("egypt-morocco", "q-10c0ffee77", { reason: "x" }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect((await c.listAudit({ entity: "visitor" })).items[0]?.action).toBe("visitor.cancel");
+    await expect(mock("viewer").lookupVisitor("egypt-morocco", "q")).rejects.toMatchObject({
+      status: 403,
+    });
+  });
+  it("creates integrations (read key once), patches with If-Match, publishes, rotates", async () => {
+    const c = mock();
+    expect((await c.listIntegrations()).map((i) => i.id)).toEqual([
+      "tazkarti-web",
+      "tazkarti-app-api",
+    ]);
+    const made = await c.createIntegration({
+      id: "partner-x",
+      name: "Partner X",
+      hmacKid: "px-1",
+      queueBaseUrl: "https://queue.partner.example",
+    });
+    expect(made.readKey).toMatch(/^fgrk_[0-9a-f]{48}$/);
+    expect(JSON.stringify(made.integration)).not.toContain(made.readKey);
+    await expect(
+      c.createIntegration({
+        id: "partner-x",
+        name: "x",
+        hmacKid: "k",
+        queueBaseUrl: "https://q.x",
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    const d = await c.getIntegration("partner-x");
+    expect(d.dirty).toBe(true);
+    const rules = (await c.getIntegration("tazkarti-web")).rules.slice(0, 1);
+    const saved = await c.patchIntegration("partner-x", { rules }, d.revision);
+    expect(saved.ruleCount).toBe(1);
+    await expect(c.patchIntegration("partner-x", { name: "z" }, d.revision)).rejects.toMatchObject({
+      status: 409,
+    });
+    await expect(c.patchIntegration("partner-x", { name: "z" }, Number.NaN)).rejects.toMatchObject({
+      status: 428,
+    });
+    expect((await c.publishIntegration("partner-x")).version).toBe(1);
+    expect((await c.getIntegration("partner-x")).dirty).toBe(false);
+    expect(await c.listIntegrationVersions("partner-x")).toHaveLength(1);
+    const k2 = await c.rotateReadKey("partner-x");
+    expect(k2.readKey).not.toBe(made.readKey);
+    await expect(
+      mock("operator").createIntegration(made.integration as never),
+    ).rejects.toMatchObject({
+      status: 403,
+    });
+  });
+  it("gates integrations by permission (operator reads, only admin writes/publishes)", async () => {
+    const op = mock("operator");
+    expect(await op.listIntegrations()).toHaveLength(2);
+    await expect(op.publishIntegration("tazkarti-web")).rejects.toMatchObject({ status: 403 });
+    await expect(op.rotateReadKey("tazkarti-web")).rejects.toMatchObject({ status: 403 });
+    await expect(mock("viewer").listIntegrations()).rejects.toMatchObject({ status: 403 });
   });
 });

@@ -14,7 +14,7 @@ import { useState } from "react";
 import { useAdmin, useNotify } from "../hooks/admin.tsx";
 import { useAsync } from "../hooks/useAsync.ts";
 import { usePolling } from "../hooks/usePolling.ts";
-import { t } from "../i18n/index.ts";
+import { getLang, localized, t } from "../i18n/index.ts";
 import { formatTime } from "../lib/datetime.ts";
 import {
   type ControllerHealth,
@@ -26,6 +26,7 @@ import { navigate } from "../lib/router.ts";
 import { ErrorState, LoadingBlock, nf, PageHeader, PhaseChip, Sparkline } from "../ui/common.tsx";
 import { ConfirmDialog, TextAreaInput } from "../ui/controls.tsx";
 import { DataTable } from "../ui/DataTable.tsx";
+import { VisitorSupport } from "./VisitorSupport.tsx";
 
 const HEALTH_COLOR: Record<ControllerHealth, "success" | "warning" | "danger" | "default"> = {
   ok: "success",
@@ -42,7 +43,7 @@ function Kpi({
 }: {
   label: string;
   value: string;
-  sub: string;
+  sub: React.ReactNode;
   children?: React.ReactNode;
 }) {
   return (
@@ -50,7 +51,7 @@ function Kpi({
       <Card.Content className="flex flex-col gap-1">
         <span className="text-sm text-muted">{label}</span>
         <span className="tnum text-3xl font-semibold tracking-tight" aria-live="off">
-          {value}
+          <bdi dir="ltr">{value}</bdi>
         </span>
         <span className="text-xs text-muted">{sub}</span>
         <div className="mt-2 -mx-1">{children}</div>
@@ -120,21 +121,31 @@ export function LiveRoom({ id }: { id: string }) {
     <>
       <Breadcrumbs className="mb-3">
         <Breadcrumbs.Item href="#/rooms">{t.live.back}</Breadcrumbs.Item>
-        <Breadcrumbs.Item>{draft.displayName.en}</Breadcrumbs.Item>
+        <Breadcrumbs.Item>{localized(draft.displayName)}</Breadcrumbs.Item>
       </Breadcrumbs>
       <PageHeader
-        title={draft.displayName.en}
+        title={localized(draft.displayName)}
         badge={<PhaseChip phase={phase} />}
         subtitle={
           <>
-            {live.t0At
-              ? `${t.live.started} ${formatTime(new Date(live.t0At).toISOString())} · `
-              : ""}
-            {t.live.config}
-            {room.data.publishedVersion ?? "—"}
-            {live.controller
-              ? ` · ${live.controller.holder}, ${t.live.epoch} ${live.controller.epoch}`
-              : ""}
+            {live.t0At ? (
+              <>
+                {t.live.started} <bdi>{formatTime(new Date(live.t0At).toISOString())}</bdi> ·{" "}
+              </>
+            ) : null}
+            {t.live.config}{" "}
+            <bdi>
+              {room.data.publishedVersion ? t.common.version(room.data.publishedVersion) : "—"}
+            </bdi>
+            {live.controller ? (
+              <>
+                {" · "}
+                <bdi>{live.controller.holder}</bdi>, {t.live.epoch}{" "}
+                <bdi>{live.controller.epoch}</bdi>
+              </>
+            ) : null}
+            {` · ${t.live.instance} `}
+            <bdi>{live.redisInstance}</bdi>
           </>
         }
         actions={
@@ -185,6 +196,15 @@ export function LiveRoom({ id }: { id: string }) {
           </>
         }
       />
+      {live.statePublished ? null : (
+        <Alert status="danger" className="mb-4" role="alert">
+          <Alert.Indicator />
+          <Alert.Content>
+            <Alert.Title>{t.live.unavailableTitle}</Alert.Title>
+            <Alert.Description>{t.live.unavailableBody}</Alert.Description>
+          </Alert.Content>
+        </Alert>
+      )}
       {pollErr ? (
         <Alert status="warning" className="mb-4">
           <Alert.Indicator />
@@ -198,14 +218,24 @@ export function LiveRoom({ id }: { id: string }) {
         <Kpi
           label={t.live.waiting}
           value={nf(k.waiting)}
-          sub={`${t.live.cohort} ${nf(k.cohortWaiting)} · ${t.live.fifo} ${nf(k.fifoWaiting)}`}
+          sub={
+            <>
+              {t.live.cohort} <bdi>{nf(k.cohortWaiting)}</bdi> · {t.live.fifo}{" "}
+              <bdi>{nf(k.fifoWaiting)}</bdi>
+            </>
+          }
         >
           <Sparkline values={queueSeries} label={t.live.queueSeries} />
         </Kpi>
         <Kpi
           label={t.live.admitted}
           value={nf(k.admittedPerMin)}
-          sub={`${t.live.target} ${nf(k.targetPerMin)} · ${t.live.redeemed} ${nf(live.redeemed)}`}
+          sub={
+            <>
+              {t.live.target} <bdi>{nf(k.targetPerMin)}</bdi> · {t.live.redeemed}{" "}
+              <bdi>{nf(live.redeemed)}</bdi>
+            </>
+          }
         >
           <Sparkline
             values={stats.map((s) => s.outflowEff)}
@@ -216,7 +246,14 @@ export function LiveRoom({ id }: { id: string }) {
         <Kpi
           label={t.live.theta}
           value={`${k.thetaPct.toFixed(1)} %`}
-          sub={`${nf(live.admittedCohort)} / ${nf(live.cohortN)} · ${t.live.cancelled} ${nf(live.cancelled)}`}
+          sub={
+            <>
+              <bdi dir="ltr">
+                {nf(live.admittedCohort)} / {nf(live.cohortN)}
+              </bdi>{" "}
+              · {t.live.cancelled} <bdi>{nf(live.cancelled)}</bdi>
+            </>
+          }
         >
           <Meter value={k.thetaPct} aria-label={t.live.theta} className="px-1">
             <Meter.Track>
@@ -265,9 +302,9 @@ export function LiveRoom({ id }: { id: string }) {
             </Slider>
             <div className="flex items-center justify-between gap-3">
               <span className="text-sm text-muted">
-                Current:{" "}
+                {t.live.current}:{" "}
                 <span className="tnum font-medium text-foreground">{nf(draft.outflowPerMin)}</span>{" "}
-                / min
+                {t.common.perMin}
               </span>
               <Button
                 variant="primary"
@@ -281,8 +318,8 @@ export function LiveRoom({ id }: { id: string }) {
         </Card>
         <Card>
           <Card.Header>
-            <Card.Title>Health</Card.Title>
-            <Card.Description>Checkout and data plane</Card.Description>
+            <Card.Title>{t.live.healthTitle}</Card.Title>
+            <Card.Description>{t.live.healthSub}</Card.Description>
           </Card.Header>
           <Card.Content className="flex flex-col gap-4">
             <Meter value={k.bucketPct} color="accent">
@@ -305,6 +342,8 @@ export function LiveRoom({ id }: { id: string }) {
         </Card>
       </div>
 
+      {can("visitors.read") ? <VisitorSupport rid={id} /> : null}
+
       <Card className="mt-4">
         <Card.Header>
           <Card.Title>{t.live.stats}</Card.Title>
@@ -314,7 +353,7 @@ export function LiveRoom({ id }: { id: string }) {
             label={t.live.stats}
             rows={[...stats].reverse().slice(0, 12)}
             rowKey={(r) => r.minute}
-            empty="No statistics yet."
+            empty={t.live.noStats}
             columns={[
               {
                 id: "minute",
@@ -365,7 +404,9 @@ export function LiveRoom({ id }: { id: string }) {
                     variant="soft"
                     color={r.redeemThrottled > 100 ? "warning" : "success"}
                   >
-                    {r.redeemThrottled > 100 ? `${nf(r.redeemThrottled)} throttled` : "OK"}
+                    {r.redeemThrottled > 100
+                      ? t.live.throttledN(nf(r.redeemThrottled))
+                      : t.common.ok}
                   </Chip>
                 ),
               },
@@ -377,7 +418,7 @@ export function LiveRoom({ id }: { id: string }) {
       <ConfirmDialog
         isOpen={confirm === "outflow"}
         onOpenChange={(o) => !o && setConfirm(null)}
-        title={`Set outflow to ${nf(target)} / min?`}
+        title={t.live.outflowConfirmTitle(nf(target))}
         confirmLabel={t.live.apply}
         isPending={busy}
         onConfirm={() =>
@@ -388,7 +429,7 @@ export function LiveRoom({ id }: { id: string }) {
         }
       >
         <p className="text-sm text-muted">
-          From {nf(draft.outflowPerMin)} to {nf(target)} visitors per minute. {t.live.outflowHelp}
+          {t.live.outflowConfirmBody(nf(draft.outflowPerMin), nf(target))} {t.live.outflowHelp}
         </p>
       </ConfirmDialog>
       <ConfirmDialog
@@ -405,7 +446,7 @@ export function LiveRoom({ id }: { id: string }) {
 
       <Drawer>
         <Drawer.Backdrop isOpen={drawer} onOpenChange={setDrawer}>
-          <Drawer.Content placement="right">
+          <Drawer.Content placement={getLang() === "ar" ? "left" : "right"}>
             <Drawer.Dialog>
               <Drawer.CloseTrigger />
               <Drawer.Header>
@@ -413,13 +454,14 @@ export function LiveRoom({ id }: { id: string }) {
               </Drawer.Header>
               <Drawer.Body className="flex flex-col gap-4">
                 <TextAreaInput
-                  label="English"
+                  label={t.live.english}
                   value={msg?.en ?? ""}
                   onChange={(en) => setMsg({ en, ar: msg?.ar ?? "" })}
                   rows={3}
+                  dir="ltr"
                 />
                 <TextAreaInput
-                  label="العربية (Arabic)"
+                  label={t.live.arabic}
                   value={msg?.ar ?? ""}
                   onChange={(ar) => setMsg({ en: msg?.en ?? "", ar })}
                   rows={3}

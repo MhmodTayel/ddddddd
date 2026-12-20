@@ -39,8 +39,10 @@ export function Audit() {
             <ListBox>
               {[
                 ["all", t.audit.all],
-                ["room", "Room"],
-                ["layout", "Layout"],
+                ["room", t.audit.entities.room],
+                ["layout", t.audit.entities.layout],
+                ["integration", t.audit.entities.integration],
+                ["visitor", t.audit.entities.visitor],
               ].map(([id, label]) => (
                 <ListBox.Item key={id} id={id} textValue={label}>
                   {label}
@@ -67,14 +69,18 @@ export function Audit() {
           rowKey={(r) => r.id}
           empty={t.audit.empty}
           pageSize={10}
-          summary={(a, b, n) => `Showing ${a}–${b} of ${n}`}
+          summary={t.common.showing}
           initialSort={{ column: "at", direction: "descending" }}
           columns={[
             {
               id: "at",
               label: t.audit.colAt,
               sortValue: (r) => Date.parse(r.at),
-              render: (r) => <span className="tnum whitespace-nowrap">{formatDateTime(r.at)}</span>,
+              render: (r) => (
+                <span dir="ltr" className="tnum whitespace-nowrap">
+                  {formatDateTime(r.at)}
+                </span>
+              ),
             },
             {
               id: "actor",

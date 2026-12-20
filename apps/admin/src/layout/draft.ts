@@ -12,29 +12,29 @@ import {
   type ThemeColors,
   type ValidationIssue,
 } from "@flowgate/protocol";
+import { t } from "../i18n/index.ts";
 import { contrastLevel, contrastRatio } from "../lib/color.ts";
 import { COPY_KEYS, unknownPlaceholders } from "./copyKeys.ts";
 
 export type Region = "header" | "main" | "aside" | "footer";
 export const REGIONS: Region[] = ["header", "main", "aside", "footer"];
 
-export const BLOCK_TYPES: { type: LayoutBlockType; label: string; locked?: boolean }[] = [
-  { type: "queue-status", label: "Queue status", locked: true },
-  { type: "logo", label: "Logo" },
-  { type: "heading", label: "Heading" },
-  { type: "text", label: "Text" },
-  { type: "image", label: "Image" },
-  { type: "notice", label: "Notice" },
-  { type: "countdown", label: "Countdown" },
-  { type: "faq", label: "FAQ" },
-  { type: "link-button", label: "Link button" },
-  { type: "logo-strip", label: "Logo strip" },
-  { type: "divider", label: "Divider" },
-  { type: "spacer", label: "Spacer" },
+export const BLOCK_TYPES: { type: LayoutBlockType; locked?: boolean }[] = [
+  { type: "queue-status", locked: true },
+  { type: "logo" },
+  { type: "heading" },
+  { type: "text" },
+  { type: "image" },
+  { type: "notice" },
+  { type: "countdown" },
+  { type: "faq" },
+  { type: "link-button" },
+  { type: "logo-strip" },
+  { type: "divider" },
+  { type: "spacer" },
 ];
 
-export const blockLabel = (type: LayoutBlockType) =>
-  BLOCK_TYPES.find((b) => b.type === type)?.label ?? type;
+export const blockLabel = (type: LayoutBlockType) => t.blocks.types[type] ?? type;
 
 export const allBlocks = (page: BlockPage): LayoutBlock[] => REGIONS.flatMap((r) => page[r]);
 
@@ -228,15 +228,15 @@ const issue = (
 /** Quick checks mirroring the publisher, shown instantly while editing. */
 export function localIssues(doc: LayoutDoc): ValidationIssue[] {
   const out: ValidationIssue[] = [];
-  if (!doc.name.trim()) out.push(issue("name", "required", "Layout needs a name."));
+  if (!doc.name.trim()) out.push(issue("name", "required", t.layoutIssues.name));
   for (const k of COPY_KEYS) {
-    const t = doc.copy[k.key];
-    if (!t) continue;
+    const text = doc.copy[k.key];
+    if (!text) continue;
     for (const loc of ["en", "ar"] as const) {
-      const v = t[loc];
+      const v = text[loc];
       if (!v) continue;
       if (v.length > LAYOUT_LIMITS.textChars) {
-        out.push(issue(`copy.${k.key}.${loc}`, "length", "Text is too long."));
+        out.push(issue(`copy.${k.key}.${loc}`, "length", t.layoutIssues.tooLong));
       }
       const unknown = unknownPlaceholders(v);
       if (unknown.length) {
@@ -244,7 +244,7 @@ export function localIssues(doc: LayoutDoc): ValidationIssue[] {
           issue(
             `copy.${k.key}.${loc}`,
             "placeholder",
-            `Unknown placeholder ${unknown.map((u) => `{${u}}`).join(", ")}.`,
+            t.layoutIssues.unknownPlaceholder(unknown.map((u) => `{${u}}`).join(", ")),
           ),
         );
       }
@@ -265,7 +265,11 @@ export function localIssues(doc: LayoutDoc): ValidationIssue[] {
           issue(
             `theme.${scheme}.${name}`,
             "contrast",
-            `${name} on background is ${r.toFixed(1)}:1 (needs 4.5:1${lvl === "block" ? "; below 3:1 blocks publishing" : ""}).`,
+            t.layoutIssues.contrast(
+              t.layoutIssues.contrastNames[name] ?? name,
+              r.toFixed(1),
+              lvl === "block",
+            ),
             lvl === "block" ? "error" : "warning",
           ),
         );
@@ -281,60 +285,52 @@ export function localIssues(doc: LayoutDoc): ValidationIssue[] {
         issue(
           `theme.${scheme}.accent`,
           "contrast",
-          `Button text on accent is ${r.toFixed(1)}:1 (needs 4.5:1).`,
+          t.layoutIssues.contrastButton(r.toFixed(1)),
           lvl === "block" ? "error" : "warning",
         ),
       );
     }
   }
   if (doc.mode === "blocks") {
-    if (!doc.page) out.push(issue("page", "required", "Blocks mode needs a page."));
+    if (!doc.page) out.push(issue("page", "required", t.layoutIssues.needsPage));
     else {
       const blocks = allBlocks(doc.page);
       const qs = blocks.filter((b) => b.type === "queue-status").length;
       if (qs !== 1) {
-        out.push(issue("page", "queue-status", "The queue status block must appear exactly once."));
+        out.push(issue("page", "queue-status", t.layoutIssues.queueStatusOnce));
       }
       if (blocks.length > LAYOUT_LIMITS.blocksTotal) {
-        out.push(issue("page", "limit", `At most ${LAYOUT_LIMITS.blocksTotal} blocks.`));
+        out.push(issue("page", "limit", t.layoutIssues.maxBlocks(LAYOUT_LIMITS.blocksTotal)));
       }
       for (const r of REGIONS) {
         if (doc.page[r].length > LAYOUT_LIMITS.blocksPerRegion) {
           out.push(
-            issue(
-              `page.${r}`,
-              "limit",
-              `At most ${LAYOUT_LIMITS.blocksPerRegion} blocks per region.`,
-            ),
+            issue(`page.${r}`, "limit", t.layoutIssues.maxPerRegion(LAYOUT_LIMITS.blocksPerRegion)),
           );
         }
       }
       const qsBlock = blocks.find((b) => b.type === "queue-status");
       if (qsBlock?.visibleIn && qsBlock.visibleIn.length > 0) {
-        out.push(
-          issue("page", "queue-status", "The queue status block cannot be hidden in any state."),
-        );
+        out.push(issue("page", "queue-status", t.layoutIssues.queueStatusHidden));
       }
     }
   }
   if (doc.mode === "html") {
-    if (!doc.template) out.push(issue("template", "required", "HTML mode needs a template."));
+    if (!doc.template) out.push(issue("template", "required", t.layoutIssues.needsTemplate));
     else {
       for (const loc of doc.locales) {
         const html = doc.template.html[loc] ?? "";
         if (html.length > LAYOUT_LIMITS.htmlBytesPerLocale) {
-          out.push(issue(`template.html.${loc}`, "length", "HTML is larger than 48 KB."));
+          out.push(issue(`template.html.${loc}`, "length", t.layoutIssues.htmlTooLarge));
         }
         for (const slot of REQUIRED_SLOTS) {
           if (html && !html.includes(`name="${slot}"`)) {
-            out.push(
-              issue(`template.html.${loc}`, "slot", `Missing <flowgate-slot name="${slot}">.`),
-            );
+            out.push(issue(`template.html.${loc}`, "slot", t.layoutIssues.missingSlot(slot)));
           }
         }
       }
       if (doc.template.css.length > LAYOUT_LIMITS.cssBytes) {
-        out.push(issue("template.css", "length", "CSS is larger than 32 KB."));
+        out.push(issue("template.css", "length", t.layoutIssues.cssTooLarge));
       }
     }
   }

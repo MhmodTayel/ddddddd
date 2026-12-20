@@ -117,9 +117,7 @@ function RegionList({
         items={items}
         dragAndDropHooks={dragAndDropHooks}
         selectionMode="none"
-        renderEmptyState={() => (
-          <p className="p-3 text-center text-xs text-muted">Drop a block here</p>
-        )}
+        renderEmptyState={() => <p className="p-3 text-center text-xs text-muted">{L.dropBlock}</p>}
         className="flex min-h-16 flex-col gap-1.5 rounded-xl border border-dashed border-border p-1.5 data-[drop-target]:border-accent data-[drop-target]:bg-accent/5"
       >
         {(b) => (
@@ -133,7 +131,7 @@ function RegionList({
               isIconOnly
               size="sm"
               variant="ghost"
-              aria-label={`Drag ${blockLabel(b.type)}`}
+              aria-label={L.drag(blockLabel(b.type))}
             >
               <IconGrip />
             </Button>
@@ -159,7 +157,7 @@ function RegionList({
               onPress={() => onInspect(b.id)}
               aria-label={`${L.inspect}: ${blockLabel(b.type)}`}
             >
-              Edit
+              {L.edit}
             </Button>
             {b.type !== "queue-status" ? (
               <Button
@@ -221,17 +219,14 @@ export function BlocksEditor({
             <ListBoxItem
               key={b.type}
               id={b.type}
-              textValue={b.label}
+              textValue={blockLabel(b.type)}
               className="cursor-grab rounded-lg border border-border bg-surface px-3 py-1.5 text-sm outline-none hover:bg-default data-[dragging]:opacity-40 data-[focus-visible]:ring-2 data-[focus-visible]:ring-accent"
             >
-              {b.label}
+              {blockLabel(b.type)}
             </ListBoxItem>
           ))}
         </ListBox>
-        <p className="text-xs text-muted">
-          Press Enter on a block to add it, or drag it into a region. Reorder with the grip or the
-          keyboard (focus a block, Enter → drag).
-        </p>
+        <p className="text-xs text-muted">{L.paletteHelp}</p>
       </div>
       <div className="flex min-w-0 flex-col gap-4">
         <SelectField

@@ -1,5 +1,6 @@
 import { Pagination, Table } from "@heroui/react";
 import { type ReactNode, useMemo, useState } from "react";
+import { t } from "../i18n/index.ts";
 import { pageWindow, paginate, type Sort, sortRows } from "../lib/table.ts";
 
 export interface Column<T> {
@@ -115,7 +116,7 @@ export function DataTable<T>({
                   onPress={() => setPage(pg.page - 1)}
                 >
                   <Pagination.PreviousIcon />
-                  <span>Previous</span>
+                  <span>{t.common.previous}</span>
                 </Pagination.Previous>
               </Pagination.Item>
               {pageWindow(pg.page, pg.pages).map((n, i) => (
@@ -134,7 +135,7 @@ export function DataTable<T>({
                   isDisabled={pg.page === pg.pages}
                   onPress={() => setPage(pg.page + 1)}
                 >
-                  <span>Next</span>
+                  <span>{t.common.next}</span>
                   <Pagination.NextIcon />
                 </Pagination.Next>
               </Pagination.Item>

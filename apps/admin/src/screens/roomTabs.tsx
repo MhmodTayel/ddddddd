@@ -1,7 +1,7 @@
-import type { RoomDraft } from "@flowgate/protocol";
-import { Checkbox, CheckboxGroup, Disclosure } from "@heroui/react";
+import type { RedisInstanceSummary, RoomDraft } from "@flowgate/protocol";
+import { Alert, Checkbox, CheckboxGroup, Disclosure } from "@heroui/react";
 import { I18nProvider } from "react-aria-components";
-import { t } from "../i18n/index.ts";
+import { intlLocale, t } from "../i18n/index.ts";
 import { DEFAULT_TZ } from "../lib/datetime.ts";
 import { NumInput, SelectField, SwitchRow, TextAreaInput, TextInput } from "../ui/controls.tsx";
 import { DateTimeField } from "../ui/DateTimeField.tsx";
@@ -13,6 +13,10 @@ export interface TabProps {
   ro: boolean;
   isNew: boolean;
   layouts: { id: string; name: string }[];
+  /** `GET /redis-instances` (null while loading / failed). */
+  redis: RedisInstanceSummary[] | null;
+  /** The room is published and live: the Valkey instance cannot change (API 409). */
+  redisLocked: boolean;
 }
 
 const opts = <K extends string>(m: Record<K, string>) =>
@@ -51,6 +55,7 @@ export function GeneralTab({ f, set, err, ro, isNew }: TabProps) {
           onChange={(en) => set({ displayName: { ...f.displayName, en } })}
           error={err["displayName.en"]}
           isDisabled={ro}
+          dir="ltr"
         />
         <TextInput
           label={t.fields.nameAr}
@@ -66,6 +71,7 @@ export function GeneralTab({ f, set, err, ro, isNew }: TabProps) {
           onChange={(en) => setVenue({ ...venue, en })}
           error={err.venue}
           isDisabled={ro}
+          dir="ltr"
         />
         <TextInput
           label={t.fields.venueAr}
@@ -93,7 +99,7 @@ export function ScheduleTab({ f, set, err, ro }: TabProps) {
   const sc = (patch: Partial<RoomDraft["schedule"]>) =>
     set({ schedule: { ...f.schedule, ...patch } });
   return (
-    <I18nProvider locale="en-GB">
+    <I18nProvider locale={intlLocale()}>
       <div className="flex max-w-2xl flex-col gap-6">
         <SelectField
           label={t.fields.timezone}
@@ -102,7 +108,7 @@ export function ScheduleTab({ f, set, err, ro }: TabProps) {
           onChange={(timezone) => sc({ timezone })}
           isDisabled={ro}
           className="max-w-xs"
-          help="Times are entered and shown in this timezone; they are stored as UTC."
+          help={t.fields.timezoneHelp}
         />
         <DateTimeField
           label={t.fields.prequeueStartAt}
@@ -141,7 +147,7 @@ export function FlowTab({ f, set, err, ro }: TabProps) {
       onChange={(v) => set({ [k]: v ?? 0 } as Partial<RoomDraft>)}
       min={min}
       max={max}
-      error={err[k]}
+      error={err[k] ?? (k === "bucketBurstSec" ? err["bucket.capacity"] : undefined)}
       help={help}
       isDisabled={ro}
     />
@@ -149,21 +155,9 @@ export function FlowTab({ f, set, err, ro }: TabProps) {
   return (
     <div className="flex flex-col gap-6">
       <Grid>
-        {n(
-          "outflowPerMin",
-          t.fields.outflowPerMin,
-          1,
-          1_000_000,
-          "How many visitors may enter the protected site each minute.",
-        )}
-        {n("tickMs", t.fields.tickMs, 250, 5000, "How often the controller admits the next batch.")}
-        {n(
-          "bucketBurstSec",
-          t.fields.bucketBurstSec,
-          1,
-          120,
-          "Redeem bucket capacity = outflow/60 × burst.",
-        )}
+        {n("outflowPerMin", t.fields.outflowPerMin, 1, 1_000_000, t.fields.outflowHelp)}
+        {n("tickMs", t.fields.tickMs, 250, 5000, t.fields.tickHelp)}
+        {n("bucketBurstSec", t.fields.bucketBurstSec, 1, 120, t.fields.bucketHelp)}
         {n("queueNumberValiditySec", t.fields.queueNumberValiditySec, 60, 86_400)}
         {n("maxRedirects", t.fields.maxRedirects, 1, 20)}
         {n("itemTtlSec", t.fields.itemTtlSec, 30, 86_400)}
@@ -183,7 +177,7 @@ export function FlowTab({ f, set, err, ro }: TabProps) {
           onChange={(mode) => set({ session: { ...f.session, mode } })}
           isDisabled={ro}
         />
-        {n("admissionTtlSec", t.fields.admissionTtlSec, 5, 120, "At most 120 s.")}
+        {n("admissionTtlSec", t.fields.admissionTtlSec, 5, 120, t.fields.admissionHelp)}
       </Grid>
     </div>
   );
@@ -206,7 +200,7 @@ export function ProtectionTab({ f, set, err, ro }: TabProps) {
           options={opts(t.fields.failPolicies)}
           onChange={(failPolicy) => set({ failPolicy })}
           isDisabled={ro}
-          help="Active rooms should fail closed."
+          help={t.fields.failHelp}
         />
       </Grid>
       <div className="grid gap-5 rounded-2xl border border-border p-5 sm:grid-cols-2">
@@ -271,7 +265,7 @@ export function DisplayTab({ f, set, err, ro, layouts }: TabProps) {
           options={layoutOpts}
           onChange={(v) => set({ layoutId: v || null })}
           isDisabled={ro}
-          help="Design it under Layouts."
+          help={t.fields.layoutHelp}
         />
         <SelectField
           label={t.fields.defaultLocale}
@@ -339,6 +333,7 @@ export function DisplayTab({ f, set, err, ro, layouts }: TabProps) {
           onChange={(en) => setMsg({ ...msg, en })}
           error={err.message}
           isDisabled={ro}
+          dir="ltr"
           rows={2}
         />
         <TextAreaInput
@@ -381,10 +376,13 @@ function Section({
   );
 }
 
-export function AdvancedTab({ f, set, err, ro }: TabProps) {
+export function AdvancedTab({ f, set, err, ro, redis, redisLocked }: TabProps) {
   return (
     <div className="flex flex-col gap-4">
-      <Section title="Targets and redirects" defaultExpanded>
+      <Section title={t.editor.infra} defaultExpanded>
+        <RedisInstanceField f={f} set={set} err={err} ro={ro} redis={redis} locked={redisLocked} />
+      </Section>
+      <Section title={t.editor.targets} defaultExpanded>
         <div className="flex flex-col gap-5">
           <TextAreaInput
             label={t.fields.allowlist}
@@ -414,7 +412,7 @@ export function AdvancedTab({ f, set, err, ro }: TabProps) {
           />
         </div>
       </Section>
-      <Section title="No-show compensation">
+      <Section title={t.editor.noShow}>
         <div className="grid gap-5 sm:grid-cols-3">
           <SwitchRow
             label={t.fields.noShowEnabled}
@@ -445,7 +443,7 @@ export function AdvancedTab({ f, set, err, ro }: TabProps) {
           />
         </div>
       </Section>
-      <Section title="Planning and links">
+      <Section title={t.editor.planning}>
         <Grid>
           <NumInput
             label={t.fields.expectedPeak}
@@ -473,6 +471,53 @@ export function AdvancedTab({ f, set, err, ro }: TabProps) {
           />
         </Grid>
       </Section>
+    </div>
+  );
+}
+
+/** Valkey instance select: ping and room count per instance; read-only while the room is live. */
+function RedisInstanceField({
+  f,
+  set,
+  err,
+  ro,
+  redis,
+  locked,
+}: Pick<TabProps, "f" | "set" | "err" | "ro" | "redis"> & { locked: boolean }) {
+  const list = redis ?? [];
+  // The draft's instance may be missing from the list (renamed in config): keep it selectable.
+  const names = list.some((r) => r.name === f.redisInstance)
+    ? list
+    : [{ name: f.redisInstance, kind: "url" as const, roomCount: 0, pingMs: null }, ...list];
+  const current = names.find((r) => r.name === f.redisInstance);
+  return (
+    <div className="flex max-w-xl flex-col gap-3">
+      <SelectField
+        label={t.fields.redisInstance}
+        value={f.redisInstance}
+        options={names.map((r) => ({
+          id: r.name,
+          label: `${r.name} · ${t.fields.redisKind[r.kind]} · ${t.fields.redisPing(r.pingMs)} · ${t.fields.redisRooms(r.roomCount)}`,
+        }))}
+        onChange={(redisInstance) => set({ redisInstance })}
+        isDisabled={ro || locked}
+        help={t.fields.redisInstanceHelp}
+      />
+      {err.redisInstance ? <p className="text-xs text-danger">{err.redisInstance}</p> : null}
+      {redis === null ? <p className="text-xs text-muted">{t.fields.redisNone}</p> : null}
+      {current && current.pingMs === null && redis ? (
+        <p className="text-xs text-warning">
+          {current.name}: {t.fields.redisPing(null)}
+        </p>
+      ) : null}
+      {locked ? (
+        <Alert status="warning">
+          <Alert.Indicator />
+          <Alert.Content>
+            <Alert.Description>{t.fields.redisLocked}</Alert.Description>
+          </Alert.Content>
+        </Alert>
+      ) : null}
     </div>
   );
 }

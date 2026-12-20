@@ -1,19 +1,30 @@
 import { Avatar, Button, Chip } from "@heroui/react";
 import type { ReactNode } from "react";
 import { useAdmin } from "../hooks/admin.tsx";
-import { t } from "../i18n/index.ts";
+import { getLang, setLang, t } from "../i18n/index.ts";
 import { matchRoute, usePath } from "../lib/router.ts";
-import { FlowGateMark, IconAudit, IconLayouts, IconMoon, IconRooms, IconSun } from "./icons.tsx";
+import {
+  FlowGateMark,
+  IconAudit,
+  IconIntegrations,
+  IconLayouts,
+  IconMoon,
+  IconRooms,
+  IconSun,
+} from "./icons.tsx";
 
+/** Nav entries; labels are resolved at render time (the language can change). */
 const NAV = [
+  { href: "#/rooms", key: "rooms", icon: <IconRooms />, match: ["rooms", "room", "room-new"] },
+  { href: "#/layouts", key: "layouts", icon: <IconLayouts />, match: ["layouts", "layout"] },
   {
-    href: "#/rooms",
-    label: t.nav.rooms,
-    icon: <IconRooms />,
-    match: ["rooms", "room", "room-new"],
+    href: "#/integrations",
+    key: "integrations",
+    icon: <IconIntegrations />,
+    match: ["integrations", "integration"],
+    needs: "integrations.read",
   },
-  { href: "#/layouts", label: t.nav.layouts, icon: <IconLayouts />, match: ["layouts", "layout"] },
-  { href: "#/audit", label: t.nav.audit, icon: <IconAudit />, match: ["audit"] },
+  { href: "#/audit", key: "audit", icon: <IconAudit />, match: ["audit"], needs: "audit.read" },
 ] as const;
 
 const initials = (name: string) =>
@@ -27,7 +38,10 @@ const initials = (name: string) =>
 export function Shell({ children }: { children: ReactNode }) {
   const { user, mock, dark, setDark, signOut, can } = useAdmin();
   const route = matchRoute(usePath());
-  const nav = NAV.filter((n) => n.href !== "#/audit" || can("audit.read"));
+  const nav = NAV.filter((n) => !("needs" in n) || can(n.needs)).map((n) => ({
+    ...n,
+    label: t.nav[n.key],
+  }));
   return (
     <div className="flex min-h-screen">
       <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col border-e border-border bg-surface px-3 py-5 md:flex">
@@ -38,7 +52,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <span className="block text-xs text-muted">{t.console}</span>
           </span>
         </a>
-        <nav aria-label="Main" className="flex flex-col gap-1">
+        <nav aria-label={t.nav.main} className="flex flex-col gap-1">
           {nav.map((n) => {
             const active = (n.match as readonly string[]).includes(route.name);
             return (
@@ -74,7 +88,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <FlowGateMark size={26} />
             <span className="font-semibold">{t.brand}</span>
           </div>
-          <nav aria-label="Mobile" className="flex gap-1 md:hidden">
+          <nav aria-label={t.nav.mobile} className="flex gap-1 md:hidden">
             {nav.map((n) => (
               <a
                 key={n.href}
@@ -91,6 +105,14 @@ export function Shell({ children }: { children: ReactNode }) {
                 {t.common.mock}
               </Chip>
             ) : null}
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label={t.common.language}
+              onPress={() => setLang(getLang() === "ar" ? "en" : "ar")}
+            >
+              <span lang={getLang() === "ar" ? "en" : "ar"}>{t.common.switchTo}</span>
+            </Button>
             <Button
               isIconOnly
               size="sm"
