@@ -1,12 +1,37 @@
 import type { AssetKind, AssetRef } from "@flowgate/protocol";
-import { Button } from "@heroui/react";
-import { useState } from "react";
+import { Alert, Button, ProgressBar } from "@heroui/react";
+import { useEffect, useRef, useState } from "react";
 import { DropZone, FileTrigger, Text } from "react-aria-components";
-import { useAdmin, useNotify } from "../hooks/admin.tsx";
+import { AdminApiError } from "../client/problem.ts";
+import { useAdmin } from "../hooks/admin.tsx";
 import { t } from "../i18n/index.ts";
+import { checkImageFile, IMAGE_TYPES, sizeLimit, type UploadProblem } from "../lib/upload.ts";
 import { IconUpload } from "../ui/icons.tsx";
 
-/** Drop zone + file picker that uploads through `POST /assets` and reports the `AssetRef`. */
+type Problem = { message: string; file: File | null };
+
+/** User-facing message for an upload error (413 / 415 / network / cancelled / other). */
+function problemMessage(e: unknown): string {
+  const P = t.layoutEditor.uploadProblems;
+  if (e instanceof DOMException && e.name === "AbortError") return P.cancelled;
+  if (e instanceof AdminApiError) {
+    if (e.status === 413) return P.tooLarge;
+    if (e.status === 415) return P.unsupported;
+    if (e.status === 0) return P.network;
+    return e.message || P.generic;
+  }
+  return P.generic;
+}
+
+function precheckMessage(p: UploadProblem, kind: AssetKind): string {
+  const P = t.layoutEditor.uploadProblems;
+  return p === "size" ? P.size(Math.round(sizeLimit(kind) / 1024)) : P[p];
+}
+
+/**
+ * Drop zone + file picker that uploads through `POST /assets`. Shows a determinate progress bar
+ * (cancellable), checks type/size before sending, and keeps a failed file so "Try again" resends it.
+ */
 export function AssetUpload({
   label,
   kind,
@@ -19,23 +44,52 @@ export function AssetUpload({
   onChange: (a: AssetRef | undefined) => void;
 }) {
   const { client, can } = useAdmin();
-  const notify = useNotify();
-  const [busy, setBusy] = useState(false);
+  const L = t.layoutEditor;
+  const [upload, setUpload] = useState<{ name: string; pct: number } | null>(null);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const abort = useRef<AbortController | null>(null);
   const allowed = can("assets.write");
+  const busy = upload !== null;
 
-  const upload = async (files: File[]) => {
-    const file = files[0];
-    if (!file) return;
-    setBusy(true);
+  // Leaving the screen mid-upload must not call `onChange` on an unmounted editor.
+  useEffect(() => () => abort.current?.abort(), []);
+
+  const send = async (file: File) => {
+    setProblem(null);
+    const pre = checkImageFile(file, kind);
+    if (pre) return setProblem({ message: precheckMessage(pre, kind), file: null });
+    const ctl = new AbortController();
+    abort.current = ctl;
+    setUpload({ name: file.name, pct: 0 });
     try {
-      const res = await client.uploadAsset(file, kind);
-      onChange(res.asset);
+      const res = await client.uploadAsset(file, kind, {
+        signal: ctl.signal,
+        onProgress: (f) => setUpload({ name: file.name, pct: Math.round(f * 100) }),
+      });
+      if (!ctl.signal.aborted) onChange(res.asset);
     } catch (e) {
-      notify.error(e, t.layoutEditor.uploadFailed);
+      const cancelled = e instanceof DOMException && e.name === "AbortError";
+      if (!cancelled || !ctl.signal.aborted) {
+        setProblem({ message: problemMessage(e), file: cancelled ? null : file });
+      }
     } finally {
-      setBusy(false);
+      setUpload(null);
+      abort.current = null;
     }
   };
+
+  const pick = (list: FileList | null) => {
+    const f = list?.[0];
+    if (f) void send(f);
+  };
+
+  const picker = (variant: "ghost" | "outline", text: string) => (
+    <FileTrigger acceptedFileTypes={[...IMAGE_TYPES]} onSelect={pick}>
+      <Button size="sm" variant={variant} isDisabled={!allowed || busy}>
+        {text}
+      </Button>
+    </FileTrigger>
+  );
 
   return (
     <div className="flex flex-col gap-1.5">
@@ -45,10 +99,8 @@ export function AssetUpload({
         aria-label={label}
         className="flex min-h-20 items-center gap-3 rounded-xl border border-dashed border-border bg-surface px-3 py-2 text-sm data-[drop-target]:border-accent data-[drop-target]:bg-accent/10"
         onDrop={async (e) => {
-          const files = await Promise.all(
-            e.items.flatMap((i) => (i.kind === "file" ? [i.getFile()] : [])),
-          );
-          void upload(files);
+          const file = await e.items.find((i) => i.kind === "file")?.getFile();
+          if (file) void send(file);
         }}
       >
         {value ? (
@@ -62,51 +114,70 @@ export function AssetUpload({
             <IconUpload />
           </span>
         )}
-        <Text slot="label" className="flex-1 text-muted">
-          {busy
-            ? t.layoutEditor.uploading
-            : value
+        {upload ? (
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <ProgressBar
+              aria-label={L.uploadingPct(upload.name, upload.pct)}
+              value={upload.pct}
+              size="sm"
+            >
+              <ProgressBar.Track>
+                <ProgressBar.Fill />
+              </ProgressBar.Track>
+            </ProgressBar>
+            <span className="truncate text-xs text-muted" aria-live="polite">
+              <bdi>{L.uploadingPct(upload.name, upload.pct)}</bdi>
+            </span>
+          </div>
+        ) : (
+          <Text slot="label" className="flex-1 text-muted">
+            {value
               ? `${value.width}×${value.height} · ${value.mime.replace("image/", "")}`
-              : t.layoutEditor.dropHere}{" "}
-          {!value && !busy ? (
-            <FileTrigger
-              acceptedFileTypes={[
-                "image/png",
-                "image/jpeg",
-                "image/webp",
-                "image/avif",
-                "image/svg+xml",
-              ]}
-              onSelect={(list) => void upload(list ? [...list] : [])}
-            >
-              <Button size="sm" variant="ghost" isDisabled={!allowed}>
-                {t.layoutEditor.browse}
-              </Button>
-            </FileTrigger>
-          ) : null}
-        </Text>
-        {value ? (
+              : L.dropHere}{" "}
+            {!value ? picker("ghost", L.browse) : null}
+          </Text>
+        )}
+        {upload ? (
+          <Button size="sm" variant="ghost" onPress={() => abort.current?.abort()}>
+            {L.uploadCancel}
+          </Button>
+        ) : value ? (
           <div className="flex gap-1">
-            <FileTrigger
-              acceptedFileTypes={[
-                "image/png",
-                "image/jpeg",
-                "image/webp",
-                "image/avif",
-                "image/svg+xml",
-              ]}
-              onSelect={(list) => void upload(list ? [...list] : [])}
+            {picker("outline", L.uploadReplace)}
+            <Button
+              size="sm"
+              variant="ghost"
+              isDisabled={!allowed}
+              onPress={() => onChange(undefined)}
             >
-              <Button size="sm" variant="outline" isDisabled={!allowed}>
-                {t.layoutEditor.browse}
-              </Button>
-            </FileTrigger>
-            <Button size="sm" variant="ghost" onPress={() => onChange(undefined)}>
-              {t.layoutEditor.remove}
+              {L.remove}
             </Button>
           </div>
         ) : null}
       </DropZone>
+      {problem ? (
+        <Alert status="danger">
+          <Alert.Indicator />
+          <Alert.Content>
+            <Alert.Title>{L.uploadFailed}</Alert.Title>
+            <p className="text-sm">{problem.message}</p>
+            <div className="mt-2 flex gap-2">
+              {problem.file ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onPress={() => problem.file && void send(problem.file)}
+                >
+                  {L.uploadRetry}
+                </Button>
+              ) : null}
+              <Button size="sm" variant="ghost" onPress={() => setProblem(null)}>
+                {L.uploadDismiss}
+              </Button>
+            </div>
+          </Alert.Content>
+        </Alert>
+      ) : null}
     </div>
   );
 }

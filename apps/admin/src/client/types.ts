@@ -52,6 +52,12 @@ export interface ListRoomsQuery {
   status?: RoomStatus;
   q?: string;
   cursor?: string;
+  /** Published rooms with no CAPTCHA site key (review #109). */
+  missingCaptchaKey?: boolean;
+}
+export interface UploadOptions {
+  onProgress?: (fraction: number) => void;
+  signal?: AbortSignal;
 }
 export interface AuditQuery {
   entity?: string;
@@ -87,7 +93,8 @@ export interface AdminClient {
   listLayoutVersions(id: string): Promise<LayoutVersionSummary[]>;
   rollbackLayout(id: string, version: number): Promise<PublishLayoutResponse>;
 
-  uploadAsset(file: File, kind: AssetKind): Promise<AssetUploadResponse>;
+  /** `onProgress` gets 0..1 while the file is sent; `signal` cancels the upload. */
+  uploadAsset(file: File, kind: AssetKind, opts?: UploadOptions): Promise<AssetUploadResponse>;
   listAudit(q?: AuditQuery): Promise<Page<AuditEntry>>;
 
   listRedisInstances(): Promise<RedisInstanceSummary[]>;
@@ -112,9 +119,9 @@ export interface AdminClient {
   /** `roomId` set = that room's rules plus the tenant-wide ones. */
   listAccessRules(roomId?: string): Promise<AccessRuleRecord[]>;
   createAccessRule(input: AccessRuleInput): Promise<AccessRuleRecord>;
-  /** No `If-Match`: the rules API has no revision (last write wins; see `AccessRules.tsx`). */
-  updateAccessRule(id: string, input: AccessRuleInput): Promise<AccessRuleRecord>;
-  deleteAccessRule(id: string): Promise<void>;
+  /** `revision` is sent as `If-Match: "<revision>"` (428 without, 409 when stale), review #107. */
+  updateAccessRule(id: string, input: AccessRuleInput, revision: number): Promise<AccessRuleRecord>;
+  deleteAccessRule(id: string, revision: number): Promise<void>;
   getAbuse(roomId: string, range: { from?: string; to?: string }): Promise<AbuseReport>;
 
   // ----- wave 6 -----

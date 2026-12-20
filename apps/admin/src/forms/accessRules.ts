@@ -249,6 +249,18 @@ export const recordInput = (r: AccessRuleRecord): AccessRuleInput => ({
 export const sameRuleContent = (a: AccessRuleRecord, b: AccessRuleRecord): boolean =>
   JSON.stringify(recordInput(a)) === JSON.stringify(recordInput(b));
 
+/** Editable fields whose value differs between two records (the "compare" list on a 409). */
+export function changedRuleFields(
+  a: AccessRuleRecord,
+  b: AccessRuleRecord,
+): (keyof AccessRuleInput)[] {
+  const x = recordInput(a);
+  const y = recordInput(b);
+  return (Object.keys(x) as (keyof AccessRuleInput)[]).filter(
+    (k) => JSON.stringify(x[k]) !== JSON.stringify(y[k]),
+  );
+}
+
 export const isExpired = (r: Pick<AccessRuleInput, "expiresAt">, nowMs = Date.now()): boolean =>
   r.expiresAt !== null && Date.parse(r.expiresAt) <= nowMs;
 

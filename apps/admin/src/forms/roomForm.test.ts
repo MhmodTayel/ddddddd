@@ -148,7 +148,7 @@ describe("wave-4 rules", () => {
   });
 });
 
-import { tabForPath } from "./roomTabs.ts";
+import { tabForIssue, tabForPath } from "./roomTabs.ts";
 
 describe("tabForPath", () => {
   it("maps validation paths to tabs", () => {
@@ -410,5 +410,15 @@ describe("wave 6 in the publish diff and patch", () => {
     expect(buildPatch(a, { ...a, notify: { enabled: false, leadSec: 5 } })).toEqual({
       notify: { enabled: false, leadSec: 5 },
     });
+  });
+});
+
+describe("tabForIssue (review #130)", () => {
+  it("routes path-less access.* issues to the invites tab and others by path", () => {
+    expect(tabForIssue({ path: "", code: "access.noLists" })).toBe("invites");
+    expect(tabForIssue({ path: "schedule.startAt", code: "range" })).toBe("schedule");
+    expect(tabForIssue({ path: "", code: "config" })).toBe("advanced");
+    expect(tabForIssue({ path: "concurrencyCap", code: "concurrencyCap.sliding" })).toBe("flow");
+    expect(tabForIssue({ path: "notify.enabled", code: "notify.identity" })).toBe("protection");
   });
 });

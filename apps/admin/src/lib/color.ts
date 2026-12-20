@@ -49,3 +49,17 @@ export function contrastLevel(ratio: number | null): ContrastLevel {
   if (ratio < 4.5) return "warn";
   return "ok";
 }
+
+/** Linear mix of two `#rrggbb` colours (`t` = 0 → a, 1 → b). */
+export function mixHex(a: string, b: string, t: number): string {
+  const pa = toHex(a) ?? "#000000";
+  const pb = toHex(b) ?? "#000000";
+  const ch = (h: string, i: number) => Number.parseInt(h.slice(1 + i * 2, 3 + i * 2), 16);
+  return `#${[0, 1, 2]
+    .map((i) =>
+      Math.round(ch(pa, i) + (ch(pb, i) - ch(pa, i)) * t)
+        .toString(16)
+        .padStart(2, "0"),
+    )
+    .join("")}`;
+}

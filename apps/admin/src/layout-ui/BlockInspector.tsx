@@ -214,6 +214,11 @@ function Fields({ b, onChange }: { b: LayoutBlock; onChange: (b: LayoutBlock) =>
             value={b.title}
             onChange={(title) => onChange({ ...b, title })}
           />
+          {b.assets.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-border p-3 text-sm text-muted">
+              {t.layoutEditor.logoStripEmpty}
+            </p>
+          ) : null}
           {b.assets.map((a, i) => (
             <AssetUpload
               key={a.id}

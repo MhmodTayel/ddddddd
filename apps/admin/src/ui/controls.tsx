@@ -227,10 +227,12 @@ export function ConfirmDialog({
   status = "accent",
   isPending,
   isDisabled,
+  cancelLabel,
 }: {
   isOpen: boolean;
   onOpenChange: (o: boolean) => void;
   title: string;
+  cancelLabel?: string;
   children: ReactNode;
   confirmLabel: string;
   onConfirm: () => void | Promise<void>;
@@ -251,7 +253,7 @@ export function ConfirmDialog({
             <AlertDialog.Body>{children}</AlertDialog.Body>
             <AlertDialog.Footer>
               <Button slot="close" variant="tertiary">
-                {t.common.cancel}
+                {cancelLabel ?? t.common.cancel}
               </Button>
               <Button
                 variant={status === "danger" ? "danger" : "primary"}

@@ -54,7 +54,7 @@ import {
   type RepublishListener,
   republishes,
 } from "./republish.ts";
-import type { AdminClient, AuditQuery, ListRoomsQuery } from "./types.ts";
+import type { AdminClient, AuditQuery, ListRoomsQuery, UploadOptions } from "./types.ts";
 
 export interface HttpClientOptions {
   /** Origin of the admin API, e.g. `http://localhost:3300` ("" = same origin). */
@@ -65,6 +65,9 @@ export interface HttpClientOptions {
   onUnauthenticated?: () => void;
   fetch?: typeof fetch;
 }
+
+/** Thrown when an upload is cancelled through its `AbortSignal`. */
+const abortError = () => new DOMException("Upload cancelled", "AbortError");
 
 function tryJson(text: string): unknown {
   try {
@@ -99,6 +102,7 @@ export class HttpAdminClient implements AdminClient {
       form?: FormData;
       /** Return the raw body text (CSV downloads). */
       text?: boolean;
+      signal?: AbortSignal;
     } = {},
   ): Promise<T> {
     const headers: Record<string, string> = {
@@ -119,8 +123,10 @@ export class HttpAdminClient implements AdminClient {
         method,
         headers,
         body,
+        signal: opts.signal,
       });
     } catch {
+      if (opts.signal?.aborted) throw abortError();
       throw new AdminApiError(0, "INTERNAL", "Network error: the admin API is unreachable");
     }
     const ct = res.headers.get("content-type");
@@ -158,7 +164,14 @@ export class HttpAdminClient implements AdminClient {
   me = () => this.get<AdminUser>("/me");
 
   listRooms = (q: ListRoomsQuery = {}) =>
-    this.get<Page<RoomSummary>>(`/rooms${qs({ status: q.status, q: q.q, cursor: q.cursor })}`);
+    this.get<Page<RoomSummary>>(
+      `/rooms${qs({
+        status: q.status,
+        q: q.q,
+        cursor: q.cursor,
+        missingCaptchaKey: q.missingCaptchaKey ? "true" : undefined,
+      })}`,
+    );
   createRoom = (draft: RoomDraft) => this.req<RoomDetail>("POST", "/rooms", { body: draft });
   getRoom = (id: string) => this.get<RoomDetail>(`/rooms/${this.enc(id)}`);
   patchRoom = (id: string, patch: Partial<RoomDraft>, revision: number) =>
@@ -203,11 +216,43 @@ export class HttpAdminClient implements AdminClient {
   rollbackLayout = (id: string, version: number) =>
     this.req<PublishLayoutResponse>("POST", `/layouts/${this.enc(id)}/rollback/${version}`);
 
-  uploadAsset(file: File, kind: AssetKind): Promise<AssetUploadResponse> {
+  uploadAsset(file: File, kind: AssetKind, opts: UploadOptions = {}): Promise<AssetUploadResponse> {
     const form = new FormData();
     form.set("kind", kind);
     form.set("file", file);
-    return this.req<AssetUploadResponse>("POST", "/assets", { form });
+    // `fetch` cannot report upload progress: use XHR when the caller wants it (browsers only).
+    if (opts.onProgress && typeof XMLHttpRequest !== "undefined" && !this.opts.fetch) {
+      return this.xhrUpload(form, opts);
+    }
+    if (opts.signal?.aborted) return Promise.reject(abortError());
+    return this.req<AssetUploadResponse>("POST", "/assets", { form, signal: opts.signal });
+  }
+
+  private async xhrUpload(form: FormData, opts: UploadOptions): Promise<AssetUploadResponse> {
+    const token = await this.opts.getToken();
+    return new Promise<AssetUploadResponse>((resolve, reject) => {
+      const x = new XMLHttpRequest();
+      x.open("POST", `${this.opts.baseUrl}${ADMIN_BASE_PATH}/assets`);
+      x.setRequestHeader("accept", "application/json");
+      if (token) x.setRequestHeader("authorization", `Bearer ${token}`);
+      x.upload.onprogress = (e) => {
+        if (e.lengthComputable && e.total > 0) opts.onProgress?.(e.loaded / e.total);
+      };
+      x.onerror = () =>
+        reject(new AdminApiError(0, "INTERNAL", "Network error: the admin API is unreachable"));
+      x.onabort = () => reject(abortError());
+      x.onload = () => {
+        const body = tryJson(x.responseText);
+        if (x.status >= 200 && x.status < 300) {
+          opts.onProgress?.(1);
+          return resolve(body as AssetUploadResponse);
+        }
+        if (x.status === 401) this.opts.onUnauthenticated?.();
+        reject(parseProblem(x.status, x.getResponseHeader("content-type"), body));
+      };
+      opts.signal?.addEventListener("abort", () => x.abort(), { once: true });
+      x.send(form);
+    });
   }
   listAudit = (q: AuditQuery = {}) =>
     this.get<Page<AuditEntry>>(
@@ -243,10 +288,15 @@ export class HttpAdminClient implements AdminClient {
     this.get<AccessRuleRecord[]>(`/access-rules${qs({ roomId })}`);
   createAccessRule = (input: AccessRuleInput) =>
     this.req<AccessRuleRecord>("POST", "/access-rules", { body: input });
-  updateAccessRule = (id: string, input: AccessRuleInput) =>
-    this.req<AccessRuleRecord>("PUT", `/access-rules/${this.enc(id)}`, { body: input });
-  async deleteAccessRule(id: string): Promise<void> {
-    await this.req<unknown>("DELETE", `/access-rules/${this.enc(id)}`);
+  updateAccessRule = (id: string, input: AccessRuleInput, revision: number) =>
+    this.req<AccessRuleRecord>("PUT", `/access-rules/${this.enc(id)}`, {
+      body: input,
+      headers: { "if-match": `"${revision}"` },
+    });
+  async deleteAccessRule(id: string, revision: number): Promise<void> {
+    await this.req<unknown>("DELETE", `/access-rules/${this.enc(id)}`, {
+      headers: { "if-match": `"${revision}"` },
+    });
   }
   getAbuse = (roomId: string, range: { from?: string; to?: string } = {}) =>
     this.get<AbuseReport>(

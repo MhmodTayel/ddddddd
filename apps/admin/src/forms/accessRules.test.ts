@@ -2,6 +2,7 @@ import type { AccessRuleRecord } from "@flowgate/protocol";
 import { describe, expect, it } from "vitest";
 import {
   blankRuleForm,
+  changedRuleFields,
   conditionEntries,
   hasChallengeRule,
   isIPv4,
@@ -189,6 +190,7 @@ describe("parseRuleForm", () => {
 
 const rec = (over: Partial<AccessRuleRecord> = {}): AccessRuleRecord => ({
   id: "1",
+  revision: 1,
   roomId: null,
   priority: 10,
   action: "block",
@@ -215,6 +217,11 @@ describe("rule helpers", () => {
     expect(sameRuleContent(rec(), rec({ recentHits: 99 }))).toBe(true);
     expect(sameRuleContent(rec(), rec({ note: "changed" }))).toBe(false);
     expect(sameRuleContent(rec(), rec({ conditions: { cidrs: ["5.5.5.5/32"] } }))).toBe(false);
+  });
+  it("lists the fields that differ between two versions of a rule", () => {
+    expect(changedRuleFields(rec(), rec({ revision: 2, recentHits: 5 }))).toEqual([]);
+    expect(changedRuleFields(rec(), rec({ note: "x", priority: 3 }))).toEqual(["priority", "note"]);
+    expect(changedRuleFields(rec(), rec({ conditions: { asns: [1] } }))).toEqual(["conditions"]);
   });
   it("warns about challenge rules on a room without a CAPTCHA site key (#85)", () => {
     const rules = [rec({ action: "challenge", roomId: "r1" })];

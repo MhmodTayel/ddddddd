@@ -14,9 +14,27 @@ export function navigate(...parts: string[]): void {
   location.hash = toHash(...parts);
 }
 
+/**
+ * Navigation guard (unsaved edits). Called with the new hash before the router re-renders; it
+ * returns false to veto (it is then responsible for putting the URL back). The router's own
+ * listener runs first, so the guard cannot live in a separate `hashchange` listener.
+ */
+export type NavGuard = (nextHash: string) => boolean;
+let navGuard: NavGuard | null = null;
+export function setNavGuard(g: NavGuard | null): () => void {
+  navGuard = g;
+  return () => {
+    if (navGuard === g) navGuard = null;
+  };
+}
+
 const subscribe = (cb: () => void) => {
-  window.addEventListener("hashchange", cb);
-  return () => window.removeEventListener("hashchange", cb);
+  const onChange = () => {
+    if (navGuard && !navGuard(location.hash)) return;
+    cb();
+  };
+  window.addEventListener("hashchange", onChange);
+  return () => window.removeEventListener("hashchange", onChange);
 };
 
 export function usePath(): string[] {

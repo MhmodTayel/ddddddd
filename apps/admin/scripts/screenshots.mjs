@@ -125,7 +125,7 @@ p = await open("#/layouts/layout-derby-night", { width: 1680, height: 1000 });
 await p.getByText("Live preview").waitFor();
 await previewReady(p);
 await shot(p, "10-theme-editor-preview");
-await p.getByText("AR", { exact: true }).click();
+await p.getByText("AR · RTL", { exact: true }).click();
 await p.waitForTimeout(2500);
 await p.getByText("Dark", { exact: true }).last().click();
 await p.waitForTimeout(1200);
@@ -576,6 +576,85 @@ for (const lang of ["en", "ar"]) {
   await p.getByRole("alert").first().waitFor();
   await p.waitForTimeout(500);
   await shot(p, `52-republish-warning-${lang}`);
+  await p.context().close();
+}
+
+// Wave 7: theme designer polish (contrast checker, devices, undo, move buttons, upload errors, leave guard).
+const W7 = {
+  en: {
+    secondary: "Secondary text",
+    contrast: "Contrast checker (WCAG AA)",
+    tablet: "Tablet",
+    desktop: "Desktop",
+    structure: "Page structure",
+    undo: "Undo (Ctrl+Z)",
+    leave: "Leave without saving?",
+    failed: "Upload failed",
+    rtl: "AR · RTL",
+    logo: "Logo",
+  },
+  ar: {
+    secondary: "النص الثانوي",
+    contrast: "فاحص التباين (WCAG AA)",
+    tablet: "جهاز لوحي",
+    desktop: "حاسوب",
+    structure: "بنية الصفحة",
+    undo: "تراجع (Ctrl+Z)",
+    leave: "المغادرة دون حفظ؟",
+    failed: "فشل الرفع",
+    rtl: "AR · RTL",
+    logo: "الشعار",
+  },
+};
+for (const lang of ["en", "ar"]) {
+  const L = W7[lang];
+  p = await open("#/layouts/layout-derby-night", { width: 1680, height: 1100, lang });
+  await p.getByText(L.contrast).waitFor();
+  // a failing pair: secondary text #cccccc on the light background
+  await p
+    .getByRole("button", { name: new RegExp(`${L.secondary}: #`) })
+    .first()
+    .click();
+  await p.getByRole("textbox", { name: /hex/ }).fill("#cccccc");
+  await p.keyboard.press("Enter");
+  await p.keyboard.press("Escape");
+  await p.waitForTimeout(400);
+  await p.getByText(L.contrast).scrollIntoViewIfNeeded();
+  await previewReady(p);
+  await shot(p, `53-contrast-checker-${lang}`);
+  await p
+    .getByRole("radio", { name: new RegExp(L.tablet) })
+    .click()
+    .catch(() => {});
+  await p.waitForTimeout(800);
+  await shot(p, `54-preview-tablet-${lang}`);
+  // upload error: a PDF is refused before it is sent
+  await p
+    .locator("input[type=file]")
+    .first()
+    .setInputFiles({
+      name: "logo.pdf",
+      mimeType: "application/pdf",
+      buffer: Buffer.from("%PDF-1.4"),
+    });
+  await p.getByText(L.failed).first().waitFor();
+  await p.getByText(L.failed).first().scrollIntoViewIfNeeded();
+  await p.waitForTimeout(300);
+  await shot(p, `55-upload-error-${lang}`);
+  // unsaved-changes guard
+  await p.evaluate(() => {
+    location.hash = "#/rooms";
+  });
+  await p.getByText(L.leave).waitFor();
+  await p.waitForTimeout(400);
+  await shot(p, `56-leave-guard-${lang}`);
+  await p.context().close();
+
+  p = await open("#/layouts/layout-concert-hall", { width: 1680, height: 1000, lang });
+  await p.getByRole("tab", { name: L.structure }).click();
+  await previewReady(p);
+  await p.waitForTimeout(500);
+  await shot(p, `57-blocks-move-buttons-${lang}`);
   await p.context().close();
 }
 

@@ -57,3 +57,22 @@ export function previewUrl(
 export function targetOrigin(url: string): string {
   return new URL(url).origin;
 }
+
+export type Device = "mobile" | "tablet" | "desktop";
+export const DEVICES: readonly Device[] = ["mobile", "tablet", "desktop"];
+
+/** Logical viewport of each device in the preview frame (px). */
+export const DEVICE_VIEWPORT: Record<Device, { width: number; height: number }> = {
+  mobile: { width: 390, height: 720 },
+  tablet: { width: 768, height: 920 },
+  desktop: { width: 1280, height: 800 },
+};
+
+/** CSS scale that fits the device viewport into `available` px (never enlarges, never below 25 %). */
+export function previewScale(available: number, device: Device): number {
+  if (!(available > 0)) return 1;
+  return Math.min(1, Math.max(0.25, available / DEVICE_VIEWPORT[device].width));
+}
+
+/** Text direction of a preview language: what the RTL/LTR toggle switches. */
+export const previewDir = (lang: "en" | "ar"): "ltr" | "rtl" => (lang === "ar" ? "rtl" : "ltr");
