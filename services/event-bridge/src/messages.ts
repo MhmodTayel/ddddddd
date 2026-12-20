@@ -4,6 +4,7 @@ import type {
   EventSoldOutEvent,
   OrderCompletedEvent,
 } from "@flowgate/protocol";
+import { QID_PATTERN } from "@flowgate/protocol";
 
 export const ROUTING_KEYS = [
   "tazkarti.order.completed",
@@ -20,7 +21,7 @@ const str = (v: unknown, max = 256): v is string =>
   typeof v === "string" && v.length > 0 && v.length <= max;
 const optStr = (v: unknown, max = 256): boolean => v === undefined || str(v, max);
 const ROOM_ID = /^[a-z0-9][a-z0-9-]{1,62}$/;
-const QID = /^[A-Za-z0-9_-]{16,64}$/;
+const QID = QID_PATTERN;
 
 function parseOrderCompleted(id: string, at: string, d: Record<string, unknown>): ParseResult {
   if (!str(d.orderId)) return bad("data.orderId required");

@@ -2,6 +2,7 @@ import {
   type AdmissionReason,
   HEADERS,
   type IntegrationConfigSnapshot,
+  QID_PATTERN,
   type TryPassRequest,
 } from "@flowgate/protocol";
 import type { ConnectorSecret } from "@flowgate/protocol/node";
@@ -86,12 +87,8 @@ export interface ConnectorContext {
 
 export type ResponseHeaders = Record<string, string>;
 
-/**
- * Queue ids the downstream event-bridge accepts (`flowgateQid` in `order.completed` /
- * `order.abandoned`). Keep in sync with `QID` in `services/event-bridge/src/messages.ts`
- * (a connector-core test enforces it). Pseudo qids such as `"timeout"` do not match.
- */
-export const QID_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
+/** Re-exported from the protocol contract (shared with the event-bridge). */
+export { QID_PATTERN };
 
 /** True when `qid` is a real queue id (see {@link QID_PATTERN}). */
 export const isRealQid = (qid: string): boolean => QID_PATTERN.test(qid);

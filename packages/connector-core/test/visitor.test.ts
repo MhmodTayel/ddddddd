@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
 import type { IntegrationConfigSnapshot } from "@flowgate/protocol";
+import { QID_PATTERN as PROTOCOL_QID_PATTERN } from "@flowgate/protocol";
 import { describe, expect, it } from "vitest";
 import {
   type ConnectorContext,
@@ -34,13 +34,8 @@ const nav = (url: string): ConnectorRequest => ({
 });
 
 describe("QID pattern", () => {
-  it("matches the event-bridge's QID regex", () => {
-    const src = readFileSync(
-      new URL("../../../services/event-bridge/src/messages.ts", import.meta.url),
-      "utf8",
-    );
-    const m = /const QID = (\/.*\/);/.exec(src);
-    expect(m?.[1]).toBe(String(QID_PATTERN));
+  it("is the protocol contract's pattern (shared with the event-bridge)", () => {
+    expect(QID_PATTERN).toBe(PROTOCOL_QID_PATTERN);
   });
   it("accepts real queue ids and rejects pseudo ones", () => {
     expect(isRealQid("Q7mK2xT9bVwL4nR8sD1fGh")).toBe(true);

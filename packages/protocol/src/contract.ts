@@ -355,6 +355,13 @@ export interface EventEnvelope<T extends string, D> {
   at: string;
   data: D;
 }
+/**
+ * Format of a real queue id in events and connector accessors (`flowgateQid`, `FlowGateVisitor.qid`).
+ * Issued qids are 22-char base64url; the range leaves room for format changes. Pseudo qids in
+ * sessions (e.g. `"timeout"` after a safety-net timeout) never match (review #137).
+ */
+export const QID_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
+
 /** Consumed, routing key `tazkarti.order.completed`. One of qid / userId identifies the visitor. */
 export type OrderCompletedEvent = EventEnvelope<
   "tazkarti.order.completed",
