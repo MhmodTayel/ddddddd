@@ -137,6 +137,8 @@ export interface RoomInfo {
   captcha: { provider: "turnstile"; siteKey: string } | null;
   /** queueNumberValiditySec: how long an eligible visitor has to redeem. */
   bookingWindowSec: number;
+  /** false = do not show the number of people ahead (progress and ETA only). */
+  showUsersAhead: boolean;
   configVersion: number;
 }
 
@@ -235,6 +237,8 @@ export interface RoomConfigSnapshot {
   targetAllowlist: string[];
   afterRedirectUrl: string | null;
   usersAheadCap: number | null;
+  /** false = the page never shows a number of people ahead (progress and ETA only). */
+  showUsersAhead: boolean;
   pollAfterSec: number;
   noShow: { enabled: boolean; alpha: number; beta: number };
   layoutRef: string | null; // "{layoutId}@{version}"

@@ -1,0 +1,24 @@
+{
+  "name": "@flowgate/db",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json",
+    "migrate": "tsx scripts/migrate.ts",
+    "seed:dev": "tsx scripts/seed-dev.ts"
+  },
+  "dependencies": {
+    "@flowgate/protocol": "workspace:*",
+    "@flowgate/redis-scripts": "workspace:*",
+    "ioredis": "6.2.0",
+    "pg": "8.16.3"
+  },
+  "devDependencies": {
+    "@types/pg": "8.15.5"
+  }
+}
