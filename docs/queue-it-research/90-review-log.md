@@ -204,3 +204,20 @@ integration test against the real layout-service, Valkey, PostgreSQL and S3).
 | 53 | Layout publish is not atomic with S3 (orphan object possible after a commit failure) | minor | Accepted: objects are immutable and unreferenced orphans are harmless; add a sweeper later |
 | 54 | `LayoutValidationResult.doc` is returned when the document parses but `ok` is false | note | Accepted: callers must check `ok` (the admin API does) |
 | 55 | SVG `<style>` blocks are dropped, so class-coloured SVG logos lose their colours | note | Accepted for safety; documented for designers |
+
+## Wave 3 review: deployment and CI (architect) — 2026-12-20
+
+Merged Dockerfiles, Helm chart, platform examples, Cloudflare Terraform and GitHub Actions. Verified locally:
+images build and run read-only with all capabilities dropped; `helm lint`/`template` and kubeconform pass;
+Terraform validates. Nothing was applied to a real cluster, Cloudflare zone or Vault.
+
+| # | Finding | Severity | Resolution |
+|---|---------|----------|------------|
+| 56 | admin-api had no production bundle; the image build read the `sharp` version from the wrong package | major | **Fixed**: `build` script (NestJS optional modules external), bundler `--copy` for migrations and preset assets, Dockerfile copies `presets/`. Image verified read-only: health, presets, layout from preset, image upload through `sharp` |
+| 57 | Chart lacked `ADMIN_ALLOWED_LINK_HOSTS`, `ADMIN_TENANT_ID`, `PRESET_ASSETS_DIR` | minor | **Fixed** in `values.yaml` |
+| 58 | Services do not support Valkey Sentinel (single `REDIS_URL`) | **blocker for HA** | Open: wave 4 must add ioredis `sentinels` config to front-api, controller and admin-api; blocks spike 4 (failover drill) |
+| 59 | No room → Valkey instance routing (same as #51) | major before multi-instance | Open (wave 4) |
+| 60 | Front API exposes no `/metrics` | major for ops | Open (wave 4): Prometheus metrics for RPS, latency, Lua errors, fail-closed responses |
+| 61 | `helm upgrade` resets HPA `minReplicas` raised by the pre-scale job | operational | Documented: deploy freeze during on-sales (`infra/README.md` §3) |
+| 62 | Node images are ~330 MB (base image) | minor | Accepted; distroless base can be evaluated later |
+| 63 | Example Valkey chart uses Bitnami images (licence-restricted since 2025) | platform | Open for the platform team: mirror or use an operator |

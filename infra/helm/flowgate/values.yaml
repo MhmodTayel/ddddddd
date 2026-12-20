@@ -110,6 +110,9 @@ adminApi:
     ADMIN_OIDC_AUDIENCE: flowgate-admin
     ADMIN_OIDC_ROLES_CLAIM: roles
     ADMIN_CORS_ORIGINS: https://flowgate-admin.tazkarti.internal
+    ADMIN_ALLOWED_LINK_HOSTS: tazkarti.com,www.tazkarti.com
+    ADMIN_TENANT_ID: tazkarti
+    PRESET_ASSETS_DIR: /app/presets/
     S3_ENDPOINT: http://minio.minio.svc.cluster.local:9000
     S3_REGION: us-east-1
     S3_BUCKET: flowgate-assets

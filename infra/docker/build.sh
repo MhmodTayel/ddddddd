@@ -35,7 +35,7 @@ docker build $EXTRA -f infra/docker/static-nginx.Dockerfile --build-arg APP_DIR=
 
 if [ -d services/admin-api ]; then
   # sharp is a native module (image processing for uploads): external in the bundle, installed here.
-  node_svc admin-api services/admin-api 8090 ADMIN_PORT /healthz --build-arg NATIVE_DEPS="sharp@$(node -p "require('./services/admin-api/package.json').dependencies.sharp.replace(/^[^0-9]*/,'')")"
+  node_svc admin-api services/admin-api 8090 ADMIN_PORT /healthz --build-arg NATIVE_DEPS="sharp@$(node -p "require('./packages/layout-service/package.json').dependencies.sharp.replace(/^[^0-9]*/,'')")"
 else echo "skip admin-api: services/admin-api not present"; fi
 
 if [ -d apps/admin ]; then

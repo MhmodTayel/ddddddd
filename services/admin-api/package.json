@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "tsx watch src/main.ts",
     "start": "tsx src/main.ts",
+    "build": "node ../../scripts/bundle.mjs src/main.ts --lua --external=@fastify/static,@fastify/view,@nestjs/microservices,@nestjs/microservices/microservices-module,@nestjs/platform-express,@nestjs/websockets/socket-module,class-transformer,class-validator --copy=packages/db/migrations:migrations --copy=packages/layout-presets/assets:presets",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json"
   },

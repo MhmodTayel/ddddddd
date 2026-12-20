@@ -29,7 +29,7 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store --mount=type=secret,id=ca,requ
  && pnpm --dir "${SERVICE_DIR}" run build \
  && mkdir -p /out/dist \
  && cp "${SERVICE_DIR}/dist/${ENTRY}" /out/dist/main.mjs \
- && for d in lua migrations; do [ -d "${SERVICE_DIR}/$d" ] && cp -r "${SERVICE_DIR}/$d" /out/$d || true; done
+ && for d in lua migrations presets; do [ -d "${SERVICE_DIR}/$d" ] && cp -r "${SERVICE_DIR}/$d" /out/$d || true; done
 
 # Native modules that cannot be bundled: installed alone into /native/node_modules.
 FROM ${NODE_IMAGE} AS native

@@ -9,3 +9,5 @@ coverage/
 .turbo/
 .claude/worktrees/
 services/*/lua/
+services/*/migrations/
+services/*/presets/
