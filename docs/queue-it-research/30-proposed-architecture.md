@@ -1,6 +1,6 @@
 # 30 — Proposed Architecture: Tazkarti Virtual Waiting Room ("TWR")
 
-> **Revision 2.** This revision includes the fixes from the independent architecture review (see [90-review-log](90-review-log.md)).
+> **Revision 3.** Revision 2 included the fixes from the independent architecture review (see [90-review-log](90-review-log.md)). Revision 3 applies your decisions D1–D14 (doc 70 §1): on-premises Huawei DC on Kubernetes, Cloudflare at the edge, self-run Valkey + Sentinel, app-middleware connector, and native mobile queue screens (ADR-0015, ADR-0016).
 >
 > **Status: PROPOSED, NOT APPROVED.** This is the first proposal for discussion. Decisions that need your input are marked **🔶 DECISION**. Each significant choice has an ADR in [adr/](adr/README.md).
 > Working name: **TWR** (Tazkarti Waiting Room). Rename freely.
@@ -60,10 +60,10 @@ It improves on Queue-it where the evidence shows weaknesses:
 flowchart TB
   subgraph Clients
     WB[Web browser]
-    MA[Mobile app]
+    MA["Mobile app (native queue screen)"]
   end
 
-  subgraph Edge["CDN / Edge (🔶 which CDN?)"]
+  subgraph Edge["Cloudflare CDN / WAF (D3)"]
     CDNS["Static queue page SPA<br/>(AR/EN, themes)"]
     CDNR["Cached room state<br/>GET /v1/rooms/{id}/state<br/>TTL 1s"]
     EC["Edge connector (optional, phase 2)"]
@@ -80,7 +80,7 @@ flowchart TB
   subgraph DP["TWR DATA PLANE (per region / cell)"]
     FA["Front API (stateless)<br/>enqueue · ticket · redeem · try-pass<br/>challenge · cancel"]
     FC["Flow Controller<br/>(leased single writer per room)"]
-    RS[("Redis primaries (room-pinned,<br/>Multi-AZ) — hot queue state")]
+    RS[("Valkey primaries + Sentinel (room-pinned,<br/>replica in another failure domain) — hot queue state")]
     SNAP["Config snapshot cache<br/>(in-memory, versioned)"]
   end
 
@@ -192,7 +192,7 @@ Queue-it's equivalent (R4) is a load-balanced pool of flow managers where "one o
 
 ### 3.4 Redis — data plane state (rev 2: room-pinned instances, not one big cluster)
 - **Topology:**
-  - A **pool of independent managed Redis primaries** (Multi-AZ, with a replica).
+  - A **pool of independent Valkey/Redis primaries**, each with a replica in another failure domain and **Sentinel** for failover, run on Kubernetes in the on-prem DC (rev 3, ADR-0015).
   - The control plane **assigns each room to one instance** (`room.redis_instance`).
   - Rooms are small (2M visitors ≈ 1–2 GB), so a mega on-sale gets a **dedicated instance**. Smaller rooms share.
   - Analytics streams go to a separate instance, so they never compete with admission.
@@ -482,7 +482,7 @@ TWR emits (for Tazkarti analytics and notifications): `twr.room.phase_changed`, 
 
 | Option | Fit | Trade-offs |
 |---|---|---|
-| **Redis/Valkey, one managed Multi-AZ primary per room (pool of instances)** ✅ | Sub-ms latency; multi-key atomic Lua (no CROSSSLOT); sorted sets for the cohort; the team knows it | In-memory. Replication is asynchronous, so failover can lose recent writes; mitigated by `WAIT 1` on control writes, signed tickets and a PostgreSQL outbox. Per-room ceiling is one primary (~25–40k enqueue/s, to be benchmarked). |
+| **Redis/Valkey, one primary + replica (Sentinel) per room instance, self-run on-prem (pool of instances)** ✅ | Sub-ms latency; multi-key atomic Lua (no CROSSSLOT); sorted sets for the cohort; the team knows it | In-memory. Replication is asynchronous, so failover can lose recent writes; mitigated by `WAIT 1` on control writes, signed tickets and a PostgreSQL outbox. Per-room ceiling is one primary (~25–40k enqueue/s, to be benchmarked). |
 | Redis Cluster | Scales out total throughput | Room-atomic scripts force a single slot per room anyway; CROSSSLOT traps; more operations. Revisit only for many simultaneous mega rooms. |
 | DynamoDB (Queue-it's choice) | Managed, durable, effectively unlimited scale | AWS lock-in; hot-partition limits (~1k WCU per partition) force sharding or range leasing; ~5–10 ms latency; no sorted-set primitive; cost at burst |
 | PostgreSQL | Durable, transactional, known | A 50k/s single-row-counter write burst is a bad fit (hot row, WAL, vacuum); possible with heavy sharding and batching but operationally risky |
@@ -558,7 +558,7 @@ Layered:
 5. IP/ASN/user-agent access rules.
 6. Abuse analytics (many tickets per IP or ASN; fast re-entries).
 
-### 7.11 Runtime platform → 🔶 **Kubernetes** (if Tazkarti already runs it) with HPA plus **scheduled pre-scaling**; Redis via a managed service (ElastiCache/MemoryDB/Redis Enterprise) or an operator. Details in doc 60.
+### 7.11 Runtime platform → **Kubernetes in Tazkarti's on-prem Huawei DC** (D2, ADR-0015) with HPA inside a **pre-provisioned** data-plane node pool plus **scheduled pre-scaling**; Valkey + Sentinel and PostgreSQL (Patroni/CloudNativePG) run via operators; Cloudflare in front. Details in doc 60 §1.3.
 
 ---
 

@@ -1,4 +1,4 @@
-# ADR-0003 — Room-pinned Redis primaries for hot queue state; PostgreSQL as system of record (rev 2)
+# ADR-0003 — Room-pinned Redis primaries for hot queue state; PostgreSQL as system of record (rev 3)
 **Status:** Proposed · **Date:** 2026-12-20
 
 ## Context
@@ -21,7 +21,7 @@
 See doc 30 §7.1 for the comparison.
 
 ## Proposed decision (rev 2, after review finding #1)
-- **One managed Multi-AZ Redis/Valkey primary (with a replica) per room**, drawn from a pool. Small rooms share an instance; mega rooms get a dedicated one. **Not Redis Cluster.**
+- **One Redis/Valkey primary (with a replica in another failure domain) per room**, drawn from a pool. **Rev 3 (D2):** there is no managed Redis on-prem, so the pool is **self-run Valkey + Sentinel on Kubernetes** (ADR-0015). Small rooms share an instance; mega rooms get a dedicated one. **Not Redis Cluster.**
   - All of a room's keys, visitor items included, are co-located, so enqueue and redeem are single atomic multi-key Lua calls.
   - In Redis Cluster, the same scripts would either raise CROSSSLOT errors or be forced onto a single slot anyway.
 - **FIFO sequence:** a dense `INCR` inside the enqueue Lua. No range leasing, because leasing broke strict FIFO and stalled θ (review finding #3).
@@ -39,5 +39,6 @@ See doc 30 §7.1 for the comparison.
 - **−** Replication is asynchronous, so a failover loses recent writes. This is mitigated by `WAIT 1` on control writes, the PostgreSQL checkpoint and outbox, and rebuilding from tickets. **This is not zero-loss**; see doc 40 §1.4 for the honest RPO.
 
 ## Open questions
-- 🔶 Managed Redis offering available in the target cloud (ElastiCache/MemoryDB, Azure Cache, Redis Enterprise, or self-run)?
-- Is MemoryDB-like durability (multi-AZ transaction log) worth the cost for mega events?
+- ✅ Resolved (rev 3): self-run Valkey/Redis + Sentinel on Kubernetes in the Huawei DC.
+- 🔶 Number of independent failure domains for the Sentinel quorum (D16).
+- Durability beyond asynchronous replication (AOF on replicas) to be measured in spike 4.

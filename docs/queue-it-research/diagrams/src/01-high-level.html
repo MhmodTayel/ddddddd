@@ -2,18 +2,18 @@
 <style>.w170{width:170px}.w230{width:235px}.w250{width:255px}</style></head><body>
 <div id="canvas" style="padding-right:90px">
 <h1>TWR — High-Level Architecture</h1>
-<div class="sub">Tazkarti Waiting Room · revision 2 (proposed, not approved) · out-of-band, redirect-based waiting room with a separate data plane and control plane</div>
+<div class="sub">Tazkarti Waiting Room · revision 3 (proposed, not approved) · out-of-band, redirect-based waiting room with a separate data plane and control plane</div>
 <div class="row" style="gap:80px;align-items:flex-start;margin-top:40px">
   <div class="zone z-user col" style="margin-top:110px"><div class="zt">Visitors</div>
     <div class="box c-user w170" id="br"><b>Web browser</b><small>queue page SPA, cookies</small></div>
     <div style="height:150px"></div>
-    <div class="box c-user w170" id="ma"><b>Mobile app</b><small>WebView queue + API header protocol</small></div>
+    <div class="box c-user w170" id="ma"><b>Mobile app</b><small>native queue screen (in development) · API header protocol</small></div>
   </div>
 
   <div class="col" style="gap:60px">
     <div class="zone z-tz" id="tzz"><div class="zt">Tazkarti ecosystem (existing)</div>
       <div class="row" style="gap:120px;align-items:center">
-        <div class="box c-tz w230" id="con"><b>TWR Connector</b><small>middleware / gateway / edge adapter<br>trigger match · local token &amp; cookie check<br>no network call per request</small></div>
+        <div class="box c-tz w230" id="con"><b>TWR Connector</b><small>app middleware (Fastify / NestJS plugin)<br>trigger match · local token &amp; cookie check<br>no network call per request</small></div>
         <div class="box c-tz w230" id="bk"><b>Booking · Checkout · Inventory</b><small>NestJS / Fastify services<br>(protected origin)</small></div>
         <div class="col" style="gap:18px">
           <div class="box c-tz" style="width:200px" id="auth"><b>Tazkarti Auth</b><small>JWT / JWKS (identity binding)</small></div>
@@ -21,7 +21,7 @@
         </div>
       </div>
     </div>
-    <div class="zone z-edge col" style="align-self:flex-start"><div class="zt">CDN / WAF</div>
+    <div class="zone z-edge col" style="align-self:flex-start"><div class="zt">Cloudflare CDN / WAF</div>
       <div class="box c-edge w230" id="spa"><b>Queue page SPA</b><small>static, AR/EN RTL, themes</small></div>
       <div class="box c-edge w230" id="st"><b>Signed room state</b><small>GET /rooms/{id}/state · TTL 1 s<br>2M pollers ≈ origin load of a few req/s</small></div>
       <div class="box c-edge w230" id="waf"><b>WAF · rate limits</b><small>API pass-through to Front API</small></div>
@@ -31,13 +31,13 @@
   <div class="zone z-dp col" style="margin-top:300px;gap:30px"><div class="zt">TWR Data plane — hot path</div>
     <div class="box c-dp w250" id="fa"><b>Front API</b><small>challenge · enqueue · redeem · try-pass · cancel<br>stateless, Ed25519 signer</small></div>
     <div class="box c-dp w250" id="fc"><b>Flow Controller</b><small>fenced lease per room · 1 s tick<br>θ eligibility + redeem token bucket</small></div>
-    <div class="box c-red db w250" id="rr"><b>Room Redis</b><small>one managed primary per room<br>atomic Lua enqueue / redeem</small></div>
+    <div class="box c-red db w250" id="rr"><b>Room Redis</b><small>Valkey primary + replica per room (Sentinel)<br>atomic Lua enqueue / redeem</small></div>
   </div>
 
   <div class="zone z-cp col" style="gap:22px"><div class="zt">TWR Control plane</div>
     <div class="box c-cp w230" id="adm"><b>Admin API + UI</b><small>NestJS · RBAC · SSO · audit · live ops</small></div>
     <div class="box c-cp w230" id="pub"><b>Config Publisher</b><small>versioned, signed snapshots</small></div>
-    <div class="box c-cp w230" id="kms"><b>Key service</b><small>KMS/Vault · Ed25519 keys · JWKS</small></div>
+    <div class="box c-cp w230" id="kms"><b>Key service</b><small>Vault (on-prem) · Ed25519 keys · JWKS</small></div>
     <div class="box c-pg db w230" id="pg"><b>PostgreSQL</b><small>config · audit · 1 s checkpoints · outcome outbox</small></div>
     <div class="box c-cp w230" id="an"><b>Analytics</b><small>PostgreSQL aggregates → ClickHouse (later)</small></div>
   </div>

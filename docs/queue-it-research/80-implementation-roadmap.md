@@ -3,14 +3,15 @@
 > ⛔ **No implementation starts until you approve the architecture explicitly.** Durations are rough estimates for a team of 3–4 engineers and will be re-estimated after the decisions in doc 70 are made.
 
 ## Phase 0 — Decisions & spikes (1–2 weeks)
-- Resolve D1–D14 and move ADRs to Accepted or Rejected. **Validate D1 against Tazkarti's real historical peaks first**, because several options are only needed above those peaks (review finding #20).
-- **Spike 1:** Redis Lua enqueue/redeem scripts on one managed primary, plus a Fastify Front API skeleton. Two goals:
+- D1–D14 resolved (rev 3). Resolve D15–D19 and move ADRs to Accepted or Rejected. **Validate D1 against Tazkarti's real historical peaks first**, because several options are only needed above those peaks (review finding #20).
+- **Spike 1:** Redis Lua enqueue/redeem scripts on one Valkey primary **on the Huawei DC Kubernetes nodes** (rev 3), plus a Fastify Front API skeleton. Two goals:
   - the **benchmark gate** (ADR-0004);
   - **measuring the per-room enqueue ceiling** (doc 40 §1.3).
 
   This is throw-away code.
-- **Spike 4:** Redis failover under load, to verify the recovery rules (`WAIT`, checkpoint, rebuild from tickets, `seq` margin).
-- **Spike 2:** CDN caching behaviour of `/state` (TTL 1 s, stale-if-error).
+- **Spike 4:** Valkey **Sentinel** failover under load (rev 3: self-run), to verify the recovery rules (`WAIT`, checkpoint, rebuild from tickets, `seq` margin) and measure the real failover time.
+- **Spike 2:** **Cloudflare** caching behaviour of `/state` (TTL 1 s, stale-if-error), the plan tier needed, and the origin connection (Tunnel vs mTLS allowlist) (D17).
+- **Spike 5 (rev 3):** on-prem capacity: node headroom, DC uplink and ingress throughput at the enqueue burst (D18).
 - **Spike 3:** controller lease and failover test.
 - Deliverables: accepted ADRs, benchmark report, final capacity plan.
 
@@ -33,8 +34,8 @@
 - Safety-net rooms (try-pass, activation hysteresis), with fail policies per room.
 - Identity binding (Tazkarti JWT), "one place per account", and `idh` checked at the connector.
 - Turnstile/CAPTCHA; access rules; abuse analytics v1.
-- Edge or gateway connector adapter (per D3/D4); AJAX/SPA protocol; mobile API pattern.
-- Dedicated-cell provisioning runbook; DR warm standby.
+- AJAX/SPA protocol; **native mobile queue protocol** (ADR-0016) with a reference client and test vectors for the app teams; app attestation (D19).
+- Dedicated-node provisioning runbook for mega on-sales; DR warm standby **only once D15 provides a site**.
 
 ## Phase 3 — Intelligence & scale (4–6 weeks)
 - Dynamic outflow (AIMD from checkout health over RabbitMQ or Prometheus).

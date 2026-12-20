@@ -1,6 +1,6 @@
 # 00 — Executive Summary
 
-**Status:** research complete. The initial proposal is **awaiting your review. No implementation has been done or will be done until you approve.**
+**Status:** research complete. Proposal **revision 3**: your answers to decisions D1–D14 are applied. **Awaiting your approval. No implementation has been done or will be done until you approve.**
 
 ## What Queue-it is, architecturally
 
@@ -33,7 +33,7 @@ We keep Queue-it's proven principles and improve where the evidence shows weakne
    - At the start, the set is frozen in the same atomic operation that switches the room's phase. Later arrivals are first-in-first-out. → ADR-0007
 4. **Queue polling served by the CDN.** The CDN caches the room state for 1 second, and each visitor compares their own signed ticket with θ. 2M waiting visitors put almost no load on our servers. → ADR-0006
 5. **Admission tokens signed with Ed25519, with key IDs.** Connectors can verify admission but cannot forge it, and keys rotate cleanly. Queue-it instead shares one HMAC secret with every connector. → ADR-0005
-6. **Redis holds the live queue state, one managed Redis primary per room.** Each room is pinned to its own Redis primary, not Redis Cluster, so each queue operation is one atomic script. **PostgreSQL** is the system of record, with checkpoints every second and a log of each visitor's outcome. **RabbitMQ** carries Tazkarti domain events (sold out, order completed, checkout health); **BullMQ** runs background jobs. Neither is on the hot path. → ADR-0003, 0013
+6. **Redis holds the live queue state, one Redis primary per room** (rev 3: self-run Valkey + Sentinel in the on-prem DC). Each room is pinned to its own Redis primary, not Redis Cluster, so each queue operation is one atomic script. **PostgreSQL** is the system of record, with checkpoints every second and a log of each visitor's outcome. **RabbitMQ** carries Tazkarti domain events (sold out, order completed, checkout health); **BullMQ** runs background jobs. Neither is on the hot path. → ADR-0003, 0013
 7. **One connector core** with adapters for Fastify/NestJS, the gateway and the edge, plus shared test vectors. Queue-it's separate connector versions drifted apart. → ADR-0008
 8. **One queue place per Tazkarti account**, optional or required per room. The account is bound into the admission token, which makes bot-based scalping much harder. → ADR-0014
 9. **The front-end service is built in plain Fastify** (not NestJS), with a benchmark gate. If it fails the gate, only that service is rewritten in Go. → ADR-0004
@@ -41,9 +41,17 @@ We keep Queue-it's proven principles and improve where the evidence shows weakne
 ## Quality process
 - **Research:** four parallel research streams covering the SDK source code, product documentation, infrastructure, and full primary-source transcripts.
 - **Independent review:** an architecture reviewer found 4 critical and 11 major issues in the first draft. **All have been addressed in revision 2.** See [90 – review log](90-review-log.md).
+- **Your decisions (revision 3):**
+  - scale up to 2M waiters per room;
+  - **Kubernetes on-premises in the Huawei DC in Egypt**, with **Cloudflare** added in front (no CDN today) and **self-run Valkey + Sentinel**;
+  - app-middleware connector; Fastify with a benchmark gate;
+  - login required for hot rooms; PostgreSQL analytics first; fail closed for on-sales; no pre-queue position;
+  - `queue.tazkarti.com`; **native mobile queue screens**; push/SMS in phase 3; Turnstile.
+
+  New ADRs: [ADR-0015](adr/ADR-0015-on-prem-hosting-and-edge.md) (on-prem + edge) and [ADR-0016](adr/ADR-0016-native-mobile-queue.md) (native mobile).
 
 ## Where to start reviewing
 1. [doc 20](20-requirements-and-capacity.md): **confirm the scale assumptions**, because everything is sized from them.
 2. [doc 30](30-proposed-architecture.md) §4: the core admission algorithm.
-3. [doc 70](70-risks-unknowns-open-decisions.md) §1: **14 decisions that need your input.**
+3. [doc 70](70-risks-unknowns-open-decisions.md) §1: your 14 decisions (recorded) and **5 new open questions (D15–D19)** raised by the on-prem choice.
 4. [ADRs](adr/README.md): approve, reject or amend each one.

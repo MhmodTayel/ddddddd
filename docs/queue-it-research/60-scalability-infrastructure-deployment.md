@@ -1,15 +1,15 @@
 # 60 — Scalability, Infrastructure & Deployment (Proposed)
 
-## 1. Deployment topology
+## 1. Deployment topology (rev 3: on-premises Huawei DC + Cloudflare, D2/D3)
 
 ```mermaid
 flowchart TB
-  DNS["DNS (queue.tazkarti.com → CDN)"] --> CDN["CDN + WAF<br/>(SPA, /state cache, rate limits)"]
-  CDN --> LB["Regional L7 load balancer"]
-  subgraph Region["Primary region (🔶 location) — 3 AZs"]
-    LB --> FA1["Front API pods (HPA + scheduled pre-scale)<br/>AZ-a / AZ-b / AZ-c"]
+  DNS["DNS (queue.tazkarti.com → Cloudflare)"] --> CF["Cloudflare CDN + WAF + Turnstile<br/>(SPA, /state 1 s cache, rate limits)"]
+  CF -- "Tunnel or allowlisted mTLS origin pulls" --> LB
+  subgraph DC["Huawei data centre, Egypt (on-prem) — 3 failure domains 🔶 D16"]
+    LB["Ingress / L7 load balancers (HA pair)"] --> FA1["Front API pods (dedicated node pool,<br/>pre-provisioned for peak)"]
     FC1["Controller pods ×3 (lease-based room ownership)"]
-    subgraph RC["Room Redis pool (managed Multi-AZ primaries + replicas)"]
+    subgraph RC["Valkey/Redis pool — operator + Sentinel (self-run)"]
       R1[(shared rooms)]
       R2[(dedicated: mega room)]
       R3[(analytics streams)]
@@ -21,17 +21,15 @@ flowchart TB
       PUB[Publisher]
       ING[Ingester]
     end
-    PG[("PostgreSQL HA<br/>(primary + sync standby)")]
-    CH[("ClickHouse (or PG aggregates MVP)")]
+    PG[("PostgreSQL HA (Patroni or CloudNativePG)<br/>primary + sync standby")]
+    VLT["Vault (+ HSM if available)"]
+    OBJ[("S3-compatible object storage")]
     ADM --> PG
-    ING --> CH
   end
-  subgraph DR["DR region (warm standby) 🔶"]
-    FA2["Front API (scaled to 0–2)"]
-    RC2[("Redis (empty, ready)")]
+  subgraph DR["DR site — 🔶 D15 not decided"]
     PGR[("PG async replica")]
   end
-  PG -. async replication .-> PGR
+  PG -. async replication (when D15 is decided) .-> PGR
 ```
 
 ### 1.1 Cells
@@ -45,17 +43,15 @@ flowchart TB
   Host-based routing matches Queue-it's per-customer subdomains and gives cleaner DNS-level failover.
 - **Blast radius:** a bot storm or Redis saturation in cell B cannot affect rooms in cell A.
 
-### 1.2 Region
-- 🔶 The primary region should be the one closest to Egyptian users. Options:
-  - a cloud region in the Middle East (e.g. UAE or Bahrain);
-  - Europe (Milan, Frankfurt);
-  - Tazkarti's current data centre.
-
-  Latency to Cairo matters for the enqueue burst UX, but the CDN absorbs most of the traffic.
-- **Multi-region active-active is NOT proposed for v1.**
+### 1.2 Site and DR (rev 3)
+- **Primary site:** Tazkarti's **on-premises Huawei data centre in Egypt**, on Kubernetes (D2). Latency to Egyptian users is good; Cloudflare's PoPs absorb the polling and static load (D3).
+- **Failure domains:** the cloud "AZ" concept maps to **independent racks / halls / power feeds** inside the DC. Their number is still being checked (D16). Valkey Sentinel and PostgreSQL need three independent voters; with only two domains a third witness must live elsewhere.
+- **Elasticity:** on-prem capacity does not autoscale beyond installed nodes. HPA still scales pods, but only inside a **dedicated, pre-provisioned data-plane node pool** sized from the expected peak (doc 20 §3.4) plus 50 % headroom (D18).
+- **Multi-site active-active is NOT proposed.**
   - A waiting room is inherently a single ordered sequence per room.
-  - Cross-region coordination adds latency and complexity. Queue-it itself appears to keep each room in one home region (INFERRED).
-- **DR:** warm standby. On a region loss:
+  - Cross-site coordination adds latency and complexity. Queue-it itself appears to keep each room in one home region (INFERRED).
+- **DR site: not decided (D15).** v1 ships single-site but **DR-ready**: everything below works as soon as a second site exists. Until then, a full DC outage means rooms fail closed behind a static Cloudflare page, and visitors keep their signed tickets (browser storage / app secure storage) so their places survive recovery.
+- **DR procedure (once a DR site exists):** warm standby. On a site loss:
   1. Fail DNS over to the DR cell.
   2. Rooms restart from the PostgreSQL checkpoint (≤ 1 s old), which includes θ, `seqHWM`, `cohortN` and the admitted counters.
      - `seq` starts at `seqHWM + margin`, so new FIFO arrivals can **never** receive a key at or below the restored θ (review finding #4).
@@ -68,16 +64,29 @@ flowchart TB
   - **Room control state:** RPO ≤ 1 s (PostgreSQL checkpoint).
   - **Outcomes:** RPO ≤ 2 s (outbox lag).
   - **Waiting visitors:** recoverable from their tickets; no RPO in the usual sense.
-  - **RTO:** ≤ 15 min for region loss; ≤ 30 s for AZ loss (managed Redis Multi-AZ failover).
+  - **RTO:** ≤ 30 s for a failure-domain loss (Sentinel failover, target to be proven in game days); ≤ 15 min for a site loss **once D15 provides a DR site**. Without a DR site, a full DC outage has no RTO commitment.
+
+### 1.3 On-prem platform components (rev 3)
+
+| Need | Cloud design (rev 2) | On-prem choice (rev 3) | Notes |
+|---|---|---|---|
+| Room Redis | Managed Multi-AZ primaries | **Valkey (or Redis OSS) + Sentinel on Kubernetes**, via an operator; one primary + one replica per room instance, in different failure domains; 3 Sentinels per pool | Dedicated nodes, no CPU limits (avoid throttling), `min-replicas-to-write 1`; AOF `everysec` on replicas only; anti-affinity by rack |
+| PostgreSQL | Managed HA | **Patroni or CloudNativePG**: primary + synchronous standby + optional read replica | etcd/Kubernetes as the DCS; backups to object storage (WAL archiving) |
+| Keys | Cloud KMS | **HashiCorp Vault** (transit), backed by an HSM if the DC has one (D18) | Ed25519 signing in the Front API with keys from Vault; rotation unchanged |
+| Object storage | Cloud bucket | **S3-compatible on-prem** (MinIO or Huawei OceanStor) | Snapshot mirror, archives, PG backups |
+| Edge | Generic CDN | **Cloudflare** (D3): SPA, `/state` 1 s cache, WAF, rate limits, Turnstile | Origin reachable only from Cloudflare: Cloudflare Tunnel, or IP allowlist + Authenticated Origin Pulls (D17) |
+| Ingress | Cloud L7 LB | HA ingress pair (e.g. NGINX/Envoy) behind the DC's load balancers | Least-outstanding-requests |
+| Messaging | — | Existing Tazkarti RabbitMQ cluster | Unchanged |
+| Observability | — | Prometheus, Grafana, Loki/ELK, OpenTelemetry (on-prem) | Unchanged |
 
 ## 2. Scaling strategy
 
 | Tier | Scaling | Pre-scale for scheduled on-sale |
 |---|---|---|
 | CDN | Elastic | Warm the cache: prefetch the SPA; `/state` warms itself |
-| Front API | HPA on CPU + RPS; `minReplicas` raised from schedule | Yes: T−30 min to a computed replica count (doc 20 §3.4); scale-in delayed until T+60 min |
+| Front API | HPA on CPU + RPS **within the pre-provisioned node pool** (on-prem); `minReplicas` raised from schedule | Yes: T−30 min to a computed replica count (doc 20 §3.4); scale-in delayed until T+60 min |
 | Controller | 3 replicas; rooms spread by lease | Not needed (light) |
-| Redis | One primary per room; instance size chosen per event | A dedicated primary for mega events, provisioned the day before |
+| Redis | One Valkey primary + replica per room instance (Sentinel) | A dedicated primary for mega events on reserved nodes, deployed and failover-tested the day before |
 | PostgreSQL | Vertical + read replica | Not on the hot path |
 | Ingester | Consumer group, horizontal | Lag is tolerated (asynchronous) |
 
@@ -93,7 +102,7 @@ flowchart TB
 | Hot "thundering herd" at redeem | The **redeem token bucket** hard-caps admissions; `425 Retry-After`; clients add jitter of 0–3 s |
 
 ## 3. Load balancing
-- CDN → regional L7 load balancer → Front API pods: round-robin with least-outstanding-requests. No stickiness is needed because the service is stateless.
+- Cloudflare → DC ingress (Tunnel or allowlisted mTLS) → Front API pods: round-robin with least-outstanding-requests. No stickiness is needed because the service is stateless.
 - Controllers: room ownership comes from leases, with rendezvous hashing as the preferred owner and lease takeover after the TTL.
 
 ## 4. Failure modes & behaviour

@@ -23,16 +23,16 @@ td.arw{width:22px;border-left:none;border-right:none;text-align:center;color:#3e
 </style></head><body>
 <div id="canvas">
 <h1>TWR — Low-Level Architecture</h1>
-<div class="sub">Components, endpoints, atomic Redis scripts, keys and tables · revision 2 (proposed, not approved) · names match docs 30 and 40</div>
+<div class="sub">Components, endpoints, atomic Redis scripts, keys and tables · revision 3 (proposed, not approved) · names match docs 30 and 40</div>
 
-<div class="sec z-tz" style="border-color:#d0bfff"><div class="zt">A · TWR Connector — runs inside Tazkarti gateway / NestJS middleware · zero network calls on the hot path</div>
+<div class="sec z-tz" style="border-color:#d0bfff"><div class="zt">A · TWR Connector — runs inside Tazkarti apps as Fastify / NestJS middleware (D4) · zero network calls on the hot path</div>
  <div class="pipe">
   <div class="box c-tz"><b>1 · Match triggers</b><small>signed integration config, pulled every 60 s<br><span class="mono">GET /v1/integrations/{iid}/config</span> (ETag)<br>no match → pass through</small></div><div class="ar">→</div>
   <div class="box c-tz"><b>2 · Session cookie?</b><small><span class="mono">twr_s_{rid}</span> HMAC, fixed / sliding<br>valid → <b style="display:inline">pass</b></small></div><div class="ar">→</div>
   <div class="box c-tz"><b>3 · <span class="mono">?twr_token</span> present?</b><small>verify Ed25519 with cached JWKS (<span class="mono">kid</span>)<br>check <span class="mono">rid · tgt · exp ≤ 120 s</span><br><span class="mono">idh</span> = hash(logged-in user)</small></div><div class="ar">→</div>
   <div class="box c-tz"><b>4 · Single-use (optional)</b><small><span class="mono">POST /v1/admissions/{jti}/consume</span><br>204 first time · 409 replay</small></div><div class="ar">→</div>
   <div class="box c-tz"><b>5 · Admit</b><small>set <span class="mono">twr_s_{rid}</span>, strip token (302 to clean URL), pass to Booking</small></div><div class="ar">⇢</div>
-  <div class="box c-user"><b>else · Send to queue</b><small>302 → <span class="mono">queue.tazkarti.com/{rid}?t=signedTarget</span><br>AJAX: 200 + <span class="mono">X-TWR-Redirect</span></small></div>
+  <div class="box c-user"><b>else · Send to queue</b><small>302 → <span class="mono">queue.tazkarti.com/{rid}?t=signedTarget</span><br>AJAX: 200 + <span class="mono">X-TWR-Redirect</span><br>native app API: 403 + <span class="mono">X-TWR-Queue</span></small></div>
  </div>
  <div class="out"><span class="tag">Dormant safety-net rooms only: <span class="mono">POST /try-pass</span> with 3 s timeout → <b>fail open</b></span><span class="tag">Active rooms: Front API unreachable → <b>fail closed</b> (stay queued)</span></div>
 </div>
@@ -42,7 +42,7 @@ td.arw{width:22px;border-left:none;border-right:none;text-align:center;color:#3e
 <tr><th>Endpoint</th><th></th><th>Front API logic (no shared state)</th><th></th><th>Atomic Lua on room Redis (single EVALSHA)</th><th></th><th>Keys touched</th><th></th><th>Result · side effects</th></tr>
 <tr><td><b>POST /v1/rooms/{rid}/challenge</b></td><td class="arw">→</td><td>difficulty from room load + IP reputation</td><td class="arw">→</td><td><span class="mono">SET NX</span> nonce with TTL</td><td class="arw">→</td><td><span class="k">twr:{R}:pow:{nonce}</span></td><td class="arw">→</td><td>JWS challenge, memory-hard (scrypt)</td></tr>
 <tr><td><b>POST /v1/rooms/{rid}/enqueue</b></td><td class="arw">→</td><td>verify PoW · risk-based CAPTCHA · Tazkarti JWT → <span class="mono">idh</span><br><span class="mono">qid = HMAC(roomSecret, R‖idh)</span> · CSPRNG <span class="mono">k</span></td><td class="arw">→</td><td><b>enqueue.lua</b>: <span class="mono">DEL pow</span> (single use) · check phase · <span class="mono">HSETNX</span> item (dedupe)<br>pre: <span class="mono">ZADD cohort k</span> · queue: <span class="mono">k = 2^53 + INCR seq</span></td><td class="arw">→</td><td><span class="k">state</span> <span class="k">q:{qid}</span> <span class="k">cohort</span> <span class="k">seq</span> <span class="k">pow:{nonce}</span></td><td class="arw">→</td><td>201 ticket JWS (pre-queue: <span class="mono">enc(k)</span> under room reveal key) · 409 returns existing ticket · event → Streams</td></tr>
-<tr><td><b>GET /v1/rooms/{rid}/state</b></td><td class="arw">→</td><td>served from in-pod cache (pub/sub refresh)<br><b>CDN TTL 1 s, cache key = path only</b></td><td class="arw">→</td><td>none (controller pre-signed it)</td><td class="arw">→</td><td><span class="k">state</span> (read by controller)</td><td class="arw">→</td><td>JWS {phase, θ, rates, counts, <span class="mono">pollAfterSec</span>, revealKey after T0}</td></tr>
+<tr><td><b>GET /v1/rooms/{rid}/state</b></td><td class="arw">→</td><td>served from in-pod cache (pub/sub refresh)<br><b>Cloudflare TTL 1 s, cache key = path only</b></td><td class="arw">→</td><td>none (controller pre-signed it)</td><td class="arw">→</td><td><span class="k">state</span> (read by controller)</td><td class="arw">→</td><td>JWS {phase, θ, rates, counts, <span class="mono">pollAfterSec</span>, revealKey after T0}</td></tr>
 <tr><td><b>POST /v1/rooms/{rid}/redeem</b></td><td class="arw">→</td><td>verify ticket JWS + room · 0–3 s client jitter</td><td class="arw">→</td><td><b>redeem.lua</b>: phase not paused/ended · item ≡ ticket · <span class="mono">k ≤ θ</span> · validity from thetalog vs <span class="mono">TIME</span> · status · redirects &lt; max · <b>take 1 bucket token</b> · <span class="mono">HINCRBY redirects</span></td><td class="arw">→</td><td><span class="k">state</span> <span class="k">q:{qid}</span> <span class="k">cohort</span> <span class="k">thetalog</span> <span class="k">bucket</span></td><td class="arw">→</td><td>200 admission token (Ed25519, <span class="mono">jti</span>, exp ≤ 120 s) · 425 + Retry-After · 410 expired · 423 paused · outcome → PG outbox</td></tr>
 <tr><td><b>POST /v1/admissions/{jti}/consume</b></td><td class="arw">→</td><td>HMAC-signed connector request</td><td class="arw">→</td><td><span class="mono">SET NX EX</span></td><td class="arw">→</td><td><span class="k">twr:{R}:jti:{jti}</span></td><td class="arw">→</td><td>204 / 409 ALREADY_USED</td></tr>
 <tr><td><b>POST /v1/rooms/{rid}/try-pass</b></td><td class="arw">→</td><td>integration key + HMAC signature</td><td class="arw">→</td><td>read phase · <span class="mono">HINCRBY inflow {pod}:{sec}</span> (batched 1 s)</td><td class="arw">→</td><td><span class="k">state</span> <span class="k">inflow</span></td><td class="arw">→</td><td><span class="mono">{decision: pass, admissionToken}</span> or <span class="mono">{queue, queueUrl}</span></td></tr>
@@ -63,7 +63,7 @@ td.arw{width:22px;border-left:none;border-right:none;text-align:center;color:#3e
 </div>
 
 <div class="grid2">
- <div class="sec z-red" style="margin-bottom:0"><div class="zt">D · Room Redis — one managed Multi-AZ primary per room (pool)</div>
+ <div class="sec z-red" style="margin-bottom:0"><div class="zt">D · Room Redis — self-run Valkey primary + replica per room instance, Sentinel failover</div>
   <div class="kv">
    <div>twr:{R}:state</div><div>Hash: phase, θ, admittedCohort/Seq, cohortN, redeemed, cfgVersion, epoch, t0At, lastResumeAt, pausedTotalMs</div>
    <div>twr:{R}:lease</div><div>String PX 3000 — controllerId:epoch</div>
@@ -94,7 +94,7 @@ td.arw{width:22px;border-left:none;border-right:none;text-align:center;color:#3e
  <div class="sec z-cp" style="margin-bottom:0"><div class="zt">F · Control plane &amp; async</div>
   <div class="col" style="gap:9px">
    <div class="box c-cp"><b>Admin API (NestJS)</b><small>room CRUD → draft → <span class="mono">POST /rooms/{id}/publish</span><br>actions: pause · resume · end · admit-all · block-new</small></div>
-   <div class="box c-cp"><b>Publisher</b><small>signs snapshots (KMS) → Redis + CDN/object store<br>data plane keeps last-known-good</small></div>
+   <div class="box c-cp"><b>Publisher</b><small>signs snapshots (Vault) → Redis + Cloudflare / S3-compatible store<br>data plane keeps last-known-good</small></div>
    <div class="box c-tz"><b>RabbitMQ consumers</b><small>event.soldout → end room · order.completed → cancel</small></div>
    <div class="box c-gray"><b>Redis Streams → Ingester</b><small>fire-and-forget events → stats · BullMQ: reports, archive</small></div>
   </div>

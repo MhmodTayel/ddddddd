@@ -5,7 +5,7 @@
 ## 1. Redis data model (data plane, hot state) — rev 2
 
 **Topology (ADR-0003 rev 2):**
-- Every room is **pinned to one Redis primary**: a managed Multi-AZ instance with a replica, not Redis Cluster.
+- Every room is **pinned to one Redis primary**: a self-run Valkey/Redis instance with a replica in another failure domain and Sentinel failover (rev 3, ADR-0015), not Redis Cluster.
 - All of a room's keys, including its per-visitor keys, live on that instance. Enqueue and redeem are therefore each **one atomic multi-key Lua call**.
 - Analytics streams live on a **separate** instance.
 - Keys are prefixed `twr:{R}:` (R = room ID) for readability. Should we ever move to Redis Cluster, the `{R}` hash tag keeps them co-located.
@@ -180,7 +180,11 @@ The base URL is `https://queue.tazkarti.com` (🔶 domain). JSON everywhere. Err
 **Connector ↔ client protocol (AJAX/SPA/mobile, parity with Queue-it):**
 - Request header `X-TWR-Ajax: <current page URL>`.
 - When the visitor must queue, the connector returns `200` with `X-TWR-Redirect: <queue URL>` and `Access-Control-Expose-Headers: X-TWR-Redirect`.
-- Mobile apps open the queue URL in a WebView or a native screen. They receive the admission token through a verified **Android App Link or iOS Universal Link** (`https://tazkarti.com/twr/return?...`), not a custom scheme, which other apps can hijack. They then retry the API call with the `X-TWR-Token` header.
+- **Mobile apps (rev 3, D12, ADR-0016): native queue screens, no WebView.**
+  - A protected Tazkarti API called by the app gets `403` with `X-TWR-Queue: {rid}` and a JSON body `{code: "QUEUE_REQUIRED", rid, enqueueUrl}`; the app then opens its native queue screen.
+  - The app calls the same Front API (`challenge` or attestation, `enqueue`, `state`, `redeem`) directly, stores the ticket in the Keychain / Android Keystore, and polls the Cloudflare-cached `/state`.
+  - After `redeem` it retries the API call with `X-TWR-Token: <admission token>`. The connector verifies it and returns `X-TWR-Session: <HMAC session token>`, which the app sends on later calls instead of a cookie.
+  - No deep links or custom URL schemes are needed, because the token never leaves the app.
 - **Double-queue exemption (F15):** an integration rule can list linked rooms. A valid session cookie for room A counts as a pass for room B (`rt=exempt`), evaluated in the connector.
 
 ## 5. Control-plane API (Admin, NestJS)

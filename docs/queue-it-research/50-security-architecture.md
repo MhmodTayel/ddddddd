@@ -44,7 +44,8 @@ flowchart LR
 | **DoS on the data plane** | Floods on enqueue or redeem | CDN/WAF in front; PoW gate before any Redis write; per-IP token buckets at the edge; enqueue is idempotent per identity; cells isolate rooms |
 | **Info disclosure** | PII in tokens | Only hashes (`idh`, `iph`), peppered with HMAC; no PII in Redis; archives in PostgreSQL protected by row-level access; logs scrubbed |
 | **Open redirect** | `t=` parameter abused | The target is a **signed target reference** created by the connector. It is carried in the ticket and the admission token, and **always re-checked against the room's allowlist at redeem**, never a raw URL. Queue-it uses `TargetUrlValidationRegex`. |
-| **Deep-link hijack** | A malicious app registers the custom scheme | Verified Android App Links and iOS Universal Links only |
+| **Deep-link hijack** | A malicious app registers the custom scheme | Rev 3 (ADR-0016): native queue screens keep the admission token inside the app, so no deep link is used. If one is ever added: verified Android App Links / iOS Universal Links only |
+| **Fake or modified mobile app** | A scripted client imitates the native app to skip PoW | App attestation (Play Integrity / App Attest, D19), login for hot rooms, same per-identity limits as web |
 | **Elevation (admin)** | Unauthorized outflow change | SSO + MFA, RBAC, approval for destructive actions (optional two-person rule for "admit all"), full audit log |
 | **Clickjacking / XSS on the queue page** | Theme injection | Strict CSP; themes are sanitized templates (no arbitrary JS, unlike Queue-it's custom JS); `frame-ancestors 'none'` |
 | **Timing attacks** | MAC comparison | Constant-time comparisons everywhere (Queue-it's connectors do not use them, CONFIRMED-CODE) |

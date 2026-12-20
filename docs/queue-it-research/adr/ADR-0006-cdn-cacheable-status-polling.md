@@ -36,4 +36,4 @@ At 2M waiters, per-visitor polling every 15 s is about 133k requests/s to the or
 - **−** Pre-queue "users ahead" is an estimate unless the visitor asks for the exact value.
 
 ## Decision needed from you
-- Which CDN, if any, Tazkarti uses today: Cloudflare, CloudFront, Akamai or another?
+- ✅ Resolved (rev 3, D3): none today; **Cloudflare** will be added. 🔶 Plan tier needed for a 1 s edge TTL (D17).

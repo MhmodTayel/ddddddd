@@ -18,21 +18,21 @@
 </style></head><body>
 <div id="canvas">
 <h1>TWR — Physical / Deployment Architecture</h1>
-<div class="sub">v1 target: one primary region · 3 availability zones · one cell · warm-standby DR region · revision 2 (proposed, not approved) · 🔶 = open decision (region / cloud provider, D-list in doc 70)</div>
+<div class="sub">v1 target: Tazkarti on-prem Huawei data centre in Egypt · Kubernetes · Cloudflare edge · one cell · revision 3 (proposed, not approved) · 🔶 = open decision (D15–D18, doc 70)</div>
 
 <div class="top">
- <div class="box c-user" id="usr"><b>Visitors</b><small>browsers + Tazkarti mobile apps · up to 2M concurrent in one room</small></div><div class="ar">→</div>
- <div class="box c-gray" id="dns"><b>DNS</b><small><span class="mono">queue.tazkarti.com</span> · health-checked failover record<br>(later: <span class="mono">c1.queue…</span> per cell)</small></div><div class="ar">→</div>
- <div class="box c-edge" id="cdn"><b>CDN + WAF (global PoPs)</b><small>SPA static · <span class="mono">/state</span> cached 1 s (path-only key)<br>rate limits · bot rules · TLS · integration-config mirror</small></div>
+ <div class="box c-user" id="usr"><b>Visitors</b><small>browsers + native Tazkarti apps · up to 2M concurrent in one room</small></div><div class="ar">→</div>
+ <div class="box c-gray" id="dns"><b>DNS</b><small><span class="mono">queue.tazkarti.com</span> → Cloudflare (proxied)<br>(later: <span class="mono">c1.queue…</span> per cell)</small></div><div class="ar">→</div>
+ <div class="box c-edge" id="cdn"><b>Cloudflare: CDN + WAF + Turnstile</b><small>SPA static · <span class="mono">/state</span> cached 1 s (path-only key) · TLS<br>rate limits · bot rules · integration-config mirror</small></div>
 </div>
 
 <div class="wrap">
-<div class="zone" style="flex:1;border-color:#495057;background:#fcfcfd"><div class="zt" style="color:#212529">Primary region 🔶 (closest to Egyptian users, e.g. Middle East / EU-Central) · VPC, private subnets per AZ</div>
- <div class="box c-edge" id="lb" style="margin:4px 0 12px 190px;text-align:center"><span id="lbIn" style="position:absolute;top:0;width:0;height:0"></span><b>Regional L7 load balancer (multi-AZ)</b><small>least-outstanding-requests · no stickiness · origin only reachable from CDN</small></div>
+<div class="zone" style="flex:1;border-color:#495057;background:#fcfcfd"><div class="zt" style="color:#212529">Huawei data centre, Egypt (on-prem) · Kubernetes · private networks · failure domains 🔶 D16</div>
+ <div class="box c-edge" id="lb" style="margin:4px 0 12px 190px;text-align:center"><span id="lbIn" style="position:absolute;top:0;width:0;height:0"></span><b>DC ingress / L7 load balancers (HA pair)</b><small>least-outstanding-requests · no stickiness · accepts traffic from Cloudflare only (Tunnel or mTLS allowlist, D17)</small></div>
  <div class="mx">
-  <div></div><div class="azh">AZ-a</div><div class="azh">AZ-b</div><div class="azh">AZ-c</div>
+  <div></div><div class="azh">Failure domain 1 (rack / hall / power)</div><div class="azh">Failure domain 2</div><div class="azh">Failure domain 3</div>
 
-  <div class="rh">K8s node pool: data plane<small>HPA + scheduled pre-scale before on-sales</small></div>
+  <div class="rh">K8s node pool: data plane<small>dedicated, pre-provisioned for peak +50 % (no burst elasticity) · HPA inside it</small></div>
   <div class="cell"><div class="box c-dp" id="fa1"><b>Front API pods ×N</b><small>Fastify · stateless</small></div><div class="box c-dp"><b>Controller #1</b><small>holds room leases</small></div></div>
   <div class="cell"><div class="box c-dp" id="fa2"><b>Front API pods ×N</b><small>Fastify · stateless</small></div><div class="box c-dp"><b>Controller #2</b><small>holds room leases</small></div></div>
   <div class="cell"><div class="box c-dp" id="fa3"><b>Front API pods ×N</b><small>Fastify · stateless</small></div><div class="box c-dp"><b>Controller #3</b><small>holds room leases</small></div></div>
@@ -43,50 +43,50 @@
   <div class="cell"><div class="box c-cp"><b>Ingester</b><small>Streams → stats</small></div><div class="box c-cp"><b>BullMQ workers</b><small>reports · archive</small></div></div>
 
   <div class="rh">Tazkarti workloads (existing)<small>connector embedded, no extra hop</small></div>
-  <div class="cell span3"><div class="box c-tz" id="tzk"><b>API gateway + TWR Connector · Booking / Checkout / Inventory · Tazkarti Auth</b><small>existing deployment, spread across AZs · pulls signed integration config + JWKS, verifies tokens locally</small></div></div>
+  <div class="cell span3"><div class="box c-tz" id="tzk"><b>API gateway + TWR Connector · Booking / Checkout / Inventory · Tazkarti Auth</b><small>existing deployment, spread across failure domains · pulls signed integration config + JWKS, verifies tokens locally</small></div></div>
 
-  <div class="rh">Managed Redis pool<small>Multi-AZ, auto-failover ≤ 30 s · room-pinned</small></div>
-  <div class="cell"><div class="box c-red db"><b>Redis A · shared rooms</b><span class="chip pri">primary</span></div><div class="box c-red db"><b>Redis B · mega room</b><span class="chip rep">replica</span></div></div>
-  <div class="cell"><div class="box c-red db"><b>Redis A</b><span class="chip rep">replica</span></div><div class="box c-red db" id="rb"><b>Redis B · mega room</b><small>dedicated</small><span class="chip pri">primary</span></div></div>
-  <div class="cell"><div class="box c-gray db"><b>Redis S · analytics streams</b><small>separate, never on admission path</small><span class="chip pri" style="background:#868e96">primary + replica</span></div></div>
+  <div class="rh">Valkey / Redis pool<small>self-run via operator · Sentinel ×3 (one per domain) · room-pinned</small></div>
+  <div class="cell"><div class="box c-red db"><b>Redis A · shared rooms</b><span class="chip pri">primary</span> <span class="chip rep">sentinel</span></div><div class="box c-red db"><b>Redis B · mega room</b><span class="chip rep">replica</span></div></div>
+  <div class="cell"><div class="box c-red db"><b>Redis A</b><span class="chip rep">replica</span> <span class="chip rep">sentinel</span></div><div class="box c-red db" id="rb"><b>Redis B · mega room</b><small>dedicated</small><span class="chip pri">primary</span></div></div>
+  <div class="cell"><div class="box c-gray db"><b>Redis S · analytics streams</b><small>separate, never on admission path</small><span class="chip pri" style="background:#868e96">primary + replica</span> <span class="chip rep">sentinel</span></div></div>
 
-  <div class="rh">Managed PostgreSQL HA<small>config · audit · 1 s checkpoints · outbox</small></div>
-  <div class="cell"><div class="box c-pg db" id="pg1"><b>PostgreSQL</b><small>⇢ async replication to DR region</small><span class="chip pgp">primary</span></div></div>
-  <div class="cell"><div class="box c-pg db"><b>PostgreSQL</b><small>sync standby (RPO 0 in-region)</small><span class="chip pgs">standby</span></div></div>
+  <div class="rh">PostgreSQL HA<small>Patroni / CloudNativePG · config · audit · checkpoints · outbox</small></div>
+  <div class="cell"><div class="box c-pg db" id="pg1"><b>PostgreSQL</b><small>⇢ async replication to DR site (once D15 decided)</small><span class="chip pgp">primary</span></div></div>
+  <div class="cell"><div class="box c-pg db"><b>PostgreSQL</b><small>sync standby (RPO 0 on site)</small><span class="chip pgs">standby</span></div></div>
   <div class="cell"><div class="box c-pg db"><b>Read replica</b><small>admin reports (optional)</small><span class="chip pgs">replica</span></div></div>
 
   <div class="rh">Messaging<small>existing Tazkarti cluster</small></div>
-  <div class="cell span3"><div class="box c-tz"><b>RabbitMQ cluster (3 nodes, quorum queues, one per AZ)</b><small>event.soldout · order.completed → TWR control plane · TWR phase/stats events → Tazkarti</small></div></div>
+  <div class="cell span3"><div class="box c-tz"><b>RabbitMQ cluster (3 nodes, quorum queues, one per failure domain)</b><small>event.soldout · order.completed → TWR control plane · TWR phase/stats events → Tazkarti</small></div></div>
 
-  <div class="rh">Regional shared services</div>
+  <div class="rh">DC shared services<small>D18: confirm availability</small></div>
   <div class="cell span3">
-   <div class="box c-cp"><b>KMS / Vault</b><small>Ed25519 signing keys, reveal keys, rotation</small></div>
-   <div class="box c-gray"><b>Object storage</b><small>signed snapshot + config mirror, archives</small></div>
+   <div class="box c-cp"><b>Vault (+ HSM if available)</b><small>Ed25519 signing keys, reveal keys, rotation</small></div>
+   <div class="box c-gray"><b>S3-compatible storage</b><small>MinIO / OceanStor · snapshots, archives, PG WAL</small></div>
    <div class="box c-gray"><b>Observability</b><small>metrics · logs · traces · SLO alerts</small></div>
    <div class="box c-gray"><b>ClickHouse (later)</b><small>MVP: PG aggregates</small></div>
   </div>
  </div>
 </div>
 
-<div class="zone z-dr" id="drz" style="width:300px"><div class="zt">DR region 🔶 · warm standby</div>
+<div class="zone z-dr" id="drz" style="width:300px"><div class="zt">DR site · not decided 🔶 D15</div>
  <div class="col" style="margin-top:62px">
   <div class="box c-dp dash" id="dr1"><b>Front API</b><small>scaled 0–2, pre-scale on failover</small></div>
   <div class="box c-dp dash"><b>Controllers</b><small>no leases until promoted</small></div>
   <div class="box c-red db dash" id="drr"><b>Redis pool</b><small>empty, ready · rebuilt from PG checkpoint (θ, seqHWM) + signed tickets</small></div>
-  <div class="box c-pg db dash" id="drp"><b>PostgreSQL</b><small>async replica ← primary-region PostgreSQL · promote on failover</small></div>
-  <div class="box c-gray dash"><b>Object storage</b><small>cross-region replicated</small></div>
-  <div class="box c-gray" style="background:#fff"><b>Targets</b><small>RTO ≤ 15 min (region) · ≤ 30 s (AZ)<br>RPO ≈ 1 s queue progress (checkpoint)</small></div>
+  <div class="box c-pg db dash" id="drp"><b>PostgreSQL</b><small>async replica ← primary PostgreSQL · promote on failover</small></div>
+  <div class="box c-gray dash"><b>Object storage</b><small>replicated to DR site</small></div>
+  <div class="box c-gray" style="background:#fff"><b>Targets</b><small>failure-domain loss: RTO ≤ 30 s (Sentinel, to prove)<br>site loss: ≤ 15 min <b style="display:inline">only with a DR site</b><br>RPO ≈ 1 s queue progress (checkpoint)</small></div>
  </div>
 </div>
 </div>
 
-<div class="legend"><div><span class="chip pri">primary</span> <span class="chip rep">replica</span> Redis roles alternate across AZs so one AZ loss never takes both copies of a room · dashed = standby / conditional · no Redis Cluster (multi-key Lua per room)</div></div>
+<div class="legend"><div><span class="chip pri">primary</span> <span class="chip rep">replica</span> Redis roles alternate across failure domains so one rack/hall loss never takes both copies of a room · dashed = planned / standby · no Redis Cluster (multi-key Lua per room) · ✅ decided: on-prem K8s (D2), Cloudflare (D3), Valkey + Sentinel</div></div>
 </div>
 <script>
 document.getElementById('lbIn').style.left=(R('cdn').cx-R('lb').l)+'px';
 drawWires([
- ['cdn','lbIn',{fs:'b',ts:'t',label:'origin (cache miss, enqueue, redeem)',color:'#1c7ed6',lpos:.5}],
- ['dns','drz',{fs:'b',ts:'t',to:150,my:24,label:'DNS failover',color:'#495057',dash:1,lpos:.75}],
+ ['cdn','lbIn',{fs:'b',ts:'t',label:'origin pulls: cache miss, enqueue, redeem',color:'#1c7ed6',lpos:.5}],
+ ['dns','drz',{fs:'b',ts:'t',to:150,my:24,label:'DNS failover (planned)',color:'#495057',dash:1,lpos:.75}],
 ]);
 </script>
 </body></html>

@@ -1,6 +1,6 @@
 # Queue-it Research & Virtual Waiting Room Architecture
 
-**Status:** 🟡 RESEARCH + PROPOSAL **revision 2** (after an independent architecture review). **Awaiting your review and approval.**
+**Status:** 🟡 RESEARCH + PROPOSAL **revision 3** (independent review fixes + your decisions D1–D14: on-prem Huawei DC, Cloudflare, native mobile). **Awaiting your approval.** Open: D15–D19 (doc 70 §1.2).
 **No implementation has started, and none will start without explicit approval.**
 **Date:** 2026-12-20
 

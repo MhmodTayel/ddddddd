@@ -40,4 +40,19 @@ The reviewer worked separately from the authors. It read every doc, ADR and rese
 - the connector core with conformance vectors;
 - the incident lessons that were adopted.
 
-## Round 2 — Your review (pending)
+## Round 2 — Your decisions (revision 3, 2026-12-20)
+
+You answered D1–D14 plus three follow-ups. Changes made:
+
+| Decision | Change | Where |
+|---|---|---|
+| D2 on-prem Huawei DC on Kubernetes | Topology, DR and scaling rewritten for on-prem; managed services replaced by Valkey + Sentinel, Patroni/CloudNativePG, Vault and S3-compatible storage; pre-provisioned capacity | doc 60 §1–§2, doc 30 §3.4/§7.1/§7.11, doc 40 §1, ADR-0003, **ADR-0015** |
+| D3 no CDN → Cloudflare | Cloudflare named as the edge; origin locked to Cloudflare | doc 60, ADR-0006/0015 index |
+| D12 native mobile queue screens | WebView/deep-link flow replaced by a native protocol over the same Front API | doc 40 §4, **ADR-0016** |
+| DR site not decided | v1 single-site but DR-ready; RTO stated honestly | doc 60 §1.2, doc 70 D15 |
+| Failure domains to be checked | New open item | doc 70 D16 |
+| Others (D1, D4–D11, D13, D14) | Matched the proposed defaults; recorded | doc 70 §1.1 |
+
+New open questions: D15–D19. New risks: on-prem elasticity, self-run HA operations, Sentinel quorum, single site, mobile timeline (doc 70 §2).
+
+## Round 3 — Your approval (pending)
