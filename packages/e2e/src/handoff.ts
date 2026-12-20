@@ -13,7 +13,7 @@ import { IDENTITY_HANDOFF_FRAGMENT } from "@flowgate/protocol";
 import { signIdentityHandoff } from "@flowgate/protocol/node";
 import { Redis } from "ioredis";
 import type { Browser, Page, Response } from "playwright";
-import { check, createAndPublishRoom, createStack, serveQueuePage } from "./stack.ts";
+import { check, createAndPublishRoom, createStack, retireRoom, serveQueuePage } from "./stack.ts";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright") as typeof import("playwright");
@@ -227,6 +227,7 @@ main()
   })
   .finally(async () => {
     stack.stop();
+    await retireRoom(pool, redis, rid);
     await pool.end().catch(() => {});
     redis.disconnect();
     setTimeout(() => process.exit(), 500).unref();

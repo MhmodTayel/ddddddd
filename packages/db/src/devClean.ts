@@ -13,6 +13,7 @@ export const TEST_ROOM_ID_PATTERNS: readonly RegExp[] = [
   /^drill-/,
   /^e2e-/,
   /^fc-/,
+  /^ho-/,
   /^inv-/,
   /^ir-/,
   /^load-/,
