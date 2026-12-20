@@ -36,6 +36,9 @@ flowController:
   env:
     REDIS_WAIT_REPLICAS: "1"
 
+eventBridge:
+  replicas: 2
+
 adminApi:
   replicas: 2
   env:

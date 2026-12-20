@@ -72,6 +72,20 @@ spec:
           annotations:
             summary: "Room {{ "{{ $labels.rid }}" }}: the Front API is failing closed ({{ "{{ $labels.reason }}" }})"
             description: "Visitors get 503 for this room. Check Valkey / Sentinel and the room directory."
+    - name: flowgate.event-bridge
+      rules:
+        - alert: FlowGateOutboxLag
+          expr: max(flowgate_outbox_lag_seconds) > {{ $th.outboxLagSeconds }}
+          for: 2m
+          labels: {severity: warning}
+          annotations:
+            summary: "Outbox events wait more than {{ $th.outboxLagSeconds }} s to reach RabbitMQ"
+            description: "event-bridge cannot relay event_outbox (RabbitMQ or PostgreSQL unreachable, or no replica running)."
+        - alert: FlowGateEventsDeadLettered
+          expr: sum by (type) (increase(flowgate_events_consumed_total{result=~"dead|invalid"}[10m])) > 0
+          labels: {severity: warning}
+          annotations:
+            summary: "Consumed {{ "{{ $labels.type }}" }} events were dead-lettered (queue flowgate.event-bridge.dead)"
     - name: flowgate.redis
       rules:
         - alert: FlowGateRedisErrorRate

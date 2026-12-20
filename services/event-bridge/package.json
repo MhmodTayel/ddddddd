@@ -1,0 +1,30 @@
+{
+  "name": "@flowgate/event-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "tsx src/main.ts",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json",
+    "build": "node ../../scripts/bundle.mjs src/main.ts --lua"
+  },
+  "dependencies": {
+    "@flowgate/db": "workspace:*",
+    "@flowgate/protocol": "workspace:*",
+    "@flowgate/redis-pool": "workspace:*",
+    "@flowgate/redis-scripts": "workspace:*",
+    "amqplib": "0.10.9",
+    "ioredis": "6.2.0",
+    "pg": "8.16.3",
+    "pino": "9.9.0"
+  },
+  "devDependencies": {
+    "@types/amqplib": "0.10.8",
+    "@types/pg": "8.15.5"
+  }
+}

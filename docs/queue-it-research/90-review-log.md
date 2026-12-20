@@ -381,3 +381,18 @@ Merged invite-only enqueue (code, signed token, userId list; single use inside t
 | 112 | **The web queue page sends no Tazkarti login**, so `notify` and `userId` invite lists only work for callers that send `Authorization` (native apps, client-reference) | **major (product gap)** | Open → wave 7: login hand-off for the web page (connector-issued short-lived identity assertion on the queue redirect, or a shared-domain cookie; to be decided with the contract) |
 | 113 | `rules.integration.test.ts` "abuse analytics" was flaky: with PoW diff 2, `solution: "0"` passes 1 in 4 | minor | **Fixed**: tests compute a guaranteed-failing solution |
 | 114 | Runbook F19 (no per-room 429 smoothing) is now covered by per-instance shedding | note | Runbooks to be updated in the wave 7 doc pass |
+
+## Wave 6 review: admin API and event bridge (architect) — 2026-12-20
+
+Merged the admin-API wave 6 work (real validation for the wave 6 room fields, invite lists with a Redis set sync, signed invite links, reports with streamed CSV, `GET /backend-health`, republish results for #86) and the new `services/event-bridge` (RabbitMQ consumer for `order.completed` / `checkout.health` / `event.soldout` with inbox dedupe and a DLX, plus a transactional outbox relay with publisher confirms). Architect rerun: db 43, admin-api 132, front-api 111, redis-scripts 82, event-bridge 27 tests; production bundle smoke 200 on every service incl. event-bridge.
+
+| # | Finding | Severity | Resolution |
+|---|---------|----------|------------|
+| 115 | Migration 0008 `ADD COLUMN IF NOT EXISTS dynamic_outflow jsonb` was a no-op: the column already existed as a boolean from 0001 | **major** (my contract error; found by the builder) | **Fixed** with `0009_dynamic_outflow_jsonb.sql` (0008 is already applied, so it stays unchanged) |
+| 116 | The invite hash was implemented twice (admin-api and front-api) | minor (drift risk) | **Fixed**: one `inviteHash`/`normalizeInviteCode` in `@flowgate/protocol/node`, used by both |
+| 117 | `RepublishResult` has no body slot; admin-api sends it in the `x-flowgate-republish` header (exposed via CORS) | contract gap | Accepted for now; the console reads the header. Fold into the response bodies at the wave 7 contract pass |
+| 118 | The Redis `invites` set carries a `!loaded` sentinel member (marks a complete rebuild, so `used` backfill cannot mistake a lost set for "all used") | note | Accepted: `ih` values are HMAC outputs or signed claims, so no visitor can present `!loaded`; `SCARD` is off by one by design |
+| 119 | `PUT /outflow` on a room with `dynamicOutflow` has no rule tying the value to `[minPerMin, maxPerMin]` | minor | The controller clamps it (wave 6 controller brief). Admin validation follows in wave 7 |
+| 120 | RabbitMQ 4 quorum queues did not count AMQP 0-9-1 requeues toward `x-delivery-limit` on the local 4.4.2 broker (builder observed > 1,800 redeliveries) | note | The bridge enforces 5 redeliveries from `x-acquired-count`; `x-delivery-limit` stays as a safety net. Verify on Tazkarti's broker version |
+| 121 | `order.completed` without `flowgateQid` or `userId` cannot be applied (anonymous visitors' qids are not derivable) | note | Messages without a room reference or identity go to the DLX. Tazkarti must send `flowgateQid` for anonymous checkouts (integration guide to say so in wave 7) |
+| 122 | Helm changes for event-bridge could not be rendered (`helm` is not installed here) | go-live gate | `helm lint`/`template` in CI or on the cluster |

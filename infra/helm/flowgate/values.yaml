@@ -30,7 +30,7 @@ externalSecrets:
 # ---------------------------------------------------------------- Valkey instances (doc 60 §1, FLOWGATE_REDIS_INSTANCES)
 # Every room is pinned to one named instance (room.redis_instance, default "default"). Each instance is a
 # Sentinel-monitored primary (`sentinels` + master group `name`) or a direct `url` (dev only). The map is rendered as
-# JSON into FLOWGATE_REDIS_INSTANCES for front-api, flow-controller and admin-api. Passwords are NEVER here: set
+# JSON into FLOWGATE_REDIS_INSTANCES for front-api, flow-controller, event-bridge and admin-api. Passwords are NEVER here: set
 # FLOWGATE_REDIS_PASSWORD (or FLOWGATE_REDIS_PASSWORD_<NAME>, NAME upper-cased, "-" -> "_") in each component's Vault object.
 # Dedicated mega-room primaries (doc 60 §1.1) are extra entries here + a `networkPolicy.valkey.additional` target.
 redis:
@@ -42,7 +42,7 @@ redis:
 
 # ---------------------------------------------------------------- Monitoring (prometheus-operator CRDs + Grafana sidecar)
 monitoring:
-  # ServiceMonitor for front-api (metrics port) and flow-controller (/metrics on its port).
+  # ServiceMonitor for front-api (metrics port), flow-controller and event-bridge (/metrics on their ports).
   serviceMonitors:
     enabled: false
     interval: 5s
@@ -58,6 +58,7 @@ monitoring:
       outflowDeviation: 0.15
       enqueueP99Seconds: 0.3
       redisErrorRate: 0.01
+      outboxLagSeconds: 60
       valkeyMemoryRatio: 0.7
   # Grafana dashboards (operator + platform) as ConfigMaps picked up by the Grafana sidecar.
   dashboards:
@@ -132,6 +133,27 @@ flowController:
   nodeSelector: {}
   tolerations: []
   serviceMonitor: { enabled: false } # prometheus-operator CRD
+
+# ---------------------------------------------------------------- Event bridge (RabbitMQ <-> FlowGate, ADR-0013)
+# Consumes tazkarti.order.completed / checkout.health / event.soldout and relays event_outbox rows to the `flowgate`
+# exchange. Stateless; 2 replicas: delivery is competing-consumer, the outbox relay uses FOR UPDATE SKIP LOCKED.
+eventBridge:
+  enabled: true
+  dataPlane: false
+  image: { repository: event-bridge }
+  replicas: 2
+  port: 9102
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { memory: 256Mi }
+  pdb: { minAvailable: 1 }
+  terminationGracePeriodSeconds: 30
+  env:
+    EVENT_BRIDGE_PREFETCH: "50"
+    LOG_LEVEL: info
+  secret: { enabled: true } # AMQP_URL, DATABASE_URL, FLOWGATE_ROOM_SECRET, FLOWGATE_HASH_PEPPER (+ Valkey passwords)
+  nodeSelector: {}
+  tolerations: []
 
 # ---------------------------------------------------------------- Admin API (control plane)
 adminApi:
@@ -225,6 +247,7 @@ networkPolicy:
       additional: [],
     }
   postgres: { namespace: postgres, podLabels: { cnpg.io/cluster: flowgate-pg }, port: 5432 }
+  rabbitmq: { namespace: rabbitmq, podLabels: { app.kubernetes.io/name: rabbitmq }, port: 5672 } # event-bridge (AMQP, no TLS port)
   s3: { namespace: minio, podLabels: { v1.min.io/tenant: flowgate }, port: 9000 }
   ingress: { namespace: ingress-nginx, podLabels: { app.kubernetes.io/name: ingress-nginx } } # queue ingress class
   adminIngress: {

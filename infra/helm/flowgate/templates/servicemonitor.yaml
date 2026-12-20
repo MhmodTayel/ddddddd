@@ -4,6 +4,9 @@
 {{- if and .Values.flowController.enabled (or $sm.enabled .Values.flowController.serviceMonitor.enabled) }}
 {{- $targets = append $targets (dict "name" "flow-controller" "key" "flowController") }}
 {{- end }}
+{{- if and .Values.eventBridge.enabled $sm.enabled }}
+{{- $targets = append $targets (dict "name" "event-bridge" "key" "eventBridge") }}
+{{- end }}
 {{- if and .Values.frontApi.enabled $sm.enabled }}
 {{- $targets = append $targets (dict "name" "front-api" "key" "frontApi") }}
 {{- end }}

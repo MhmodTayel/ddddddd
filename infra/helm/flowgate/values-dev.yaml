@@ -36,6 +36,12 @@ flowController:
   resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 256Mi } }
   env: { REDIS_WAIT_REPLICAS: "0", LOG_LEVEL: debug }
 
+eventBridge:
+  replicas: 2 # still 2: exercises the SKIP LOCKED outbox relay and competing consumers
+  pdb: null
+  resources: { requests: { cpu: 50m, memory: 96Mi }, limits: { memory: 192Mi } }
+  env: { LOG_LEVEL: debug }
+
 adminApi:
   replicas: 1
   pdb: null

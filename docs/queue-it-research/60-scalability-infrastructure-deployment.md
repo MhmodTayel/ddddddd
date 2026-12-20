@@ -177,10 +177,14 @@ only for rooms that exist (unknown ids are counted under `rid="_unknown"`).
 | `flowgate_safetynet_transitions_total` | counter | `rid`, `to` (`active`, `dormant`) | Controller |
 | `flowgate_try_pass_total` | counter | `rid`, `decision` (`pass`, `queue`) | Front API |
 | `flowgate_shed_total` | counter | `instance`, `route` (`enqueue`, `redeem`, `ticket_status`, `consume`) | Front API (data-plane script calls refused with 429 `TOO_MANY_REQUESTS` above `FRONT_REDIS_MAX_INFLIGHT`) |
+| `flowgate_events_consumed_total` | counter | `type` (`tazkarti.order.completed`, `tazkarti.checkout.health`, `tazkarti.event.soldout`), `result` (`ok`, `duplicate`, `no_room`, `invalid`, `retry`, `dead`) | Event Bridge (`EVENT_BRIDGE_PORT`, default 9102) |
+| `flowgate_outbox_published_total` | counter | — | Event Bridge (rows relayed from `event_outbox` to exchange `flowgate`) |
+| `flowgate_outbox_lag_seconds` | gauge | — | Event Bridge (age of the oldest unsent `event_outbox` row; 0 when empty) |
+| `flowgate_outbox_errors_total` | counter | — | Event Bridge (failed relay attempts: broker or PostgreSQL errors) |
 
 Alerts (PrometheusRule in the Helm chart) implement the SLOs above: tick lag > 3 s for 30 s; effective
 outflow off target by > 15 % for 2 min; enqueue p99 > 300 ms for 5 min; any `flowgate_fail_closed_total`
-increase on an active room; Redis error rate > 1 %; Valkey memory > 70 % (from the Valkey exporter).
+increase on an active room; `flowgate_outbox_lag_seconds` > 60 s for 2 min; any `dead`/`invalid` consumed event; Redis error rate > 1 %; Valkey memory > 70 % (from the Valkey exporter).
 
 ## 6. Load-testing plan (before any go-live)
 - k6 or Gatling distributed (or Artillery). A synthetic population of 2M virtual waiters is simulated by **ticket holders polling the CDN**, which is cheap. The real stress is the **enqueue burst of 50–100k/s** and the **redeem rate**.

@@ -24,6 +24,7 @@ node_svc() { # name dir port port_env health_path [extra build args...]
 
 node_svc front-api services/front-api 8080 FRONT_PORT /readyz
 node_svc flow-controller services/flow-controller 9100 CONTROLLER_PORT /healthz
+node_svc event-bridge services/event-bridge 9102 EVENT_BRIDGE_PORT /healthz
 node_svc db-migrate packages/db 8080 PORT /healthz --build-arg ENTRY=migrate.mjs
 
 # shellcheck disable=SC2086

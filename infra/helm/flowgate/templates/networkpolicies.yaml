@@ -36,10 +36,11 @@ spec:
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
 {{- /* component policies */}}
-{{- $targets := dict "valkey" $np.valkey "postgres" $np.postgres "s3" $np.s3 }}
+{{- $targets := dict "valkey" $np.valkey "postgres" $np.postgres "s3" $np.s3 "rabbitmq" $np.rabbitmq }}
 {{- range $comp := list
       (dict "name" "front-api" "enabled" $.Values.frontApi.enabled "port" $.Values.frontApi.port "from" "ingress" "to" (list "valkey" "postgres") "ext" $np.frontApiExternalEgress)
       (dict "name" "flow-controller" "enabled" $.Values.flowController.enabled "port" $.Values.flowController.port "from" "monitoring" "to" (list "valkey" "postgres") "ext" (dict "enabled" false))
+      (dict "name" "event-bridge" "enabled" $.Values.eventBridge.enabled "port" $.Values.eventBridge.port "from" "monitoring" "to" (list "rabbitmq" "postgres" "valkey") "ext" (dict "enabled" false))
       (dict "name" "admin-api" "enabled" $.Values.adminApi.enabled "port" $.Values.adminApi.port "from" "adminIngress" "to" (list "postgres" "valkey" "s3") "ext" $np.adminApiExternalEgress)
       (dict "name" "queue-page" "enabled" $.Values.queuePage.enabled "port" $.Values.queuePage.port "from" "ingress" "to" (list) "ext" (dict "enabled" false))
       (dict "name" "admin" "enabled" $.Values.admin.enabled "port" $.Values.admin.port "from" "adminIngress" "to" (list) "ext" (dict "enabled" false)) }}
