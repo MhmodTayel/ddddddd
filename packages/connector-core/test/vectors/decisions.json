@@ -151,6 +151,32 @@
         "safetyNet": null,
         "rid": "match-linked"
       },
+      "match-linked-ident": {
+        "enabled": true,
+        "mode": "scheduled",
+        "sessionValidityMin": 20,
+        "sessionMode": "f",
+        "cookieDomain": ".tazkarti.com",
+        "singleUseAdmission": false,
+        "consumeFailPolicy": "open",
+        "identityRequired": true,
+        "linkedRoomIds": ["match-1"],
+        "safetyNet": null,
+        "rid": "match-linked-ident"
+      },
+      "match-linked-sn": {
+        "enabled": true,
+        "mode": "scheduled",
+        "sessionValidityMin": 20,
+        "sessionMode": "f",
+        "cookieDomain": ".tazkarti.com",
+        "singleUseAdmission": false,
+        "consumeFailPolicy": "open",
+        "identityRequired": false,
+        "linkedRoomIds": ["match-safety"],
+        "safetyNet": null,
+        "rid": "match-linked-sn"
+      },
       "match-disabled": {
         "enabled": false,
         "mode": "scheduled",
@@ -465,6 +491,48 @@
         "action": {
           "type": "queue",
           "rid": "match-handoff-req"
+        }
+      },
+      {
+        "name": "linked-ident",
+        "triggers": [
+          {
+            "logic": "and",
+            "parts": [
+              {
+                "validator": "path",
+                "operator": "starts-with",
+                "values": ["/linked-ident/"],
+                "negate": false,
+                "ignoreCase": false
+              }
+            ]
+          }
+        ],
+        "action": {
+          "type": "queue",
+          "rid": "match-linked-ident"
+        }
+      },
+      {
+        "name": "linked-sn",
+        "triggers": [
+          {
+            "logic": "and",
+            "parts": [
+              {
+                "validator": "path",
+                "operator": "starts-with",
+                "values": ["/linked-sn/"],
+                "negate": false,
+                "ignoreCase": false
+              }
+            ]
+          }
+        ],
+        "action": {
+          "type": "queue",
+          "rid": "match-linked-sn"
         }
       },
       {
@@ -1285,7 +1353,7 @@
         "decision": {
           "type": "pass",
           "setCookies": [
-            "flowgate_s_match-linked=v1.ik-1.match-linked.qid-9.1800000200.20.f.exempt..SI1qDmJh9URdaa2_tz_4E0HyxG-aqVE9qlZYupP7Ssw; Path=/; Max-Age=1200; Domain=.tazkarti.com; Secure; HttpOnly; SameSite=Lax"
+            "flowgate_s_match-linked=v1.ik-1.match-linked.qid-9.1800000200.19.f.exempt..yngnxz4oQk1obIiGGT26_JABsyQMwHs7Wu9inHWwsgQ; Path=/; Max-Age=1140; Domain=.tazkarti.com; Secure; HttpOnly; SameSite=Lax"
           ],
           "responseHeaders": {}
         },
@@ -1293,6 +1361,165 @@
           "rid": "match-linked",
           "reason": "exempt",
           "via": "cookie"
+        }
+      }
+    },
+    {
+      "name": "linked room: B session is capped at A's remaining lifetime (A has 4 min left)",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/linked/x",
+        "headers": {
+          "accept": "text/html"
+        },
+        "cookies": {
+          "flowgate_s_match-1": "v1.ik-1.match-1.qid-9.1800000140.5.f.queue..5DR7tlI4KikD88R8QtKlRFlO6y3dciAcp1doEkZygAc"
+        },
+        "isNavigation": true
+      },
+      "expect": {
+        "decision": {
+          "type": "pass",
+          "setCookies": [
+            "flowgate_s_match-linked=v1.ik-1.match-linked.qid-9.1800000200.4.f.exempt..ZDb1L6s2FT14GQfCpUdyI8eC_1e-kZIKuL6dRyrF7RA; Path=/; Max-Age=240; Domain=.tazkarti.com; Secure; HttpOnly; SameSite=Lax"
+          ],
+          "responseHeaders": {}
+        },
+        "visitor": {
+          "rid": "match-linked",
+          "reason": "exempt",
+          "via": "cookie"
+        }
+      }
+    },
+    {
+      "name": "linked room: B identity-required, A session without idh → queue",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/linked-ident/x",
+        "headers": {
+          "accept": "text/html"
+        },
+        "cookies": {
+          "flowgate_s_match-1": "v1.ik-1.match-1.qid-9.1800000140.20.f.queue..GIYyduWH3AXDFLKEdbQmTLPgdjL1AmLSoSwI4jvDQyo"
+        },
+        "isNavigation": true,
+        "userId": "user-42"
+      },
+      "expect": {
+        "decision": {
+          "type": "redirect",
+          "status": 302,
+          "location": "https://queue.tazkarti.com/r/match-linked-ident?target=https%3A%2F%2Ftazkarti.com%2Flinked-ident%2Fx",
+          "setCookies": [],
+          "responseHeaders": {
+            "cache-control": "no-store"
+          }
+        }
+      }
+    },
+    {
+      "name": "linked room: B identity-required, A session of another user → queue",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/linked-ident/x",
+        "headers": {
+          "accept": "text/html"
+        },
+        "cookies": {
+          "flowgate_s_match-1": "v1.ik-1.match-1.qid-9.1800000140.20.f.queue.9wQ8i-py_GXm5zeVQQbeKg.eFN082KptqPFii0kolYrZfVDWF8P18DDiNV2bbxF9tg"
+        },
+        "isNavigation": true,
+        "userId": "user-43"
+      },
+      "expect": {
+        "decision": {
+          "type": "redirect",
+          "status": 302,
+          "location": "https://queue.tazkarti.com/r/match-linked-ident?target=https%3A%2F%2Ftazkarti.com%2Flinked-ident%2Fx",
+          "setCookies": [],
+          "responseHeaders": {
+            "cache-control": "no-store"
+          }
+        }
+      }
+    },
+    {
+      "name": "linked room: B identity-required, A session of the same user passes",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/linked-ident/x",
+        "headers": {
+          "accept": "text/html"
+        },
+        "cookies": {
+          "flowgate_s_match-1": "v1.ik-1.match-1.qid-9.1800000140.20.f.queue.9wQ8i-py_GXm5zeVQQbeKg.eFN082KptqPFii0kolYrZfVDWF8P18DDiNV2bbxF9tg"
+        },
+        "isNavigation": true,
+        "userId": "user-42"
+      },
+      "expect": {
+        "decision": {
+          "type": "pass",
+          "setCookies": [
+            "flowgate_s_match-linked-ident=v1.ik-1.match-linked-ident.qid-9.1800000200.19.f.exempt.9wQ8i-py_GXm5zeVQQbeKg.MU0jv5st-OKWMe1kXt7xdT9xmYt8bKRZapVAFudD858; Path=/; Max-Age=1140; Domain=.tazkarti.com; Secure; HttpOnly; SameSite=Lax"
+          ],
+          "responseHeaders": {}
+        },
+        "visitor": {
+          "rid": "match-linked-ident",
+          "reason": "exempt",
+          "via": "cookie"
+        }
+      }
+    },
+    {
+      "name": "linked room: an rt=timeout session of A is never exempted → queue",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/linked-sn/x",
+        "headers": {
+          "accept": "text/html"
+        },
+        "cookies": {
+          "flowgate_s_match-safety": "v1.ik-1.match-safety.timeout.1800000140.3.f.timeout..QOQaBFlOtHxGFnPi_xFxDEZViv64F9887AVd43OFDXY"
+        },
+        "isNavigation": true
+      },
+      "expect": {
+        "decision": {
+          "type": "redirect",
+          "status": 302,
+          "location": "https://queue.tazkarti.com/r/match-linked-sn?target=https%3A%2F%2Ftazkarti.com%2Flinked-sn%2Fx",
+          "setCookies": [],
+          "responseHeaders": {
+            "cache-control": "no-store"
+          }
+        }
+      }
+    },
+    {
+      "name": "linked room: an rt=safetynet session of A is never exempted → queue",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/linked-sn/x",
+        "headers": {
+          "accept": "text/html"
+        },
+        "cookies": {
+          "flowgate_s_match-safety": "v1.ik-1.match-safety.sn-qid-1.1800000140.20.f.safetynet..i-3KHv7QoDsCj1JrN5uyKVT2lGN1Q36SM5cf6ix7Yvw"
+        },
+        "isNavigation": true
+      },
+      "expect": {
+        "decision": {
+          "type": "redirect",
+          "status": 302,
+          "location": "https://queue.tazkarti.com/r/match-linked-sn?target=https%3A%2F%2Ftazkarti.com%2Flinked-sn%2Fx",
+          "setCookies": [],
+          "responseHeaders": {
+            "cache-control": "no-store"
+          }
         }
       }
     },
@@ -2368,51 +2595,6 @@
       }
     },
     {
-      "name": "safety net try-pass 503 + open policy → short rt=timeout session and pass",
-      "request": {
-        "method": "GET",
-        "url": "https://tazkarti.com/safety/book?x=1",
-        "headers": {
-          "accept": "text/html",
-          "user-agent": "Mozilla/5.0 vector"
-        },
-        "cookies": {},
-        "isNavigation": true,
-        "ip": "203.0.113.7"
-      },
-      "ports": {
-        "tryPass": {
-          "result": "http",
-          "status": 503
-        }
-      },
-      "expect": {
-        "decision": {
-          "type": "pass",
-          "setCookies": [
-            "flowgate_s_match-safety=v1.ik-1.match-safety.timeout.1800000200.3.f.timeout..1D9qFmveqV1zylTB7ddOH3rYldprl51-mf8U9eH_iRA; Path=/; Max-Age=180; Domain=.tazkarti.com; Secure; HttpOnly; SameSite=Lax"
-          ],
-          "responseHeaders": {}
-        },
-        "tryPass": [
-          {
-            "rid": "match-safety",
-            "url": "https://tazkarti.com/safety/book?x=1",
-            "ua": "Mozilla/5.0 vector"
-          }
-        ],
-        "visitor": {
-          "rid": "match-safety",
-          "reason": "timeout",
-          "via": "cookie"
-        }
-      },
-      "shadow": {
-        "decision": "pass",
-        "reason": "would_try_pass"
-      }
-    },
-    {
       "name": "safety net try-pass timeout + closed policy → fail closed (503)",
       "request": {
         "method": "GET",
@@ -2448,7 +2630,7 @@
       }
     },
     {
-      "name": "safety net try-pass 500 + closed policy → fail closed (503)",
+      "name": "safety net try-pass 500 + closed policy → fail closed (queue redirect)",
       "request": {
         "method": "GET",
         "url": "https://tazkarti.com/safety-closed/book",
@@ -2468,7 +2650,13 @@
       },
       "expect": {
         "decision": {
-          "type": "fail-closed"
+          "type": "redirect",
+          "status": 302,
+          "location": "https://queue.tazkarti.com/r/match-safety-closed?target=https%3A%2F%2Ftazkarti.com%2Fsafety-closed%2Fbook",
+          "setCookies": [],
+          "responseHeaders": {
+            "cache-control": "no-store"
+          }
         },
         "tryPass": [
           {
@@ -2484,7 +2672,7 @@
       }
     },
     {
-      "name": "safety net PASS with a badly signed admission token is an error (open → timeout session)",
+      "name": "safety net try-pass 429 + open policy → fail closed (queue), never a pass",
       "request": {
         "method": "GET",
         "url": "https://tazkarti.com/safety/book?x=1",
@@ -2498,9 +2686,315 @@
       },
       "ports": {
         "tryPass": {
-          "result": "pass",
-          "admissionToken": "eyJhbGciOiJFZERTQSIsImtpZCI6ImstMjAyNi0wMSIsInR5cCI6ImZsb3dnYXRlLWFkbStqd3MifQ.eyJyaWQiOiJtYXRjaC1zYWZldHkiLCJxaWQiOiJxaWQtMSIsInJ0Ijoic2FmZXR5bmV0IiwiaWF0IjoxODAwMDAwMTAwLCJleHAiOjE4MDAwMDAyMjAsInRndCI6Imh0dHBzOi8vdGF6a2FydGkuY29tL3NhZmV0eS9ib29rP3g9MSIsInN2IjoyMCwic20iOiJmIiwianRpIjoiSlNZbktDa3FLeXd0TGk4d01USXpOQSJ9.DcN8YP5xDLoHyC3ot7MKFSmyN9NYM_1w-e724u6EbMCoVunOs5MgyaPVkG5FaqacXq1Wb0uUTjVn3lK6cgzwBw"
+          "result": "http",
+          "status": 429
         }
+      },
+      "expect": {
+        "decision": {
+          "type": "redirect",
+          "status": 302,
+          "location": "https://queue.tazkarti.com/r/match-safety?target=https%3A%2F%2Ftazkarti.com%2Fsafety%2Fbook%3Fx%3D1",
+          "setCookies": [],
+          "responseHeaders": {
+            "cache-control": "no-store"
+          }
+        },
+        "tryPass": [
+          {
+            "rid": "match-safety",
+            "url": "https://tazkarti.com/safety/book?x=1",
+            "ua": "Mozilla/5.0 vector"
+          }
+        ]
+      },
+      "shadow": {
+        "decision": "pass",
+        "reason": "would_try_pass"
+      }
+    },
+    {
+      "name": "safety net try-pass 503 + open policy → fail closed (queue), never a pass",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/safety/book?x=1",
+        "headers": {
+          "accept": "text/html",
+          "user-agent": "Mozilla/5.0 vector"
+        },
+        "cookies": {},
+        "isNavigation": true,
+        "ip": "203.0.113.7"
+      },
+      "ports": {
+        "tryPass": {
+          "result": "http",
+          "status": 503
+        }
+      },
+      "expect": {
+        "decision": {
+          "type": "redirect",
+          "status": 302,
+          "location": "https://queue.tazkarti.com/r/match-safety?target=https%3A%2F%2Ftazkarti.com%2Fsafety%2Fbook%3Fx%3D1",
+          "setCookies": [],
+          "responseHeaders": {
+            "cache-control": "no-store"
+          }
+        },
+        "tryPass": [
+          {
+            "rid": "match-safety",
+            "url": "https://tazkarti.com/safety/book?x=1",
+            "ua": "Mozilla/5.0 vector"
+          }
+        ]
+      },
+      "shadow": {
+        "decision": "pass",
+        "reason": "would_try_pass"
+      }
+    },
+    {
+      "name": "safety net try-pass 404 + open policy → fail closed (queue), never a pass",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/safety/book?x=1",
+        "headers": {
+          "accept": "text/html",
+          "user-agent": "Mozilla/5.0 vector"
+        },
+        "cookies": {},
+        "isNavigation": true,
+        "ip": "203.0.113.7"
+      },
+      "ports": {
+        "tryPass": {
+          "result": "http",
+          "status": 404
+        }
+      },
+      "expect": {
+        "decision": {
+          "type": "redirect",
+          "status": 302,
+          "location": "https://queue.tazkarti.com/r/match-safety?target=https%3A%2F%2Ftazkarti.com%2Fsafety%2Fbook%3Fx%3D1",
+          "setCookies": [],
+          "responseHeaders": {
+            "cache-control": "no-store"
+          }
+        },
+        "tryPass": [
+          {
+            "rid": "match-safety",
+            "url": "https://tazkarti.com/safety/book?x=1",
+            "ua": "Mozilla/5.0 vector"
+          }
+        ]
+      },
+      "shadow": {
+        "decision": "pass",
+        "reason": "would_try_pass"
+      }
+    },
+    {
+      "name": "safety net try-pass 429 on an AJAX request → x-flowgate-redirect (fail closed)",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/safety/api/seats",
+        "headers": {
+          "accept": "application/json",
+          "user-agent": "Mozilla/5.0 vector",
+          "x-flowgate-ajax": "https://tazkarti.com/safety/page"
+        },
+        "cookies": {},
+        "isNavigation": false,
+        "ip": "203.0.113.7"
+      },
+      "ports": {
+        "tryPass": {
+          "result": "http",
+          "status": 429
+        }
+      },
+      "expect": {
+        "decision": {
+          "type": "ajax-queue",
+          "status": 200,
+          "responseHeaders": {
+            "cache-control": "no-store",
+            "x-flowgate-redirect": "https://queue.tazkarti.com/r/match-safety?target=https%3A%2F%2Ftazkarti.com%2Fsafety%2Fpage",
+            "access-control-expose-headers": "x-flowgate-redirect"
+          }
+        },
+        "tryPass": [
+          {
+            "rid": "match-safety",
+            "url": "https://tazkarti.com/safety/api/seats",
+            "ua": "Mozilla/5.0 vector"
+          }
+        ]
+      },
+      "shadow": {
+        "decision": "pass",
+        "reason": "would_try_pass"
+      }
+    },
+    {
+      "name": "safety net try-pass bad_response + open policy → fail closed (queue)",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/safety/book?x=1",
+        "headers": {
+          "accept": "text/html",
+          "user-agent": "Mozilla/5.0 vector"
+        },
+        "cookies": {},
+        "isNavigation": true,
+        "ip": "203.0.113.7"
+      },
+      "ports": {
+        "tryPass": {
+          "result": "bad_response"
+        }
+      },
+      "expect": {
+        "decision": {
+          "type": "redirect",
+          "status": 302,
+          "location": "https://queue.tazkarti.com/r/match-safety?target=https%3A%2F%2Ftazkarti.com%2Fsafety%2Fbook%3Fx%3D1",
+          "setCookies": [],
+          "responseHeaders": {
+            "cache-control": "no-store"
+          }
+        },
+        "tryPass": [
+          {
+            "rid": "match-safety",
+            "url": "https://tazkarti.com/safety/book?x=1",
+            "ua": "Mozilla/5.0 vector"
+          }
+        ]
+      },
+      "shadow": {
+        "decision": "pass",
+        "reason": "would_try_pass"
+      }
+    },
+    {
+      "name": "safety net try-pass timeout after a recent queue answer → fail closed (queue)",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/safety/book?x=1",
+        "headers": {
+          "accept": "text/html",
+          "user-agent": "Mozilla/5.0 vector"
+        },
+        "cookies": {},
+        "isNavigation": true,
+        "ip": "203.0.113.7"
+      },
+      "ports": {
+        "tryPass": {
+          "result": "timeout"
+        }
+      },
+      "memory": {
+        "rid": "match-safety",
+        "answer": "queue",
+        "ageSec": 10
+      },
+      "expect": {
+        "decision": {
+          "type": "redirect",
+          "status": 302,
+          "location": "https://queue.tazkarti.com/r/match-safety?target=https%3A%2F%2Ftazkarti.com%2Fsafety%2Fbook%3Fx%3D1",
+          "setCookies": [],
+          "responseHeaders": {
+            "cache-control": "no-store"
+          }
+        },
+        "tryPass": [
+          {
+            "rid": "match-safety",
+            "url": "https://tazkarti.com/safety/book?x=1",
+            "ua": "Mozilla/5.0 vector"
+          }
+        ]
+      },
+      "shadow": {
+        "decision": "pass",
+        "reason": "would_try_pass"
+      }
+    },
+    {
+      "name": "safety net try-pass network error after a recent queue answer → fail closed (queue)",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/safety/book?x=1",
+        "headers": {
+          "accept": "text/html",
+          "user-agent": "Mozilla/5.0 vector"
+        },
+        "cookies": {},
+        "isNavigation": true,
+        "ip": "203.0.113.7"
+      },
+      "ports": {
+        "tryPass": {
+          "result": "network"
+        }
+      },
+      "memory": {
+        "rid": "match-safety",
+        "answer": "queue",
+        "ageSec": 60
+      },
+      "expect": {
+        "decision": {
+          "type": "redirect",
+          "status": 302,
+          "location": "https://queue.tazkarti.com/r/match-safety?target=https%3A%2F%2Ftazkarti.com%2Fsafety%2Fbook%3Fx%3D1",
+          "setCookies": [],
+          "responseHeaders": {
+            "cache-control": "no-store"
+          }
+        },
+        "tryPass": [
+          {
+            "rid": "match-safety",
+            "url": "https://tazkarti.com/safety/book?x=1",
+            "ua": "Mozilla/5.0 vector"
+          }
+        ]
+      },
+      "shadow": {
+        "decision": "pass",
+        "reason": "would_try_pass"
+      }
+    },
+    {
+      "name": "safety net try-pass timeout, queue answer older than 60 s → open policy applies",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/safety/book?x=1",
+        "headers": {
+          "accept": "text/html",
+          "user-agent": "Mozilla/5.0 vector"
+        },
+        "cookies": {},
+        "isNavigation": true,
+        "ip": "203.0.113.7"
+      },
+      "ports": {
+        "tryPass": {
+          "result": "timeout"
+        }
+      },
+      "memory": {
+        "rid": "match-safety",
+        "answer": "queue",
+        "ageSec": 61
       },
       "expect": {
         "decision": {
@@ -2522,6 +3016,97 @@
           "reason": "timeout",
           "via": "cookie"
         }
+      },
+      "shadow": {
+        "decision": "pass",
+        "reason": "would_try_pass"
+      }
+    },
+    {
+      "name": "safety net try-pass timeout after a recent PASS answer → open policy applies",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/safety/book?x=1",
+        "headers": {
+          "accept": "text/html",
+          "user-agent": "Mozilla/5.0 vector"
+        },
+        "cookies": {},
+        "isNavigation": true,
+        "ip": "203.0.113.7"
+      },
+      "ports": {
+        "tryPass": {
+          "result": "timeout"
+        }
+      },
+      "memory": {
+        "rid": "match-safety",
+        "answer": "pass",
+        "ageSec": 5
+      },
+      "expect": {
+        "decision": {
+          "type": "pass",
+          "setCookies": [
+            "flowgate_s_match-safety=v1.ik-1.match-safety.timeout.1800000200.3.f.timeout..1D9qFmveqV1zylTB7ddOH3rYldprl51-mf8U9eH_iRA; Path=/; Max-Age=180; Domain=.tazkarti.com; Secure; HttpOnly; SameSite=Lax"
+          ],
+          "responseHeaders": {}
+        },
+        "tryPass": [
+          {
+            "rid": "match-safety",
+            "url": "https://tazkarti.com/safety/book?x=1",
+            "ua": "Mozilla/5.0 vector"
+          }
+        ],
+        "visitor": {
+          "rid": "match-safety",
+          "reason": "timeout",
+          "via": "cookie"
+        }
+      },
+      "shadow": {
+        "decision": "pass",
+        "reason": "would_try_pass"
+      }
+    },
+    {
+      "name": "safety net PASS with a badly signed admission token is a bad response (fail closed, queue)",
+      "request": {
+        "method": "GET",
+        "url": "https://tazkarti.com/safety/book?x=1",
+        "headers": {
+          "accept": "text/html",
+          "user-agent": "Mozilla/5.0 vector"
+        },
+        "cookies": {},
+        "isNavigation": true,
+        "ip": "203.0.113.7"
+      },
+      "ports": {
+        "tryPass": {
+          "result": "pass",
+          "admissionToken": "eyJhbGciOiJFZERTQSIsImtpZCI6ImstMjAyNi0wMSIsInR5cCI6ImZsb3dnYXRlLWFkbStqd3MifQ.eyJyaWQiOiJtYXRjaC1zYWZldHkiLCJxaWQiOiJxaWQtMSIsInJ0Ijoic2FmZXR5bmV0IiwiaWF0IjoxODAwMDAwMTAwLCJleHAiOjE4MDAwMDAyMjAsInRndCI6Imh0dHBzOi8vdGF6a2FydGkuY29tL3NhZmV0eS9ib29rP3g9MSIsInN2IjoyMCwic20iOiJmIiwianRpIjoiSlNZbktDa3FLeXd0TGk4d01USXpOQSJ9.DcN8YP5xDLoHyC3ot7MKFSmyN9NYM_1w-e724u6EbMCoVunOs5MgyaPVkG5FaqacXq1Wb0uUTjVn3lK6cgzwBw"
+        }
+      },
+      "expect": {
+        "decision": {
+          "type": "redirect",
+          "status": 302,
+          "location": "https://queue.tazkarti.com/r/match-safety?target=https%3A%2F%2Ftazkarti.com%2Fsafety%2Fbook%3Fx%3D1",
+          "setCookies": [],
+          "responseHeaders": {
+            "cache-control": "no-store"
+          }
+        },
+        "tryPass": [
+          {
+            "rid": "match-safety",
+            "url": "https://tazkarti.com/safety/book?x=1",
+            "ua": "Mozilla/5.0 vector"
+          }
+        ]
       },
       "shadow": {
         "decision": "pass",
@@ -2767,7 +3352,7 @@
         "decision": {
           "type": "pass",
           "setCookies": [
-            "flowgate_s_match-linked=v1.ik-1.match-linked.Q7mK2xT9bVwL4nR8sD1fGh.1800000200.20.f.exempt..uqhRI4OfOXWAEgazrHufiZ2ah4CuX3KgcytXfd4z4xU; Path=/; Max-Age=1200; Domain=.tazkarti.com; Secure; HttpOnly; SameSite=Lax"
+            "flowgate_s_match-linked=v1.ik-1.match-linked.Q7mK2xT9bVwL4nR8sD1fGh.1800000200.19.f.exempt..j9SD-VD1IFtWVQO9cbzLqvFCMWiNLkPSG-rlQTunFL4; Path=/; Max-Age=1140; Domain=.tazkarti.com; Secure; HttpOnly; SameSite=Lax"
           ],
           "responseHeaders": {}
         },

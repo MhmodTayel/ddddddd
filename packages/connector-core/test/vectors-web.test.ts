@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   type ConnectorContext,
   type ConnectorRequest,
+  createTryPassMemory,
   type Decision,
   decide,
   type FrontApiPort,
@@ -23,7 +24,9 @@ type VectorTryPass =
   | { result: "pass"; admissionToken: string }
   | { result: "queue" }
   | { result: "timeout" }
-  | { result: "http"; status: number };
+  | { result: "http"; status: number }
+  | { result: "network" }
+  | { result: "bad_response" };
 const snapshot = vectors.snapshot as unknown as IntegrationConfigSnapshot;
 
 describe("decision conformance vectors (WebCrypto)", () => {
@@ -54,6 +57,8 @@ describe("decision conformance vectors (WebCrypto)", () => {
           if (p?.result === "pass") return { kind: "pass", admissionToken: p.admissionToken };
           if (p?.result === "queue") return { kind: "queue", queueUrl: "ignored" };
           if (p?.result === "http") return { kind: "error", reason: "http", status: p.status };
+          if (p?.result === "network") return { kind: "error", reason: "network" };
+          if (p?.result === "bad_response") return { kind: "error", reason: "bad_response" };
           return { kind: "error", reason: "timeout" };
         },
       };
@@ -65,7 +70,11 @@ describe("decision conformance vectors (WebCrypto)", () => {
         nowSec: vectors.nowSec,
         crypto: webCrypto,
         frontApi,
+        tryPassMemory: createTryPassMemory(),
       };
+      const mem = (c as { memory?: { rid: string; answer: "pass" | "queue"; ageSec: number } })
+        .memory;
+      if (mem) ctx.tryPassMemory?.set(mem.rid, mem.answer, vectors.nowSec - mem.ageSec);
       const decision = await decide(c.request as unknown as ConnectorRequest, ctx);
       const exp = c.expect as {
         decision: unknown;

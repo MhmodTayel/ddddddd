@@ -170,6 +170,52 @@ describe("JwksProvider", () => {
     p.start();
     p.stop();
   });
+  it("Review H13: selects keys by fg_use; a legacy key set (no fg_use) accepts all and warns", async () => {
+    const k2 = ed25519FromSeed(new Uint8Array(32).fill(5), "k2");
+    const k3 = ed25519FromSeed(new Uint8Array(32).fill(6), "k3");
+    const jwks = {
+      keys: [
+        { ...publicJwk(key), fg_use: "state" },
+        { ...publicJwk(k2), fg_use: "admission" },
+        { ...publicJwk(k3), fg_use: "snapshot" },
+        { ...publicJwk(ed25519FromSeed(new Uint8Array(32).fill(7), "k4")), fg_use: "bogus" },
+      ],
+    };
+    const base = await listen((_r, res) => void res.writeHead(200).end(JSON.stringify(jwks)));
+    const legacy: number[] = [];
+    const p = new JwksProvider({ url: base, pinned: [], onLegacyKeys: (n) => legacy.push(n) });
+    expect(await p.refresh()).toBe(true);
+    expect([...p.keys("admission").keys()]).toEqual(["k2"]);
+    expect([...p.keys("snapshot").keys()]).toEqual(["k3"]);
+    expect([...p.keys("state").keys()]).toEqual(["k1"]);
+    expect([...p.keys().keys()]).toEqual(["k2"]); // default purpose: admission
+    expect(legacy).toEqual([]);
+
+    // legacy pinned keys: everything accepted for every purpose, one warning
+    const q = new JwksProvider({
+      url: base,
+      pinned: [
+        { kid: "a", x: publicJwk(key).x },
+        { kid: "b", x: publicJwk(k2).x },
+      ],
+      onLegacyKeys: (n) => legacy.push(n),
+    });
+    expect([...q.keys("admission").keys()].sort()).toEqual(["a", "b"]);
+    expect([...q.keys("state").keys()].sort()).toEqual(["a", "b"]);
+    expect(legacy).toEqual([2]);
+
+    // pinned keys that carry fg_use are strict, too
+    const r = new JwksProvider({
+      url: base,
+      pinned: [
+        { kid: "a", x: publicJwk(key).x, fg_use: "state" },
+        { kid: "b", x: publicJwk(k2).x, fg_use: "admission" },
+      ],
+      onLegacyKeys: (n) => legacy.push(n),
+    });
+    expect([...r.keys("admission").keys()]).toEqual(["b"]);
+    expect(legacy).toEqual([2]);
+  });
   it("rejects an empty key set", async () => {
     const base = await listen((_r, res) => void res.writeHead(200).end('{"keys":[]}'));
     const p = new JwksProvider({ url: base, pinned: [] });

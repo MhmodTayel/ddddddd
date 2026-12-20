@@ -84,3 +84,38 @@ describe("HttpQueueClient state keys (F10)", () => {
     expect(front.jwksFetches).toBe(2); // one refetch, not one per poll
   });
 });
+
+describe("HttpQueueClient key purposes (Review H13)", () => {
+  const serve = (keys: unknown[]) =>
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url.endsWith("/.well-known/flowgate-jwks.json")
+          ? new Response(JSON.stringify({ keys }), { status: 200 })
+          : new Response(current, { status: 200 }),
+      ),
+    );
+  let current = "";
+
+  it("verifies state docs only with fg_use=state keys", async () => {
+    const st = generateEd25519Key("st-1");
+    const adm = generateEd25519Key("adm-1");
+    serve([...jwks([st], "state").keys, ...jwks([adm], "admission").keys]);
+    const client = new HttpQueueClient(BASE);
+    current = sign(st, 1);
+    expect((await client.getState("r1")).v).toBe(1);
+    current = sign(adm, 2); // an admission key must not vouch for a state doc
+    await expect(client.getState("r1")).rejects.toThrow();
+  });
+
+  it("legacy JWKS without fg_use: every key is accepted, with a console warning", async () => {
+    const k = generateEd25519Key("legacy-1");
+    serve(jwks([k]).keys);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const client = new HttpQueueClient(BASE);
+    current = sign(k, 1);
+    expect((await client.getState("r1")).v).toBe(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("fg_use"));
+    warn.mockRestore();
+  });
+});

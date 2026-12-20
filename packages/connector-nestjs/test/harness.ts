@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { DecisionRecord } from "@flowgate/connector-core";
+import { createTryPassMemory, type DecisionRecord } from "@flowgate/connector-core";
 import type { IntegrationConfigSnapshot } from "@flowgate/protocol";
 import { All, Controller, type INestApplication, Module, Res, type Type } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
@@ -29,7 +29,9 @@ export type TryPassPort =
   | { result: "pass"; admissionToken: string }
   | { result: "queue" }
   | { result: "timeout" }
-  | { result: "http"; status: number };
+  | { result: "http"; status: number }
+  | { result: "network" }
+  | { result: "bad_response" };
 export interface FakeFrontApi {
   url: string;
   state: FrontApiState;
@@ -67,6 +69,7 @@ export async function startFrontApi(): Promise<FakeFrontApi> {
         });
         const p = state.tryPass;
         if (p.result === "timeout") return; // hold the request: the connector aborts it
+        if (p.result === "network") return void req.socket.destroy();
         res.statusCode = p.result === "http" ? p.status : 200;
         res.setHeader("content-type", "application/json");
         if (p.result === "pass")
@@ -75,6 +78,7 @@ export async function startFrontApi(): Promise<FakeFrontApi> {
           );
         else if (p.result === "queue")
           res.end(JSON.stringify({ decision: "queue", queueUrl: "https://ignored" }));
+        else if (p.result === "bad_response") res.end("{}");
         else res.end();
       });
       return;
@@ -160,10 +164,14 @@ export interface Harness {
 
 export const USER_HEADER = "x-test-user";
 
+/** Shared try-pass memory of the harness connectors; vector runners clear/seed it per case. */
+export const tryPassMemory = createTryPassMemory();
+
 export const baseOptions = (
   frontApiUrl: string,
   records: DecisionRecord[],
 ): FlowGateModuleOptions => ({
+  tryPassMemory,
   integrationId: "tz-web",
   configUrl: "http://127.0.0.1:1/v1/integrations/tz-web/config",
   readKey: "read",

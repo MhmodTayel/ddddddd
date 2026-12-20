@@ -161,6 +161,12 @@ describe("end to end (pre-queue → T0 → redeem → consume)", () => {
 
     const jwks = await env.app.inject({ url: "/.well-known/flowgate-jwks.json" });
     expect(jwks.headers["cache-control"]).toBe("public, max-age=3600");
+    // Review H13: every key names its purpose, one per keyring, and kids never repeat across purposes.
+    const tagged = jwks.json<{ keys: { kid: string; fg_use?: string }[] }>().keys;
+    expect(new Set(tagged.map((k) => k.fg_use))).toEqual(
+      new Set(["state", "admission", "snapshot"]),
+    );
+    expect(new Set(tagged.map((k) => k.kid)).size).toBe(tagged.length);
     const keys = new Map(
       jwks
         .json<{ keys: { kid: string; x: string }[] }>()

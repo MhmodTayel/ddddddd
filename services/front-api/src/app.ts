@@ -14,6 +14,7 @@ import {
   type EnqueueRequest,
   type EnqueueResponse,
   FIFO_BASE,
+  type FlowGateKeyUse,
   HEADERS,
   QUERY_TOKEN,
   type RedeemResponse,
@@ -26,6 +27,7 @@ import {
   CONNECTOR_AUTH_HEADERS,
   decryptKey,
   deterministicQid,
+  type Ed25519Jwk,
   encryptKey,
   hashIdentity,
   hashIpPrefix,
@@ -187,7 +189,10 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     subscribe: deps.subscribeConfig,
   });
   const outbox = new Outbox(deps.pg, app.log, { intervalMs: deps.outboxIntervalMs });
-  const integrations = new IntegrationConfigStore(deps.pg, clock);
+  const integrations = new IntegrationConfigStore(deps.pg, clock, {
+    log: app.log,
+    onStale: () => metrics.integrationStale.inc(),
+  });
   const ticketLimiter = new KeyedRateLimiter(30_000, 100_000, clock);
   // Abuse counters live in memory and are flushed off the request path (wave 5).
   const abuse = new AbuseAggregator(
@@ -401,13 +406,25 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     rid: string,
     script: string,
     fn: (redis: RoutedRedis["redis"]) => Promise<T>,
+    /**
+     * Review H1: `try-pass` is never shed (a 429 would make the connector's fail policy decide).
+     * When the shedder would have refused it, this callback may answer instead (without Redis);
+     * returning undefined runs the call anyway.
+     */
+    onShed?: () => T | undefined,
   ): Promise<T> => {
     const routed = await routeFor(rid);
     if (!routed) throw new HttpError("ROOM_NOT_FOUND");
     // The CDN-cached room state read is exempt: it must keep answering while scripts are shed.
     if (script === "state") return runTimed(rid, routed, script, fn);
     const inflight = inflightByInstance.get(routed.instance) ?? 0;
-    if (inflight >= cfg.redisMaxInflight) {
+    if (inflight >= cfg.redisMaxInflight && script === "try-pass") {
+      const answer = onShed?.();
+      if (answer !== undefined) {
+        metrics.shed.inc({ instance: routed.instance, route: script });
+        return answer;
+      }
+    } else if (inflight >= cfg.redisMaxInflight) {
       metrics.shed.inc({ instance: routed.instance, route: script });
       throw new HttpError("TOO_MANY_REQUESTS", {
         message: "server busy, retry shortly",
@@ -1071,11 +1088,14 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   // ---------- JWKS ----------
   app.get("/.well-known/flowgate-jwks.json", async (_req, reply) => {
     reply.header("cache-control", "public, max-age=3600");
+    // Review H13: each key names the one JWS purpose it may sign; verifiers select by purpose.
+    const tag = (keys: Ed25519Jwk[], fg_use: FlowGateKeyUse): Ed25519Jwk[] =>
+      keys.map((k) => ({ ...k, fg_use }));
     return {
       keys: [
-        ...cfg.keyrings.state.publicJwks,
-        ...cfg.keyrings.admission.publicJwks,
-        ...cfg.keyrings.snapshot.publicJwks,
+        ...tag(cfg.keyrings.state.publicJwks, "state"),
+        ...tag(cfg.keyrings.admission.publicJwks, "admission"),
+        ...tag(cfg.keyrings.snapshot.publicJwks, "snapshot"),
       ],
     };
   });

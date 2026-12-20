@@ -65,8 +65,39 @@ export type ConnectorEvent =
   | { type: "cancel_failed"; rid: string; qid: string }
   | { type: "front_api_config_error"; op: FrontApiOp; status: 401 | 403; rid: string }
   | { type: "unknown_room"; rid: string }
-  /** try-pass failed (timeout, network, 4xx/5xx); `policy` is what the room's timeoutPolicy did. */
-  | { type: "try_pass_failed"; rid: string; reason: string; policy: "open" | "closed" };
+  /** try-pass got no HTTP response (timeout, network); `policy` is what the room's timeoutPolicy did. */
+  | { type: "try_pass_failed"; rid: string; reason: string; policy: "open" | "closed" }
+  /**
+   * Review H1: try-pass failed CLOSED regardless of `timeoutPolicy`: `http_response` (any non-200
+   * answer or an unparsable body: the Front API decided or is degraded) or `recent_queue` (no
+   * answer, but this room was last answered "queue" within `TRY_PASS_ACTIVE_MEMORY_SEC`).
+   */
+  | {
+      type: "try_pass_fail_closed";
+      rid: string;
+      reason: string;
+      why: "http_response" | "recent_queue";
+    }
+  /** Review H13: no admission key carries `fg_use` (legacy pinnedJwks / old JWKS): all keys accepted. */
+  | { type: "jwks_legacy_keys"; keys: number };
+
+/** Last try-pass answer per room (Review H1), kept per connector instance. */
+export interface TryPassMemory {
+  get(rid: string): { answer: "pass" | "queue"; atSec: number } | undefined;
+  set(rid: string, answer: "pass" | "queue", atSec: number): void;
+  /** Forget everything (tests). */
+  clear(): void;
+}
+
+/** Map-backed {@link TryPassMemory}; bounded by the (small) number of safety-net rooms. */
+export function createTryPassMemory(): TryPassMemory {
+  const m = new Map<string, { answer: "pass" | "queue"; atSec: number }>();
+  return {
+    get: (rid) => m.get(rid),
+    set: (rid, answer, atSec) => void m.set(rid, { answer, atSec }),
+    clear: () => m.clear(),
+  };
+}
 
 export interface ConnectorContext {
   snapshot: IntegrationConfigSnapshot;
@@ -82,6 +113,8 @@ export interface ConnectorContext {
   /** Shadow mode: never call try-pass; report `would_try_pass` instead. */
   shadow?: boolean;
   frontApi: FrontApiPort;
+  /** Last try-pass answer per room (Review H1); omit to disable the recent-queue rule. */
+  tryPassMemory?: TryPassMemory;
   onEvent?: (e: ConnectorEvent) => void;
 }
 
@@ -138,7 +171,8 @@ export type Decision =
  * low-cardinality label: `no_rule`, `ignore_rule`, `bad_url`, `unknown_room`, `room_disabled`,
  * `session`, `session_linked`, `token_accepted`, `no_session`, `token_rejected:<why>`,
  * `cancel`, `cancel_no_session`, and for safety-net rooms `try_pass_pass`, `try_pass_queue`,
- * `try_pass_timeout_open`, `try_pass_timeout_closed`, `would_try_pass`.
+ * `try_pass_timeout_open`, `try_pass_timeout_closed`, `try_pass_http_closed`, `try_pass_recent_queue_closed`,
+ * `would_try_pass`.
  */
 export interface DecisionDetail {
   decision: Decision;

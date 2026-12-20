@@ -94,6 +94,8 @@ const snapshot: IntegrationConfigSnapshot = {
       room({ rid: "match-handoff", identityHandoff: true }),
       room({ rid: "match-handoff-req", identityRequired: true, identityHandoff: true }),
       room({ rid: "match-linked", linkedRoomIds: ["match-1"] }),
+      room({ rid: "match-linked-ident", identityRequired: true, linkedRoomIds: ["match-1"] }),
+      room({ rid: "match-linked-sn", linkedRoomIds: ["match-safety"] }),
       room({ rid: "match-disabled", enabled: false }),
       room({ rid: "match-safety", mode: "safety_net", safetyNet: SAFETY_OPEN }),
       room({ rid: "match-safety-closed", mode: "safety_net", safetyNet: SAFETY_CLOSED }),
@@ -126,6 +128,8 @@ const snapshot: IntegrationConfigSnapshot = {
     prefixRule("ident", "/ident/", { type: "queue", rid: "match-ident" }),
     prefixRule("handoff", "/handoff/", { type: "queue", rid: "match-handoff" }),
     prefixRule("handoff-req", "/handoff-req/", { type: "queue", rid: "match-handoff-req" }),
+    prefixRule("linked-ident", "/linked-ident/", { type: "queue", rid: "match-linked-ident" }),
+    prefixRule("linked-sn", "/linked-sn/", { type: "queue", rid: "match-linked-sn" }),
     prefixRule("linked", "/linked/", { type: "queue", rid: "match-linked" }),
     prefixRule("disabled", "/disabled/", { type: "queue", rid: "match-disabled" }),
     prefixRule("safety-done", "/safety-done", { type: "cancel", rid: "match-safety" }),
@@ -272,7 +276,9 @@ type TryPassPort =
   | { result: "pass"; admissionToken: string }
   | { result: "queue" }
   | { result: "timeout" }
-  | { result: "http"; status: number };
+  | { result: "http"; status: number }
+  | { result: "network" }
+  | { result: "bad_response" };
 interface Case {
   name: string;
   request: VectorRequest;
@@ -281,6 +287,11 @@ interface Case {
     cancel?: boolean;
     tryPass?: TryPassPort;
   };
+  /**
+   * Review H1 connector memory preloaded before the request: the Front API answered `answer` for
+   * `rid` `ageSec` seconds before `nowSec` (the runner calls `memory.set(rid, answer, nowSec - ageSec)`).
+   */
+  memory?: { rid: string; answer: "pass" | "queue"; ageSec: number };
   expect: {
     decision: unknown;
     consumed?: string[];
@@ -513,11 +524,90 @@ export function buildVectors() {
       decision: {
         type: "pass",
         setCookies: [
-          setCookie("match-linked", issued("match-linked", { qid: "qid-9", rt: "exempt" })),
+          setCookie(
+            "match-linked",
+            issued("match-linked", { qid: "qid-9", rt: "exempt", sv: 19 }),
+            1140,
+          ),
         ],
         responseHeaders: {},
       },
     },
+  });
+  add({
+    name: "linked room: B session is capped at A's remaining lifetime (A has 4 min left)",
+    request: nav(`${BASE}/linked/x`, {
+      cookies: cookies("match-1", cookieValue("match-1", { qid: "qid-9", sv: 5 })),
+    }),
+    expect: {
+      decision: {
+        type: "pass",
+        setCookies: [
+          setCookie(
+            "match-linked",
+            issued("match-linked", { qid: "qid-9", rt: "exempt", sv: 4 }),
+            240,
+          ),
+        ],
+        responseHeaders: {},
+      },
+    },
+  });
+  add({
+    name: "linked room: B identity-required, A session without idh → queue",
+    request: nav(`${BASE}/linked-ident/x`, {
+      userId: "user-42",
+      cookies: cookies("match-1", cookieValue("match-1", { qid: "qid-9" })),
+    }),
+    expect: { decision: redirectQueue("match-linked-ident", `${BASE}/linked-ident/x`) },
+  });
+  add({
+    name: "linked room: B identity-required, A session of another user → queue",
+    request: nav(`${BASE}/linked-ident/x`, {
+      userId: "user-43",
+      cookies: cookies("match-1", cookieValue("match-1", { qid: "qid-9", idh })),
+    }),
+    expect: { decision: redirectQueue("match-linked-ident", `${BASE}/linked-ident/x`) },
+  });
+  add({
+    name: "linked room: B identity-required, A session of the same user passes",
+    request: nav(`${BASE}/linked-ident/x`, {
+      userId: "user-42",
+      cookies: cookies("match-1", cookieValue("match-1", { qid: "qid-9", idh })),
+    }),
+    expect: {
+      decision: {
+        type: "pass",
+        setCookies: [
+          setCookie(
+            "match-linked-ident",
+            issued("match-linked-ident", { qid: "qid-9", rt: "exempt", idh, sv: 19 }),
+            1140,
+          ),
+        ],
+        responseHeaders: {},
+      },
+    },
+  });
+  add({
+    name: "linked room: an rt=timeout session of A is never exempted → queue",
+    request: nav(`${BASE}/linked-sn/x`, {
+      cookies: cookies(
+        "match-safety",
+        cookieValue("match-safety", { qid: "timeout", rt: "timeout", sv: 3 }),
+      ),
+    }),
+    expect: { decision: redirectQueue("match-linked-sn", `${BASE}/linked-sn/x`) },
+  });
+  add({
+    name: "linked room: an rt=safetynet session of A is never exempted → queue",
+    request: nav(`${BASE}/linked-sn/x`, {
+      cookies: cookies(
+        "match-safety",
+        cookieValue("match-safety", { qid: "sn-qid-1", rt: "safetynet" }),
+      ),
+    }),
+    expect: { decision: redirectQueue("match-linked-sn", `${BASE}/linked-sn/x`) },
   });
   add({
     name: "linked room without a session → queue",
@@ -962,16 +1052,6 @@ export function buildVectors() {
     },
     shadow: { decision: "pass", reason: "would_try_pass" },
   });
-  add({
-    name: "safety net try-pass 503 + open policy → short rt=timeout session and pass",
-    request: snNav(SN),
-    ports: { tryPass: { result: "http", status: 503 } },
-    expect: {
-      decision: { type: "pass", setCookies: [TIMEOUT_COOKIE], responseHeaders: {} },
-      tryPass: [call("match-safety", SN)],
-    },
-    shadow: { decision: "pass", reason: "would_try_pass" },
-  });
   const SC = `${BASE}/safety-closed/book`;
   add({
     name: "safety net try-pass timeout + closed policy → fail closed (503)",
@@ -981,19 +1061,97 @@ export function buildVectors() {
     shadow: { decision: "pass", reason: "would_try_pass" },
   });
   add({
-    name: "safety net try-pass 500 + closed policy → fail closed (503)",
+    name: "safety net try-pass 500 + closed policy → fail closed (queue redirect)",
     request: snNav(SC),
     ports: { tryPass: { result: "http", status: 500 } },
-    expect: { decision: { type: "fail-closed" }, tryPass: [call("match-safety-closed", SC)] },
+    expect: {
+      decision: redirectQueue("match-safety-closed", SC),
+      tryPass: [call("match-safety-closed", SC)],
+    },
+    shadow: { decision: "pass", reason: "would_try_pass" },
+  });
+  const timeoutPass = { type: "pass", setCookies: [TIMEOUT_COOKIE], responseHeaders: {} };
+  // Review H1: any HTTP answer fails closed (queue), regardless of timeoutPolicy.
+  for (const status of [429, 503, 404]) {
+    add({
+      name: `safety net try-pass ${status} + open policy → fail closed (queue), never a pass`,
+      request: snNav(SN),
+      ports: { tryPass: { result: "http", status } },
+      expect: { decision: redirectQueue("match-safety", SN), tryPass: [call("match-safety", SN)] },
+      shadow: { decision: "pass", reason: "would_try_pass" },
+    });
+  }
+  add({
+    name: "safety net try-pass 429 on an AJAX request → x-flowgate-redirect (fail closed)",
+    request: snNav(`${BASE}/safety/api/seats`, {
+      isNavigation: false,
+      headers: {
+        accept: "application/json",
+        "user-agent": UA,
+        [HEADERS.ajax]: `${BASE}/safety/page`,
+      },
+    }),
+    ports: { tryPass: { result: "http", status: 429 } },
+    expect: {
+      decision: {
+        type: "ajax-queue",
+        status: 200,
+        responseHeaders: {
+          ...NO_STORE,
+          [HEADERS.redirect]: toQueue("match-safety", `${BASE}/safety/page`),
+          "access-control-expose-headers": HEADERS.redirect,
+        },
+      },
+      tryPass: [call("match-safety", `${BASE}/safety/api/seats`)],
+    },
+    shadow: { decision: "pass", reason: "would_try_pass" },
+  });
+  add({
+    name: "safety net try-pass bad_response + open policy → fail closed (queue)",
+    request: snNav(SN),
+    ports: { tryPass: { result: "bad_response" } },
+    expect: { decision: redirectQueue("match-safety", SN), tryPass: [call("match-safety", SN)] },
+    shadow: { decision: "pass", reason: "would_try_pass" },
+  });
+  add({
+    name: "safety net try-pass timeout after a recent queue answer → fail closed (queue)",
+    request: snNav(SN),
+    ports: { tryPass: { result: "timeout" } },
+    memory: { rid: "match-safety", answer: "queue", ageSec: 10 },
+    expect: { decision: redirectQueue("match-safety", SN), tryPass: [call("match-safety", SN)] },
+    shadow: { decision: "pass", reason: "would_try_pass" },
+  });
+  add({
+    name: "safety net try-pass network error after a recent queue answer → fail closed (queue)",
+    request: snNav(SN),
+    ports: { tryPass: { result: "network" } },
+    memory: { rid: "match-safety", answer: "queue", ageSec: 60 },
+    expect: { decision: redirectQueue("match-safety", SN), tryPass: [call("match-safety", SN)] },
+    shadow: { decision: "pass", reason: "would_try_pass" },
+  });
+  add({
+    name: "safety net try-pass timeout, queue answer older than 60 s → open policy applies",
+    request: snNav(SN),
+    ports: { tryPass: { result: "timeout" } },
+    memory: { rid: "match-safety", answer: "queue", ageSec: 61 },
+    expect: { decision: timeoutPass, tryPass: [call("match-safety", SN)] },
+    shadow: { decision: "pass", reason: "would_try_pass" },
+  });
+  add({
+    name: "safety net try-pass timeout after a recent PASS answer → open policy applies",
+    request: snNav(SN),
+    ports: { tryPass: { result: "timeout" } },
+    memory: { rid: "match-safety", answer: "pass", ageSec: 5 },
+    expect: { decision: timeoutPass, tryPass: [call("match-safety", SN)] },
     shadow: { decision: "pass", reason: "would_try_pass" },
   });
   const snBadToken = token("match-safety", SN, { rt: "safetynet", signer: stranger });
   add({
-    name: "safety net PASS with a badly signed admission token is an error (open → timeout session)",
+    name: "safety net PASS with a badly signed admission token is a bad response (fail closed, queue)",
     request: snNav(SN),
     ports: { tryPass: { result: "pass", admissionToken: snBadToken.jws } },
     expect: {
-      decision: { type: "pass", setCookies: [TIMEOUT_COOKIE], responseHeaders: {} },
+      decision: redirectQueue("match-safety", SN),
       tryPass: [call("match-safety", SN)],
     },
     shadow: { decision: "pass", reason: "would_try_pass" },
@@ -1102,7 +1260,13 @@ export function buildVectors() {
     expect: {
       decision: {
         type: "pass",
-        setCookies: [setCookie("match-linked", issued("match-linked", { qid: RQ, rt: "exempt" }))],
+        setCookies: [
+          setCookie(
+            "match-linked",
+            issued("match-linked", { qid: RQ, rt: "exempt", sv: 19 }),
+            1140,
+          ),
+        ],
         responseHeaders: {},
       },
       visitor: { rid: "match-linked", qid: RQ, reason: "exempt", via: "cookie" },
@@ -1153,6 +1317,14 @@ export function buildVectors() {
     "sliding session is re-issued on activity": V("match-sliding", "queue"),
     "x-flowgate-session header is accepted as a session": V("match-1", "queue", "header"),
     "linked room session passes and issues a cookie for this room": V("match-linked", "exempt"),
+    "linked room: B session is capped at A's remaining lifetime (A has 4 min left)": V(
+      "match-linked",
+      "exempt",
+    ),
+    "linked room: B identity-required, A session of the same user passes": V(
+      "match-linked-ident",
+      "exempt",
+    ),
     "disabled room passes without a cookie": null,
     "valid token on a non-navigation request → cookie + pass": V("match-1", "queue"),
     "native token → pass with x-flowgate-session (no cookie)": V("match-1", "queue", "header"),
@@ -1170,11 +1342,11 @@ export function buildVectors() {
       "match-safety",
       "timeout",
     ),
-    "safety net try-pass 503 + open policy → short rt=timeout session and pass": V(
+    "safety net try-pass timeout, queue answer older than 60 s → open policy applies": V(
       "match-safety",
       "timeout",
     ),
-    "safety net PASS with a badly signed admission token is an error (open → timeout session)": V(
+    "safety net try-pass timeout after a recent PASS answer → open policy applies": V(
       "match-safety",
       "timeout",
     ),

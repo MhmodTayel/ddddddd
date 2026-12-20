@@ -3,6 +3,7 @@ import {
   type ChallengeClaims,
   type ChallengeResponse,
   type EnqueueRequest,
+  type FlowGateKeyUse,
   HEADERS,
   JWS_TYP,
   parseJws,
@@ -27,7 +28,7 @@ import {
 const web = () => import("@flowgate/protocol/web");
 
 interface Jwks {
-  keys: { kty: "OKP"; crv: "Ed25519"; x: string; kid?: string }[];
+  keys: { kty: "OKP"; crv: "Ed25519"; x: string; kid?: string; fg_use?: FlowGateKeyUse }[];
 }
 
 /**
@@ -67,11 +68,16 @@ export class HttpQueueClient implements QueueClient {
   /** JWKS (doc 40 §4), imported once. A failed fetch is retried on the next call. */
   private stateKeys(): Promise<Map<string, CryptoKey>> {
     this.keys ??= (async () => {
-      const { importStateKey } = await web();
+      const { importStateKey, keysForUse } = await web();
       const res = await this.fetchOrThrow(`${this.baseUrl}/.well-known/flowgate-jwks.json`);
       const jwks = (await res.json()) as Jwks;
       const map = new Map<string, CryptoKey>();
-      for (const jwk of jwks.keys) map.set(jwk.kid ?? "", await importStateKey(jwk));
+      // Review H13: only keys whose purpose is "state" may verify a state doc (all keys if the
+      // JWKS is a legacy one without `fg_use`).
+      const sel = keysForUse(jwks.keys, "state");
+      if (sel.legacy)
+        console.warn("flowgate: JWKS has no fg_use; accepting every key for state docs");
+      for (const jwk of sel.keys) map.set(jwk.kid ?? "", await importStateKey(jwk));
       return map;
     })().catch((e) => {
       this.keys = null;

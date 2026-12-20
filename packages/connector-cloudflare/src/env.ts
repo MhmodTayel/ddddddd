@@ -34,7 +34,7 @@ export interface FlowGateEnv {
   FLOWGATE_JWKS_URL?: string;
   /** Default `{FRONT_API_URL}/v1/integrations/{iid}/config`. */
   FLOWGATE_CONFIG_URL?: string;
-  /** JSON `[{"kid","x"}]` pinned admission public keys (always trusted). Recommended. */
+  /** JSON `[{"kid","x","fg_use":"admission"}]` pinned admission public keys (always trusted). `fg_use` (Review H13) is optional: without it on every key the set is legacy and accepted for all purposes, with a warning. */
   FLOWGATE_PINNED_JWKS?: string;
   /**
    * JSON `IntegrationConfigSnapshot` used until the first signed config is fetched. Without it

@@ -8,6 +8,7 @@ import {
   PLATFORMS,
   startFrontApi,
   startNest,
+  tryPassMemory,
   VISITOR_ECHO_HEADER,
   vectors,
 } from "./harness.ts";
@@ -19,6 +20,13 @@ type Expect = {
   tryPass?: unknown[];
   visitor?: unknown;
 };
+
+/** Fresh connector memory per case, plus the case's preloaded last try-pass answer (Review H1). */
+function seedMemory(c: (typeof vectors.cases)[number]): void {
+  tryPassMemory.clear();
+  const m = (c as { memory?: { rid: string; answer: "pass" | "queue"; ageSec: number } }).memory;
+  if (m) tryPassMemory.set(m.rid, m.answer, vectors.nowSec - m.ageSec);
+}
 
 const flowgateHeaders = (h: Record<string, unknown>) =>
   Object.keys(h).filter((k) => k.startsWith("x-flowgate") || k === "location");
@@ -53,6 +61,7 @@ for (const platform of PLATFORMS) {
       it(c.name, async () => {
         const ports = (c as { ports?: Parameters<FakeFrontApi["reset"]>[0] }).ports;
         front.reset(ports);
+        seedMemory(c);
         const exp = c.expect as unknown as Expect;
         const d = exp.decision;
         const res = await h.send(c.request);
@@ -112,6 +121,7 @@ for (const platform of PLATFORMS) {
       it(`${c.name}: no side effects, same decision as enforce`, async () => {
         const ports = (c as { ports?: Parameters<FakeFrontApi["reset"]>[0] }).ports;
         front.reset(ports);
+        tryPassMemory.clear();
         const res = await shadow.send(c.request);
         // Nothing applied: the app handler always answers, with no cookie or flowgate header.
         expect(res.status).toBe(200);
@@ -124,6 +134,7 @@ for (const platform of PLATFORMS) {
 
         // Enforce on identical input (Front API healthy: shadow never calls it and assumes ok).
         front.reset();
+        tryPassMemory.clear();
         await enforce.send(c.request);
         const shadowed = (c as { shadow?: { decision: string; reason: string } }).shadow;
         expect({ ...shadow.records.at(-1), mode: "x" }).toEqual({

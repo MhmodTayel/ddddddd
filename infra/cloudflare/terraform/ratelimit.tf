@@ -1,4 +1,4 @@
-# WAF rate limiting (ruleset phase http_ratelimit): the first shield for challenge / enqueue / redeem.
+# WAF rate limiting (ruleset phase http_ratelimit): the first shield for challenge / enqueue / redeem / integration config.
 # The application has its own per-IP-prefix and per-qid limits (doc 30); this protects the origin before the tunnel.
 
 locals {
@@ -12,7 +12,7 @@ locals {
 resource "cloudflare_ruleset" "flowgate_ratelimit" {
   zone_id     = var.zone_id
   name        = "FlowGate rate limits"
-  description = "Per-IP limits on challenge, enqueue and redeem"
+  description = "Per-IP limits on challenge, enqueue, redeem and integration config reads"
   kind        = "zone"
   phase       = "http_ratelimit"
 
@@ -60,6 +60,22 @@ resource "cloudflare_ruleset" "flowgate_ratelimit" {
         period              = var.rate_limits.redeem.period
         requests_per_period = var.rate_limits.redeem.requests
         mitigation_timeout  = var.rate_limits.redeem.timeout
+      }
+    },
+    {
+      # Review H12: connectors poll the signed config with a bearer read key; anyone else probing iids hits this.
+      description = "integration-config"
+      expression  = "(http.host eq \"${var.queue_hostname}\" and http.request.method eq \"GET\" and http.request.uri.path matches \"^/v1/integrations/[^/]+/config$\")"
+      action      = "block"
+      enabled     = true
+      action_parameters = {
+        response = local.rl_response
+      }
+      ratelimit = {
+        characteristics     = ["ip.src", "cf.colo.id"]
+        period              = var.rate_limits.integration_config.period
+        requests_per_period = var.rate_limits.integration_config.requests
+        mitigation_timeout  = var.rate_limits.integration_config.timeout
       }
     },
   ]
