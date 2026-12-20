@@ -37,7 +37,8 @@ export function useNotify() {
     () => ({
       ok: (title: string, description?: string) =>
         toast.success(title, description ? { description } : undefined),
-      info: (title: string, description?: string) => toast(title, description ? { description } : undefined),
+      info: (title: string, description?: string) =>
+        toast(title, description ? { description } : undefined),
       error: (e: unknown, fallback?: string) =>
         toast.danger(fallback ?? "Something went wrong", { description: errorMessage(e) }),
     }),

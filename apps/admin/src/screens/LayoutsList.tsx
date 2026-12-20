@@ -6,9 +6,9 @@ import { useAsync } from "../hooks/useAsync.ts";
 import { t } from "../i18n/index.ts";
 import { formatDateTime } from "../lib/datetime.ts";
 import { navigate } from "../lib/router.ts";
+import { ErrorState, LoadingBlock, PageHeader } from "../ui/common.tsx";
 import { ConfirmDialog, TextInput } from "../ui/controls.tsx";
 import { DataTable } from "../ui/DataTable.tsx";
-import { ErrorState, LoadingBlock, PageHeader } from "../ui/common.tsx";
 import { IconPlus } from "../ui/icons.tsx";
 
 export function LayoutsList() {
@@ -45,7 +45,9 @@ export function LayoutsList() {
           <Button
             variant="primary"
             isDisabled={!canWrite}
-            onPress={() => document.getElementById("preset-gallery")?.scrollIntoView({ behavior: "smooth" })}
+            onPress={() =>
+              document.getElementById("preset-gallery")?.scrollIntoView({ behavior: "smooth" })
+            }
           >
             <IconPlus />
             {t.layouts.newFromTheme}
@@ -62,16 +64,46 @@ export function LayoutsList() {
           onRowAction={(r) => navigate("layouts", r.id)}
           initialSort={{ column: "updated", direction: "descending" }}
           columns={[
-            { id: "name", label: t.layouts.colName, isRowHeader: true, sortValue: (r) => r.name, render: (r) => <span className="font-medium">{r.name}</span> },
-            { id: "mode", label: t.layouts.colMode, sortValue: (r) => r.mode, render: (r) => <Chip size="sm" variant="soft">{t.layouts.modes[r.mode]}</Chip> },
+            {
+              id: "name",
+              label: t.layouts.colName,
+              isRowHeader: true,
+              sortValue: (r) => r.name,
+              render: (r) => <span className="font-medium">{r.name}</span>,
+            },
+            {
+              id: "mode",
+              label: t.layouts.colMode,
+              sortValue: (r) => r.mode,
+              render: (r) => (
+                <Chip size="sm" variant="soft">
+                  {t.layouts.modes[r.mode]}
+                </Chip>
+              ),
+            },
             {
               id: "pub",
               label: t.layouts.colPublished,
               sortValue: (r) => r.publishedVersion,
               render: (r) =>
-                r.publishedVersion ? <Chip size="sm" color="success" variant="soft">v{r.publishedVersion}</Chip> : <span className="text-muted">{t.layouts.notPublished}</span>,
+                r.publishedVersion ? (
+                  <Chip size="sm" color="success" variant="soft">
+                    v{r.publishedVersion}
+                  </Chip>
+                ) : (
+                  <span className="text-muted">{t.layouts.notPublished}</span>
+                ),
             },
-            { id: "updated", label: t.layouts.colUpdated, sortValue: (r) => Date.parse(r.draftUpdatedAt), render: (r) => <span className="tnum">{formatDateTime(r.draftUpdatedAt)} · {r.draftUpdatedBy}</span> },
+            {
+              id: "updated",
+              label: t.layouts.colUpdated,
+              sortValue: (r) => Date.parse(r.draftUpdatedAt),
+              render: (r) => (
+                <span className="tnum">
+                  {formatDateTime(r.draftUpdatedAt)} · {r.draftUpdatedBy}
+                </span>
+              ),
+            },
           ]}
         />
       ) : (
@@ -88,18 +120,29 @@ export function LayoutsList() {
             <li key={p.id}>
               <Card className="h-full overflow-hidden p-0">
                 <div className="bg-default/60">
-                  <img src={p.thumbnailUrl} alt={`${p.name.en} preview`} loading="lazy" className="mx-auto aspect-[3/4] w-full object-cover object-top" />
+                  <img
+                    src={p.thumbnailUrl}
+                    alt={`${p.name.en} preview`}
+                    loading="lazy"
+                    className="mx-auto aspect-[3/4] w-full object-cover object-top"
+                  />
                 </div>
                 <Card.Content className="flex flex-1 flex-col gap-2 p-4">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="font-semibold">{p.name.en}</h3>
-                    <Chip size="sm" variant="soft" color="accent">{t.layouts.modes[p.mode]}</Chip>
+                    <Chip size="sm" variant="soft" color="accent">
+                      {t.layouts.modes[p.mode]}
+                    </Chip>
                   </div>
                   <p className="text-sm text-muted">{p.description.en}</p>
-                  <p className="text-sm text-muted" dir="rtl" lang="ar">{p.name.ar}</p>
+                  <p className="text-sm text-muted" dir="rtl" lang="ar">
+                    {p.name.ar}
+                  </p>
                   <div className="flex flex-wrap gap-1">
                     {p.tags.map((tag) => (
-                      <Chip key={tag} size="sm" variant="tertiary">{tag}</Chip>
+                      <Chip key={tag} size="sm" variant="tertiary">
+                        {tag}
+                      </Chip>
                     ))}
                   </div>
                   <Button

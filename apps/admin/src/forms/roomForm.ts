@@ -66,10 +66,18 @@ const isHttps = (s: string) => /^https:\/\/[^\s/]+\S*$/.test(s);
 export function validateRoomDraft(d: RoomDraft, opts: { isNew?: boolean } = {}): ValidationIssue[] {
   const out: ValidationIssue[] = [];
   if (opts.isNew && !ROOM_ID_RE.test(d.id)) {
-    out.push(err("id", "pattern", "Use 2–63 lowercase letters, digits or dashes; start with a letter or digit."));
+    out.push(
+      err(
+        "id",
+        "pattern",
+        "Use 2–63 lowercase letters, digits or dashes; start with a letter or digit.",
+      ),
+    );
   }
-  if (!d.displayName.en.trim()) out.push(err("displayName.en", "required", "English name is required."));
-  if (!d.displayName.ar.trim()) out.push(err("displayName.ar", "required", "Arabic name is required."));
+  if (!d.displayName.en.trim())
+    out.push(err("displayName.en", "required", "English name is required."));
+  if (!d.displayName.ar.trim())
+    out.push(err("displayName.ar", "required", "Arabic name is required."));
   const v = d.venue;
   if (v && (!v.en.trim() || !v.ar.trim())) {
     out.push(err("venue", "required", "Venue needs both English and Arabic text (or clear both)."));
@@ -83,7 +91,9 @@ export function validateRoomDraft(d: RoomDraft, opts: { isNew?: boolean } = {}):
   const start = t(s.startAt);
   const end = t(s.endAt);
   if (pre !== null && start !== null && pre > start) {
-    out.push(err("schedule.prequeueStartAt", "order", "Pre-queue must open before the start time."));
+    out.push(
+      err("schedule.prequeueStartAt", "order", "Pre-queue must open before the start time."),
+    );
   }
   if (start !== null && end !== null && end <= start) {
     out.push(err("schedule.endAt", "order", "End time must be after the start time."));
@@ -91,7 +101,14 @@ export function validateRoomDraft(d: RoomDraft, opts: { isNew?: boolean } = {}):
   intRange(out, "outflowPerMin", d.outflowPerMin, 1, 1_000_000, "Outflow");
   intRange(out, "tickMs", d.tickMs, 250, 5000, "Tick");
   intRange(out, "bucketBurstSec", d.bucketBurstSec, 1, 120, "Bucket burst");
-  intRange(out, "queueNumberValiditySec", d.queueNumberValiditySec, 60, 86_400, "Queue number validity");
+  intRange(
+    out,
+    "queueNumberValiditySec",
+    d.queueNumberValiditySec,
+    60,
+    86_400,
+    "Queue number validity",
+  );
   intRange(out, "maxRedirects", d.maxRedirects, 1, 20, "Max redirects");
   intRange(out, "itemTtlSec", d.itemTtlSec, 30, 86_400, "Item TTL");
   intRange(out, "session.validityMin", d.session.validityMin, 1, 1440, "Session validity");
@@ -99,10 +116,13 @@ export function validateRoomDraft(d: RoomDraft, opts: { isNew?: boolean } = {}):
   intRange(out, "pollAfterSec", d.pollAfterSec, 1, 60, "Poll interval");
   if (d.pow.enabled) intRange(out, "pow.diff", d.pow.diff, 1, 28, "Proof-of-work difficulty");
   if (d.captcha.mode !== "off" && !(d.captcha.siteKey ?? "").trim()) {
-    out.push(err("captcha.siteKey", "required", "A CAPTCHA site key is required when CAPTCHA is on."));
+    out.push(
+      err("captcha.siteKey", "required", "A CAPTCHA site key is required when CAPTCHA is on."),
+    );
   }
   d.targetAllowlist.forEach((u, i) => {
-    if (!isHttps(u)) out.push(err(`targetAllowlist[${i}]`, "https", "Must be an https:// URL prefix."));
+    if (!isHttps(u))
+      out.push(err(`targetAllowlist[${i}]`, "https", "Must be an https:// URL prefix."));
   });
   if (d.targetAllowlist.length === 0) {
     out.push(err("targetAllowlist", "required", "Add at least one allowed target URL prefix."));
@@ -121,11 +141,13 @@ export function validateRoomDraft(d: RoomDraft, opts: { isNew?: boolean } = {}):
       }
     }
   }
-  if (d.message && (!d.message.en.trim() && !d.message.ar.trim())) {
+  if (d.message && !d.message.en.trim() && !d.message.ar.trim()) {
     out.push(err("message", "required", "Message is empty: clear it or write some text."));
   }
   if (d.expectedPeak !== null && (!isInt(d.expectedPeak) || d.expectedPeak < 1)) {
-    out.push(err("expectedPeak", "range", "Expected peak must be a positive whole number (or empty)."));
+    out.push(
+      err("expectedPeak", "range", "Expected peak must be a positive whole number (or empty)."),
+    );
   }
   if (d.layoutId && d.allowedLayoutIds.length > 0 && !d.allowedLayoutIds.includes(d.layoutId)) {
     out.push(err("layoutId", "allowed", "The default layout must be one of the allowed layouts."));

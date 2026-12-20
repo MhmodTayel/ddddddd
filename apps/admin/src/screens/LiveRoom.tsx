@@ -1,16 +1,31 @@
 import type { RoomDetail, RoomLive, RoomStatsPoint } from "@flowgate/protocol";
-import { Alert, Breadcrumbs, Button, Card, Chip, Drawer, Label, Meter, Slider } from "@heroui/react";
+import {
+  Alert,
+  Breadcrumbs,
+  Button,
+  Card,
+  Chip,
+  Drawer,
+  Label,
+  Meter,
+  Slider,
+} from "@heroui/react";
 import { useState } from "react";
 import { useAdmin, useNotify } from "../hooks/admin.tsx";
 import { useAsync } from "../hooks/useAsync.ts";
 import { usePolling } from "../hooks/usePolling.ts";
 import { t } from "../i18n/index.ts";
 import { formatTime } from "../lib/datetime.ts";
-import { type ControllerHealth, controllerHealth, deriveKpis, formatDuration } from "../lib/live.ts";
+import {
+  type ControllerHealth,
+  controllerHealth,
+  deriveKpis,
+  formatDuration,
+} from "../lib/live.ts";
 import { navigate } from "../lib/router.ts";
+import { ErrorState, LoadingBlock, nf, PageHeader, PhaseChip, Sparkline } from "../ui/common.tsx";
 import { ConfirmDialog, TextAreaInput } from "../ui/controls.tsx";
 import { DataTable } from "../ui/DataTable.tsx";
-import { ErrorState, LoadingBlock, PageHeader, PhaseChip, Sparkline, nf } from "../ui/common.tsx";
 
 const HEALTH_COLOR: Record<ControllerHealth, "success" | "warning" | "danger" | "default"> = {
   ok: "success",
@@ -19,7 +34,17 @@ const HEALTH_COLOR: Record<ControllerHealth, "success" | "warning" | "danger" | 
   none: "default",
 };
 
-function Kpi({ label, value, sub, children }: { label: string; value: string; sub: string; children?: React.ReactNode }) {
+function Kpi({
+  label,
+  value,
+  sub,
+  children,
+}: {
+  label: string;
+  value: string;
+  sub: string;
+  children?: React.ReactNode;
+}) {
   return (
     <Card className="gap-2">
       <Card.Content className="flex flex-col gap-1">
@@ -102,10 +127,14 @@ export function LiveRoom({ id }: { id: string }) {
         badge={<PhaseChip phase={phase} />}
         subtitle={
           <>
-            {live.t0At ? `${t.live.started} ${formatTime(new Date(live.t0At).toISOString())} · ` : ""}
+            {live.t0At
+              ? `${t.live.started} ${formatTime(new Date(live.t0At).toISOString())} · `
+              : ""}
             {t.live.config}
             {room.data.publishedVersion ?? "—"}
-            {live.controller ? ` · ${live.controller.holder}, ${t.live.epoch} ${live.controller.epoch}` : ""}
+            {live.controller
+              ? ` · ${live.controller.holder}, ${t.live.epoch} ${live.controller.epoch}`
+              : ""}
           </>
         }
         actions={
@@ -124,15 +153,33 @@ export function LiveRoom({ id }: { id: string }) {
               {t.live.broadcast}
             </Button>
             {phase === "paused" ? (
-              <Button variant="outline" isDisabled={!op} isPending={busy} onPress={() => void run(() => client.sendCommand(id, { cmd: "resume" }), t.live.toastResume)}>
+              <Button
+                variant="outline"
+                isDisabled={!op}
+                isPending={busy}
+                onPress={() =>
+                  void run(() => client.sendCommand(id, { cmd: "resume" }), t.live.toastResume)
+                }
+              >
                 {t.live.resume}
               </Button>
             ) : (
-              <Button variant="outline" isDisabled={!op || phase !== "queue"} isPending={busy} onPress={() => void run(() => client.sendCommand(id, { cmd: "pause" }), t.live.toastPause)}>
+              <Button
+                variant="outline"
+                isDisabled={!op || phase !== "queue"}
+                isPending={busy}
+                onPress={() =>
+                  void run(() => client.sendCommand(id, { cmd: "pause" }), t.live.toastPause)
+                }
+              >
                 {t.live.pause}
               </Button>
             )}
-            <Button variant="danger-soft" isDisabled={!can("rooms.end") || phase === "post"} onPress={() => setConfirm("end")}>
+            <Button
+              variant="danger-soft"
+              isDisabled={!can("rooms.end") || phase === "post"}
+              onPress={() => setConfirm("end")}
+            >
               {t.live.end}
             </Button>
           </>
@@ -148,21 +195,46 @@ export function LiveRoom({ id }: { id: string }) {
       ) : null}
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Kpi label={t.live.waiting} value={nf(k.waiting)} sub={`${t.live.cohort} ${nf(k.cohortWaiting)} · ${t.live.fifo} ${nf(k.fifoWaiting)}`}>
+        <Kpi
+          label={t.live.waiting}
+          value={nf(k.waiting)}
+          sub={`${t.live.cohort} ${nf(k.cohortWaiting)} · ${t.live.fifo} ${nf(k.fifoWaiting)}`}
+        >
           <Sparkline values={queueSeries} label={t.live.queueSeries} />
         </Kpi>
-        <Kpi label={t.live.admitted} value={nf(k.admittedPerMin)} sub={`${t.live.target} ${nf(k.targetPerMin)} · ${t.live.redeemed} ${nf(live.redeemed)}`}>
-          <Sparkline values={stats.map((s) => s.outflowEff)} tone="success" label={t.live.admittedSeries} />
+        <Kpi
+          label={t.live.admitted}
+          value={nf(k.admittedPerMin)}
+          sub={`${t.live.target} ${nf(k.targetPerMin)} · ${t.live.redeemed} ${nf(live.redeemed)}`}
+        >
+          <Sparkline
+            values={stats.map((s) => s.outflowEff)}
+            tone="success"
+            label={t.live.admittedSeries}
+          />
         </Kpi>
-        <Kpi label={t.live.theta} value={`${k.thetaPct.toFixed(1)} %`} sub={`${nf(live.admittedCohort)} / ${nf(live.cohortN)} · ${t.live.cancelled} ${nf(live.cancelled)}`}>
+        <Kpi
+          label={t.live.theta}
+          value={`${k.thetaPct.toFixed(1)} %`}
+          sub={`${nf(live.admittedCohort)} / ${nf(live.cohortN)} · ${t.live.cancelled} ${nf(live.cancelled)}`}
+        >
           <Meter value={k.thetaPct} aria-label={t.live.theta} className="px-1">
             <Meter.Track>
               <Meter.Fill />
             </Meter.Track>
           </Meter>
-          <Sparkline values={stats.map((s) => s.redeemed)} tone="warning" label={t.live.redeemSeries} height={34} />
+          <Sparkline
+            values={stats.map((s) => s.redeemed)}
+            tone="warning"
+            label={t.live.redeemSeries}
+            height={34}
+          />
         </Kpi>
-        <Kpi label={t.live.cleared} value={`≈ ${formatDuration(k.clearedInMin)}`} sub={t.live.atCurrent}>
+        <Kpi
+          label={t.live.cleared}
+          value={`≈ ${formatDuration(k.clearedInMin)}`}
+          sub={t.live.atCurrent}
+        >
           <Sparkline values={queueSeries} label={t.live.queueSeries} />
         </Kpi>
       </div>
@@ -193,9 +265,15 @@ export function LiveRoom({ id }: { id: string }) {
             </Slider>
             <div className="flex items-center justify-between gap-3">
               <span className="text-sm text-muted">
-                Current: <span className="tnum font-medium text-foreground">{nf(draft.outflowPerMin)}</span> / min
+                Current:{" "}
+                <span className="tnum font-medium text-foreground">{nf(draft.outflowPerMin)}</span>{" "}
+                / min
               </span>
-              <Button variant="primary" isDisabled={!op || target === draft.outflowPerMin} onPress={() => setConfirm("outflow")}>
+              <Button
+                variant="primary"
+                isDisabled={!op || target === draft.outflowPerMin}
+                onPress={() => setConfirm("outflow")}
+              >
                 {t.live.apply}
               </Button>
             </div>
@@ -220,7 +298,9 @@ export function LiveRoom({ id }: { id: string }) {
                 {t.live.health[health]}
               </Chip>
             </div>
-            <p className="-mt-3 text-xs text-muted">{live.tickAgeMs !== null ? t.live.tickAge(live.tickAgeMs) : "—"}</p>
+            <p className="-mt-3 text-xs text-muted">
+              {live.tickAgeMs !== null ? t.live.tickAge(live.tickAgeMs) : "—"}
+            </p>
           </Card.Content>
         </Card>
       </div>
@@ -236,17 +316,55 @@ export function LiveRoom({ id }: { id: string }) {
             rowKey={(r) => r.minute}
             empty="No statistics yet."
             columns={[
-              { id: "minute", label: t.live.colMinute, isRowHeader: true, sortValue: (r) => Date.parse(r.minute), render: (r) => <span className="tnum">{formatTime(r.minute)}</span> },
-              { id: "queue", label: t.live.colQueue, sortValue: (r) => r.queueSize, render: (r) => <span className="tnum">{r.queueSize === null ? "—" : nf(r.queueSize)}</span> },
-              { id: "enq", label: t.live.colEnq, sortValue: (r) => r.enqueued, render: (r) => <span className="tnum">{nf(r.enqueued)}</span> },
-              { id: "eff", label: t.live.colEff, sortValue: (r) => r.outflowEff, render: (r) => <span className="tnum">{r.outflowEff === null ? "—" : nf(r.outflowEff)}</span> },
-              { id: "target", label: t.live.colTarget, sortValue: (r) => r.outflowTarget, render: (r) => <span className="tnum">{r.outflowTarget === null ? "—" : nf(r.outflowTarget)}</span> },
+              {
+                id: "minute",
+                label: t.live.colMinute,
+                isRowHeader: true,
+                sortValue: (r) => Date.parse(r.minute),
+                render: (r) => <span className="tnum">{formatTime(r.minute)}</span>,
+              },
+              {
+                id: "queue",
+                label: t.live.colQueue,
+                sortValue: (r) => r.queueSize,
+                render: (r) => (
+                  <span className="tnum">{r.queueSize === null ? "—" : nf(r.queueSize)}</span>
+                ),
+              },
+              {
+                id: "enq",
+                label: t.live.colEnq,
+                sortValue: (r) => r.enqueued,
+                render: (r) => <span className="tnum">{nf(r.enqueued)}</span>,
+              },
+              {
+                id: "eff",
+                label: t.live.colEff,
+                sortValue: (r) => r.outflowEff,
+                render: (r) => (
+                  <span className="tnum">{r.outflowEff === null ? "—" : nf(r.outflowEff)}</span>
+                ),
+              },
+              {
+                id: "target",
+                label: t.live.colTarget,
+                sortValue: (r) => r.outflowTarget,
+                render: (r) => (
+                  <span className="tnum">
+                    {r.outflowTarget === null ? "—" : nf(r.outflowTarget)}
+                  </span>
+                ),
+              },
               {
                 id: "thr",
                 label: t.live.colThrottled,
                 sortValue: (r) => r.redeemThrottled,
                 render: (r) => (
-                  <Chip size="sm" variant="soft" color={r.redeemThrottled > 100 ? "warning" : "success"}>
+                  <Chip
+                    size="sm"
+                    variant="soft"
+                    color={r.redeemThrottled > 100 ? "warning" : "success"}
+                  >
                     {r.redeemThrottled > 100 ? `${nf(r.redeemThrottled)} throttled` : "OK"}
                   </Chip>
                 ),
@@ -262,7 +380,12 @@ export function LiveRoom({ id }: { id: string }) {
         title={`Set outflow to ${nf(target)} / min?`}
         confirmLabel={t.live.apply}
         isPending={busy}
-        onConfirm={() => run(() => client.setOutflow(id, { perMin: target }).then(() => setOutflow(null)), t.live.toastOutflow(nf(target)))}
+        onConfirm={() =>
+          run(
+            () => client.setOutflow(id, { perMin: target }).then(() => setOutflow(null)),
+            t.live.toastOutflow(nf(target)),
+          )
+        }
       >
         <p className="text-sm text-muted">
           From {nf(draft.outflowPerMin)} to {nf(target)} visitors per minute. {t.live.outflowHelp}
@@ -289,19 +412,41 @@ export function LiveRoom({ id }: { id: string }) {
                 <Drawer.Heading>{t.live.broadcastTitle}</Drawer.Heading>
               </Drawer.Header>
               <Drawer.Body className="flex flex-col gap-4">
-                <TextAreaInput label="English" value={msg?.en ?? ""} onChange={(en) => setMsg({ en, ar: msg?.ar ?? "" })} rows={3} />
-                <TextAreaInput label="العربية (Arabic)" value={msg?.ar ?? ""} onChange={(ar) => setMsg({ en: msg?.en ?? "", ar })} rows={3} dir="rtl" />
+                <TextAreaInput
+                  label="English"
+                  value={msg?.en ?? ""}
+                  onChange={(en) => setMsg({ en, ar: msg?.ar ?? "" })}
+                  rows={3}
+                />
+                <TextAreaInput
+                  label="العربية (Arabic)"
+                  value={msg?.ar ?? ""}
+                  onChange={(ar) => setMsg({ en: msg?.en ?? "", ar })}
+                  rows={3}
+                  dir="rtl"
+                />
                 <p className="text-xs text-muted">{t.fields.messageHelp}</p>
               </Drawer.Body>
               <Drawer.Footer>
-                <Button variant="tertiary" isDisabled={busy || !draft.message} onPress={() => void run(() => client.setBroadcast(id, { message: null }), t.live.toastBroadcastCleared)}>
+                <Button
+                  variant="tertiary"
+                  isDisabled={busy || !draft.message}
+                  onPress={() =>
+                    void run(
+                      () => client.setBroadcast(id, { message: null }),
+                      t.live.toastBroadcastCleared,
+                    )
+                  }
+                >
                   {t.live.broadcastClear}
                 </Button>
                 <Button
                   variant="primary"
                   isPending={busy}
                   isDisabled={!msg || (!msg.en.trim() && !msg.ar.trim())}
-                  onPress={() => void run(() => client.setBroadcast(id, { message: msg }), t.live.toastBroadcast)}
+                  onPress={() =>
+                    void run(() => client.setBroadcast(id, { message: msg }), t.live.toastBroadcast)
+                  }
                 >
                   {t.live.broadcastSend}
                 </Button>

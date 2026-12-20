@@ -18,7 +18,8 @@ import {
 } from "./draft.ts";
 import { layoutMessage, previewUrl, stateMessage, targetOrigin } from "./preview.ts";
 
-const preset = (id: string): LayoutDoc => structuredClone(PRESETS.find((p) => p.id === id)?.doc as LayoutDoc);
+const preset = (id: string): LayoutDoc =>
+  structuredClone(PRESETS.find((p) => p.id === id)?.doc as LayoutDoc);
 
 describe("preview messages", () => {
   it("builds the contract messages and forces the scheme without mutating the draft", () => {
@@ -26,6 +27,7 @@ describe("preview messages", () => {
     const m = layoutMessage(d, { scheme: "dark" });
     expect(m.type).toBe("flowgate:layout");
     expect(m.layout.theme.colorScheme).toBe("dark");
+    expect(layoutMessage(d, { scheme: "auto" }).layout).toBe(d);
     expect(d.theme.colorScheme).toBe("system");
     expect(stateMessage("your_turn")).toEqual({ type: "flowgate:state", state: "your_turn" });
   });
@@ -88,7 +90,8 @@ describe("copy and theme edits", () => {
 
 describe("localIssues", () => {
   it("accepts every preset", () => {
-    for (const p of PRESETS) expect(hasErrors(localIssues(structuredClone(p.doc))), p.id).toBe(false);
+    for (const p of PRESETS)
+      expect(hasErrors(localIssues(structuredClone(p.doc))), p.id).toBe(false);
   });
   it("flags unknown placeholders, missing queue-status and low contrast", () => {
     let d = setCopy(preset("classic"), "waiting.body", "en", "Hi {bogus}");

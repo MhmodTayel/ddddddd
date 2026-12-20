@@ -79,7 +79,13 @@ export function TextAreaInput({
   isDisabled?: boolean;
 }) {
   return (
-    <TextField value={value} onChange={onChange} isInvalid={!!error} isDisabled={isDisabled} fullWidth>
+    <TextField
+      value={value}
+      onChange={onChange}
+      isInvalid={!!error}
+      isDisabled={isDisabled}
+      fullWidth
+    >
       <Label>{label}</Label>
       <TextArea rows={rows} dir={dir} />
       {help ? <Description>{help}</Description> : null}

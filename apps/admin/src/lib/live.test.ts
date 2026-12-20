@@ -45,7 +45,10 @@ describe("deriveKpis", () => {
     expect(k.clearedInMin).toBeCloseTo(790 / 95);
   });
   it("handles an empty room", () => {
-    const k = deriveKpis(live({ cohortN: 0, admittedCohort: 0, rateTargetPerMin: 0, bucketCap: 0 }), []);
+    const k = deriveKpis(
+      live({ cohortN: 0, admittedCohort: 0, rateTargetPerMin: 0, bucketCap: 0 }),
+      [],
+    );
     expect(k.thetaPct).toBe(0);
     expect(k.clearedInMin).toBeNull();
   });

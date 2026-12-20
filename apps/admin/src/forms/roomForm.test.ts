@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { buildPatch, defaultRoomDraft, diffSummary, issuesByPath, validateRoomDraft } from "./roomForm.ts";
+import {
+  buildPatch,
+  defaultRoomDraft,
+  diffSummary,
+  issuesByPath,
+  validateRoomDraft,
+} from "./roomForm.ts";
 
 const valid = () => {
   const d = defaultRoomDraft("cairo-derby");
@@ -41,7 +47,9 @@ describe("validateRoomDraft", () => {
     d.admissionTtlSec = 500;
     d.maxRedirects = 1.5;
     const m = issuesByPath(validateRoomDraft(d));
-    expect(Object.keys(m)).toEqual(expect.arrayContaining(["tickMs", "outflowPerMin", "admissionTtlSec", "maxRedirects"]));
+    expect(Object.keys(m)).toEqual(
+      expect.arrayContaining(["tickMs", "outflowPerMin", "admissionTtlSec", "maxRedirects"]),
+    );
   });
   it("needs a CAPTCHA site key unless CAPTCHA is off, and https URLs", () => {
     const d = valid();
@@ -87,6 +95,7 @@ describe("patch and diff", () => {
 });
 
 import { tabForPath } from "./roomTabs.ts";
+
 describe("tabForPath", () => {
   it("maps validation paths to tabs", () => {
     expect(tabForPath("schedule.startAt")).toBe("schedule");

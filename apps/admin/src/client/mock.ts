@@ -1,4 +1,6 @@
+import { PRESETS, withAssetOrigin } from "@flowgate/layout-presets";
 import type {
+  AdminPermission,
   AdminUser,
   AssetKind,
   AssetUploadResponse,
@@ -24,17 +26,15 @@ import type {
   RoomPhase,
   RoomStatsPoint,
   RoomSummary,
-  SlotName,
   RoomVersionSummary,
+  SlotName,
   ValidationIssue,
 } from "@flowgate/protocol";
 import { can } from "@flowgate/protocol";
-import type { AdminPermission } from "@flowgate/protocol";
-import { PRESETS, withAssetOrigin } from "@flowgate/layout-presets";
 import { buildPatch, validateRoomDraft } from "../forms/roomForm.ts";
 import { hasErrors, localIssues } from "../layout/draft.ts";
-import { AdminApiError } from "./problem.ts";
 import { ROLE_SETS, seedAudit, seedRooms } from "./mockData.ts";
+import { AdminApiError } from "./problem.ts";
 import type { AdminClient, AuditQuery, ListRoomsQuery } from "./types.ts";
 
 interface RoomRec {
@@ -74,7 +74,8 @@ const hash = (s: string) => {
 };
 
 /** Pseudo-random but deterministic wobble in [-1, 1]. */
-const wobble = (t: number, seed: number) => Math.sin(t / 7000 + seed) * 0.6 + Math.sin(t / 2300 + seed * 3) * 0.4;
+const wobble = (t: number, seed: number) =>
+  Math.sin(t / 7000 + seed) * 0.6 + Math.sin(t / 2300 + seed * 3) * 0.4;
 
 /** Simulates server-side HTML sanitization: returns cleaned html and the removed list. */
 export function sanitizeHtml(html: string, locale: string): { html: string; removed: string[] } {
@@ -118,7 +119,12 @@ export class MockAdminClient implements AdminClient {
     this.latency = opts.latencyMs ?? 120;
     this.origin = opts.assetOrigin ?? "http://localhost:5173";
     const roles = ROLE_SETS[opts.role ?? "admin"] ?? ROLE_SETS.admin ?? ["admin"];
-    this.user = { id: "mona.tarek", name: "Mona Tarek", email: "mona.tarek@tazkarti.example", roles };
+    this.user = {
+      id: "mona.tarek",
+      name: "Mona Tarek",
+      email: "mona.tarek@tazkarti.example",
+      roles,
+    };
     const t = this.now();
     this.audit = seedAudit(t);
     for (const s of seedRooms(t)) {
@@ -129,16 +135,17 @@ export class MockAdminClient implements AdminClient {
         published: published ? structuredClone(s.draft) : null,
         revision: 1,
         version: s.version,
-        versions: published && s.version
-          ? [s.version, s.version - 1, s.version - 2]
-              .filter((v) => v > 0)
-              .map((v, i) => ({
-                version: v,
-                hash: hash(`${s.draft.id}${v}`),
-                publishedAt: new Date(t - (95 + i * 700) * 60_000).toISOString(),
-                publishedBy: i === 0 ? "omar.hassan" : "mona.tarek",
-              }))
-          : [],
+        versions:
+          published && s.version
+            ? [s.version, s.version - 1, s.version - 2]
+                .filter((v) => v > 0)
+                .map((v, i) => ({
+                  version: v,
+                  hash: hash(`${s.draft.id}${v}`),
+                  publishedAt: new Date(t - (95 + i * 700) * 60_000).toISOString(),
+                  publishedBy: i === 0 ? "omar.hassan" : "mona.tarek",
+                }))
+            : [],
         phase: s.phase,
         updatedAt: at,
         updatedBy: s.updatedBy,
@@ -155,7 +162,8 @@ export class MockAdminClient implements AdminClient {
     if (this.latency > 0) await new Promise((r) => setTimeout(r, this.latency));
   }
   private need(p: AdminPermission): void {
-    if (!can(this.user, p)) throw new AdminApiError(403, "FORBIDDEN", `Your role cannot do this (${p}).`);
+    if (!can(this.user, p))
+      throw new AdminApiError(403, "FORBIDDEN", `Your role cannot do this (${p}).`);
   }
   private room(id: string): RoomRec {
     const r = this.rooms.get(id);
@@ -340,11 +348,18 @@ export class MockAdminClient implements AdminClient {
     const elapsedMin = (t - this.startOf(id)) / 60_000;
     const running = phase === "queue";
     const rate = running ? Math.round(target * (0.97 + 0.03 * wobble(t, 1))) : 0;
-    const waitingBase = phase === "pre" ? 0 : phase === "dormant" || phase === "idle" ? 0 : 1_412_906;
-    const waiting = Math.max(0, Math.round(waitingBase - elapsedMin * target * 0.9 + wobble(t, 2) * 900));
+    const waitingBase =
+      phase === "pre" ? 0 : phase === "dormant" || phase === "idle" ? 0 : 1_412_906;
+    const waiting = Math.max(
+      0,
+      Math.round(waitingBase - elapsedMin * target * 0.9 + wobble(t, 2) * 900),
+    );
     const cohortN = phase === "pre" ? 0 : 1_730_000;
     const fifo = phase === "pre" ? 0 : 21_402 + Math.round(elapsedMin * 40);
-    const admitted = Math.max(0, cohortN - Math.max(0, waiting - fifo) + Math.round(elapsedMin * 0));
+    const admitted = Math.max(
+      0,
+      cohortN - Math.max(0, waiting - fifo) + Math.round(elapsedMin * 0),
+    );
     const cap = Math.max(1, Math.round((target / 60) * r.draft.bucketBurstSec));
     const tokens = running ? Math.round(cap * (0.55 + 0.1 * wobble(t, 4))) : cap;
     const tickAge = running ? Math.round(420 + 380 * (0.5 + 0.5 * wobble(t, 5))) : null;
@@ -382,7 +397,13 @@ export class MockAdminClient implements AdminClient {
     };
     const before = r.phase;
     r.phase = to[req.cmd];
-    this.log(`room.command.${req.cmd}`, "room", id, { phase: before }, { phase: r.phase, reason: req.reason });
+    this.log(
+      `room.command.${req.cmd}`,
+      "room",
+      id,
+      { phase: before },
+      { phase: r.phase, reason: req.reason },
+    );
   }
 
   async setOutflow(id: string, req: OutflowRequest): Promise<PublishRoomResponse> {
@@ -414,7 +435,10 @@ export class MockAdminClient implements AdminClient {
     return res;
   }
 
-  async getStats(id: string, range: { from?: string; to?: string } = {}): Promise<RoomStatsPoint[]> {
+  async getStats(
+    id: string,
+    range: { from?: string; to?: string } = {},
+  ): Promise<RoomStatsPoint[]> {
     await this.wait();
     this.need("rooms.read");
     const r = this.room(id);
@@ -521,10 +545,20 @@ export class MockAdminClient implements AdminClient {
     if (req.presetId && !PRESETS.some((p) => p.id === req.presetId)) {
       throw new AdminApiError(404, "NOT_FOUND", `Preset "${req.presetId}" does not exist.`);
     }
-    const START: Record<LayoutMode, string> = { theme: "classic", blocks: "info-sidebar", html: "html-starter" };
+    const START: Record<LayoutMode, string> = {
+      theme: "classic",
+      blocks: "info-sidebar",
+      html: "html-starter",
+    };
     const preset = PRESETS.find((p) => p.id === (req.presetId ?? START[req.mode ?? "theme"]));
-    if (!preset) throw new AdminApiError(422, "VALIDATION_FAILED", "No starting layout for that mode.");
-    const id = `layout-${req.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "new"}-${++this.seq}`;
+    if (!preset)
+      throw new AdminApiError(422, "VALIDATION_FAILED", "No starting layout for that mode.");
+    const id = `layout-${
+      req.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "") || "new"
+    }-${++this.seq}`;
     const draft = withAssetOrigin(structuredClone(preset.doc), `${this.origin}/presets`);
     draft.layoutId = id;
     draft.name = req.name.trim();
@@ -554,7 +588,8 @@ export class MockAdminClient implements AdminClient {
     this.need("layouts.write");
     const l = this.layout(id);
     const bytes = JSON.stringify(doc).length;
-    if (bytes > 64 * 1024) throw new AdminApiError(413, "PAYLOAD_TOO_LARGE", "Layout is larger than 64 KB.");
+    if (bytes > 64 * 1024)
+      throw new AdminApiError(413, "PAYLOAD_TOO_LARGE", "Layout is larger than 64 KB.");
     l.draft = { ...structuredClone(doc), layoutId: id };
     l.name = doc.name;
     l.updatedAt = new Date(this.now()).toISOString();
@@ -576,12 +611,19 @@ export class MockAdminClient implements AdminClient {
         out.template.html[loc] = s.html;
         removed.push(...s.removed);
         for (const r of s.removed) {
-          issues.push({ path: `template.html.${loc}`, code: "removed", message: `Removed ${r}.`, severity: "warning" });
+          issues.push({
+            path: `template.html.${loc}`,
+            code: "removed",
+            message: `Removed ${r}.`,
+            severity: "warning",
+          });
         }
       }
       const all = Object.values(out.template.html).join("");
       out.template.slots = [
-        ...new Set([...all.matchAll(/<flowgate-slot\s+name="([a-z-]+)"/g)].map((m) => m[1] as SlotName)),
+        ...new Set(
+          [...all.matchAll(/<flowgate-slot\s+name="([a-z-]+)"/g)].map((m) => m[1] as SlotName),
+        ),
       ];
     }
     const ok = !hasErrors(issues);
@@ -623,7 +665,12 @@ export class MockAdminClient implements AdminClient {
     }
     if (l.draft.mode === "html" && !l.approvedBy) {
       throw new AdminApiError(422, "VALIDATION_FAILED", "HTML templates need approval first.", [
-        { path: "template", code: "approval", message: "A second person must approve this HTML template.", severity: "error" },
+        {
+          path: "template",
+          code: "approval",
+          message: "A second person must approve this HTML template.",
+          severity: "error",
+        },
       ]);
     }
     const version = (l.versions[0]?.version ?? 0) + 1;
@@ -635,7 +682,11 @@ export class MockAdminClient implements AdminClient {
       approvedBy: l.approvedBy,
     });
     this.log("layout.publish", "layout", id, { version: version - 1 }, { version });
-    return { version, layoutRef: `${id}@${version}`, url: `https://assets.flowgate.example/layouts/${id}/${version}.json` };
+    return {
+      version,
+      layoutRef: `${id}@${version}`,
+      url: `https://assets.flowgate.example/layouts/${id}/${version}.json`,
+    };
   }
 
   async listLayoutVersions(id: string): Promise<LayoutVersionSummary[]> {
@@ -659,8 +710,18 @@ export class MockAdminClient implements AdminClient {
       publishedBy: this.user.id,
       approvedBy: l.approvedBy,
     });
-    this.log("layout.rollback", "layout", id, { version: next - 1 }, { restored: version, version: next });
-    return { version: next, layoutRef: `${id}@${next}`, url: `https://assets.flowgate.example/layouts/${id}/${next}.json` };
+    this.log(
+      "layout.rollback",
+      "layout",
+      id,
+      { version: next - 1 },
+      { restored: version, version: next },
+    );
+    return {
+      version: next,
+      layoutRef: `${id}@${next}`,
+      url: `https://assets.flowgate.example/layouts/${id}/${next}.json`,
+    };
   }
 
   // ---------- assets & audit ----------
@@ -670,7 +731,11 @@ export class MockAdminClient implements AdminClient {
     this.need("assets.write");
     const mimes = ["image/png", "image/jpeg", "image/webp", "image/avif", "image/svg+xml"];
     if (!mimes.includes(file.type)) {
-      throw new AdminApiError(415, "UNSUPPORTED_MEDIA", `${file.type || "This file type"} is not supported.`);
+      throw new AdminApiError(
+        415,
+        "UNSUPPORTED_MEDIA",
+        `${file.type || "This file type"} is not supported.`,
+      );
     }
     const limit = kind === "background" ? 600 * 1024 : 400 * 1024;
     if (file.size > limit) {
@@ -678,7 +743,10 @@ export class MockAdminClient implements AdminClient {
     }
     const sha = hash(`${file.name}${file.size}`);
     // The mock cannot host files: a blob URL shows in the admin, but the queue page ignores it.
-    const url = typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : `https://assets.flowgate.example/u/${sha}`;
+    const url =
+      typeof URL.createObjectURL === "function"
+        ? URL.createObjectURL(file)
+        : `https://assets.flowgate.example/u/${sha}`;
     return {
       asset: {
         id: `upload-${sha.slice(0, 8)}`,
@@ -696,7 +764,8 @@ export class MockAdminClient implements AdminClient {
     this.need("audit.read");
     return this.page(
       this.audit.filter(
-        (a) => (!q.entity || a.entity === q.entity) && (!q.entityId || a.entityId.includes(q.entityId)),
+        (a) =>
+          (!q.entity || a.entity === q.entity) && (!q.entityId || a.entityId.includes(q.entityId)),
       ),
     );
   }

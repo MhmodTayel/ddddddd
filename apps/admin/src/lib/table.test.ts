@@ -9,12 +9,24 @@ describe("table helpers", () => {
   ];
   const val = (r: (typeof rows)[number], c: string) => (c === "n" ? r.n : r.v);
   it("sorts both ways with nulls last", () => {
-    expect(sortRows(rows, { column: "n", direction: "ascending" }, val).map((r) => r.n)).toEqual(["a", "b", "c"]);
-    expect(sortRows(rows, { column: "v", direction: "descending" }, val).map((r) => r.n)).toEqual(["b", "c", "a"]);
+    expect(sortRows(rows, { column: "n", direction: "ascending" }, val).map((r) => r.n)).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
+    expect(sortRows(rows, { column: "v", direction: "descending" }, val).map((r) => r.n)).toEqual([
+      "b",
+      "c",
+      "a",
+    ]);
     expect(sortRows(rows, null, val)).toEqual(rows);
   });
   it("paginates and clamps", () => {
-    const p = paginate(Array.from({ length: 25 }, (_, i) => i), 9, 10);
+    const p = paginate(
+      Array.from({ length: 25 }, (_, i) => i),
+      9,
+      10,
+    );
     expect(p).toMatchObject({ page: 3, pages: 3, from: 21, to: 25, total: 25 });
     expect(paginate([], 1, 10)).toMatchObject({ from: 0, to: 0, pages: 1 });
   });

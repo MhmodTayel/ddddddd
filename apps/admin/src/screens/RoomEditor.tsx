@@ -2,15 +2,28 @@ import type { RoomDetail, RoomDraft, RoomPhase, ValidationIssue } from "@flowgat
 import { Alert, Breadcrumbs, Button, Chip, Tabs } from "@heroui/react";
 import { useEffect, useMemo, useState } from "react";
 import { AdminApiError } from "../client/problem.ts";
-import { buildPatch, defaultRoomDraft, diffSummary, issuesByPath, validateRoomDraft } from "../forms/roomForm.ts";
+import {
+  buildPatch,
+  defaultRoomDraft,
+  diffSummary,
+  issuesByPath,
+  validateRoomDraft,
+} from "../forms/roomForm.ts";
 import { ROOM_TABS, type RoomTab, tabForPath } from "../forms/roomTabs.ts";
 import { useAdmin, useNotify } from "../hooks/admin.tsx";
 import { useAsync } from "../hooks/useAsync.ts";
 import { t } from "../i18n/index.ts";
 import { navigate } from "../lib/router.ts";
-import { ConfirmDialog } from "../ui/controls.tsx";
 import { ErrorState, LoadingBlock, PageHeader, PhaseChip, StatusChip } from "../ui/common.tsx";
-import { AdvancedTab, DisplayTab, FlowTab, GeneralTab, ProtectionTab, ScheduleTab } from "./roomTabs.tsx";
+import { ConfirmDialog } from "../ui/controls.tsx";
+import {
+  AdvancedTab,
+  DisplayTab,
+  FlowTab,
+  GeneralTab,
+  ProtectionTab,
+  ScheduleTab,
+} from "./roomTabs.tsx";
 
 const TAB_COMPONENTS = {
   general: GeneralTab,
@@ -23,23 +36,34 @@ const TAB_COMPONENTS = {
 
 export function RoomEditor({ id }: { id: string | null }) {
   const { client, can } = useAdmin();
-  const room = useAsync<RoomDetail | null>(() => (id ? client.getRoom(id) : Promise.resolve(null)), [id]);
+  const room = useAsync<RoomDetail | null>(
+    () => (id ? client.getRoom(id) : Promise.resolve(null)),
+    [id],
+  );
   const layouts = useAsync(() => client.listLayouts(), []);
+  const [epoch, setEpoch] = useState(0);
+  /** After a 409: fetch the latest, then remount the form on it (drops the local edits). */
+  const reloadFresh = async () => {
+    if (!id) return;
+    room.setData(await client.getRoom(id));
+    setEpoch((n) => n + 1);
+  };
   const live = useAsync(
-    async () => (id ? (await client.listRooms({ q: id })).items.find((r) => r.id === id) ?? null : null),
+    async () =>
+      id ? ((await client.listRooms({ q: id })).items.find((r) => r.id === id) ?? null) : null,
     [id],
   );
   if (room.error) return <ErrorState error={room.error} onRetry={room.reload} />;
   if (id && !room.data) return <LoadingBlock />;
   return (
     <EditorBody
-      key={`${id}:${room.data?.revision ?? 0}`}
+      key={`${id ?? "new"}:${epoch}`}
       id={id}
       detail={room.data}
       layouts={(layouts.data?.items ?? []).map((l) => ({ id: l.id, name: l.name }))}
       phase={live.data?.phase ?? null}
       onDetail={room.setData}
-      onReload={room.reload}
+      onReload={() => void reloadFresh()}
       canWrite={can("rooms.write")}
       canPublish={can("rooms.publish")}
     />
@@ -68,7 +92,9 @@ function EditorBody({
   const { client } = useAdmin();
   const notify = useNotify();
   const isNew = id === null;
+  // `loaded`: the draft when this editor opened (publish diff base); `saved`: last saved draft.
   const [loaded] = useState<RoomDraft>(() => detail?.draft ?? defaultRoomDraft());
+  const saved = detail?.draft ?? loaded;
   const [f, setF] = useState<RoomDraft>(loaded);
   const [tab, setTab] = useState<RoomTab>("general");
   const [attempted, setAttempted] = useState(false);
@@ -77,12 +103,18 @@ function EditorBody({
   const [busy, setBusy] = useState<"save" | "publish" | null>(null);
   const [confirm, setConfirm] = useState(false);
 
-  const edited = useMemo(() => JSON.stringify(f) !== JSON.stringify(loaded), [f, loaded]);
+  const edited = useMemo(() => JSON.stringify(f) !== JSON.stringify(saved), [f, saved]);
   const local = useMemo(() => validateRoomDraft(f, { isNew }), [f, isNew]);
-  const issues = useMemo(() => [...local, ...server.filter((s) => !local.some((l) => l.path === s.path))], [local, server]);
+  const issues = useMemo(
+    () => [...local, ...server.filter((s) => !local.some((l) => l.path === s.path))],
+    [local, server],
+  );
   const show = attempted || !isNew;
   const err = useMemo(() => (show ? issuesByPath(issues) : {}), [issues, show]);
-  const tabsWithErrors = useMemo(() => new Set(show ? issues.map((i) => tabForPath(i.path)) : []), [issues, show]);
+  const tabsWithErrors = useMemo(
+    () => new Set(show ? issues.map((i) => tabForPath(i.path)) : []),
+    [issues, show],
+  );
   const ro = !canWrite;
 
   const set = (patch: Partial<RoomDraft>) => {
@@ -104,11 +136,11 @@ function EditorBody({
       return null;
     }
     try {
-      const saved = isNew
+      const res = isNew
         ? await client.createRoom(f)
-        : await client.patchRoom(f.id, buildPatch(loaded, f), (detail as RoomDetail).revision);
+        : await client.patchRoom(f.id, buildPatch(saved, f), (detail as RoomDetail).revision);
       setConflict(null);
-      return saved;
+      return res;
     } catch (e) {
       if (e instanceof AdminApiError && e.isConflict && !isNew) setConflict(t.editor.conflict);
       else if (e instanceof AdminApiError && e.issues.length) {
@@ -122,12 +154,12 @@ function EditorBody({
 
   const onSave = async () => {
     setBusy("save");
-    const saved = await save();
+    const res = await save();
     setBusy(null);
-    if (!saved) return;
+    if (!res) return;
     notify.ok(isNew ? t.editor.created : t.editor.saved);
-    if (isNew) navigate("rooms", saved.draft.id);
-    else onDetail(saved);
+    if (isNew) navigate("rooms", res.draft.id);
+    else onDetail(res);
   };
 
   const onPublish = async () => {
@@ -135,9 +167,9 @@ function EditorBody({
     try {
       let current = detail;
       if (edited || isNew) {
-        const saved = await save();
-        if (!saved) return;
-        current = saved;
+        const res = await save();
+        if (!res) return;
+        current = res;
       }
       const res = await client.publishRoom((current as RoomDetail).draft.id);
       if (res.redisPushed) notify.ok(t.editor.published(res.version));
@@ -154,7 +186,10 @@ function EditorBody({
     }
   };
 
-  const diff = useMemo(() => (isNew ? diffSummary(null, f) : diffSummary(loaded, f)), [isNew, loaded, f]);
+  const diff = useMemo(
+    () => (isNew ? diffSummary(null, f) : diffSummary(loaded, f)),
+    [isNew, loaded, f],
+  );
   const dirtyAtLoad = detail?.dirty ?? true;
   const Tab = TAB_COMPONENTS[tab];
   const title = isNew ? t.editor.newTitle : detail?.draft.displayName.en || id;
@@ -182,7 +217,11 @@ function EditorBody({
             ) : null}
           </div>
         }
-        subtitle={detail ? `Revision ${detail.revision} · ${detail.publishedVersion ? `published v${detail.publishedVersion}` : "never published"} · last edit by ${detail.updatedBy}` : undefined}
+        subtitle={
+          detail
+            ? `Revision ${detail.revision} · ${detail.publishedVersion ? `published v${detail.publishedVersion}` : "never published"} · last edit by ${detail.updatedBy}`
+            : undefined
+        }
         actions={
           <>
             {!isNew ? (
@@ -190,10 +229,22 @@ function EditorBody({
                 {t.editor.openLive}
               </Button>
             ) : null}
-            <Button variant="outline" isDisabled={ro || (!isNew && !edited)} isPending={busy === "save"} onPress={() => void onSave()}>
+            <Button
+              variant="outline"
+              isDisabled={ro || (!isNew && !edited)}
+              isPending={busy === "save"}
+              onPress={() => void onSave()}
+            >
               {isNew ? t.editor.create : t.editor.saveDraft}
             </Button>
-            <Button variant="primary" isDisabled={!canPublish || isNew || (!edited && !dirtyAtLoad)} isPending={busy === "publish"} onPress={() => (local.length ? (setAttempted(true), jumpToFirstError()) : setConfirm(true))}>
+            <Button
+              variant="primary"
+              isDisabled={!canPublish || isNew || (!edited && !dirtyAtLoad)}
+              isPending={busy === "publish"}
+              onPress={() =>
+                local.length ? (setAttempted(true), jumpToFirstError()) : setConfirm(true)
+              }
+            >
               {t.editor.publish}
             </Button>
           </>
@@ -224,7 +275,13 @@ function EditorBody({
             {ROOM_TABS.map((k) => (
               <Tabs.Tab key={k} id={k}>
                 {t.editor.tabs[k]}
-                {tabsWithErrors.has(k) ? <span className="ms-1.5 size-1.5 rounded-full bg-danger" role="img" aria-label="has errors" /> : null}
+                {tabsWithErrors.has(k) ? (
+                  <span
+                    className="ms-1.5 size-1.5 rounded-full bg-danger"
+                    role="img"
+                    aria-label="has errors"
+                  />
+                ) : null}
                 <Tabs.Indicator />
               </Tabs.Tab>
             ))}
@@ -244,7 +301,9 @@ function EditorBody({
         isOpen={confirm}
         onOpenChange={setConfirm}
         title={t.editor.publishTitle}
-        confirmLabel={detail?.publishedVersion ? `Publish v${detail.publishedVersion + 1}` : t.editor.publish}
+        confirmLabel={
+          detail?.publishedVersion ? `Publish v${detail.publishedVersion + 1}` : t.editor.publish
+        }
         onConfirm={onPublish}
         isPending={busy === "publish"}
       >
@@ -252,7 +311,9 @@ function EditorBody({
         <div className="mt-3 max-h-64 overflow-auto rounded-xl border border-border text-sm">
           {diff.length === 0 ? (
             <p className="p-3 text-muted">
-              {dirtyAtLoad ? "No edits in this session. The saved draft differs from the published version." : t.editor.nothingToPublish}
+              {dirtyAtLoad
+                ? "No edits in this session. The saved draft differs from the published version."
+                : t.editor.nothingToPublish}
             </p>
           ) : (
             <table className="w-full">
@@ -276,7 +337,9 @@ function EditorBody({
           )}
         </div>
         {!isNew && dirtyAtLoad && diff.length > 0 ? (
-          <p className="mt-2 text-xs text-muted">The draft already had unpublished changes before this session; they go live too.</p>
+          <p className="mt-2 text-xs text-muted">
+            The draft already had unpublished changes before this session; they go live too.
+          </p>
         ) : null}
       </ConfirmDialog>
     </>

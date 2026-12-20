@@ -37,7 +37,8 @@ export function deriveKpis(live: RoomLive, stats: RoomStatsPoint[]): LiveKpis {
     targetPerMin: live.rateTargetPerMin,
     thetaPct: pct(live.admittedCohort, live.cohortN),
     bucketPct: pct(live.bucketTokens, live.bucketCap),
-    noShowPct: live.admittedCohort > 0 ? Math.max(0, 100 - pct(live.redeemed, live.admittedCohort)) : 0,
+    noShowPct:
+      live.admittedCohort > 0 ? Math.max(0, 100 - pct(live.redeemed, live.admittedCohort)) : 0,
     clearedInMin: admittedPerMin > 0 ? live.waiting / admittedPerMin : null,
   };
 }
@@ -67,6 +68,8 @@ export function sparklinePath(
   const span = max - min || 1;
   const xs = (i: number) => (i / (pts.length - 1)) * w;
   const ys = (v: number) => h - pad - ((v - min) / span) * (h - pad * 2);
-  const line = pts.map((v, i) => `${i === 0 ? "M" : "L"}${xs(i).toFixed(1)} ${ys(v).toFixed(1)}`).join(" ");
+  const line = pts
+    .map((v, i) => `${i === 0 ? "M" : "L"}${xs(i).toFixed(1)} ${ys(v).toFixed(1)}`)
+    .join(" ");
   return { line, area: `${line} L${w} ${h} L0 ${h} Z` };
 }

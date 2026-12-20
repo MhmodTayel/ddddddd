@@ -2,8 +2,8 @@ import { HttpAdminClient } from "./http.ts";
 import { MockAdminClient } from "./mock.ts";
 import type { AdminClient } from "./types.ts";
 
-export type { AdminClient } from "./types.ts";
 export { AdminApiError } from "./problem.ts";
+export type { AdminClient } from "./types.ts";
 
 export const QUEUE_PAGE_ORIGIN =
   (import.meta.env.VITE_QUEUE_PAGE_ORIGIN as string | undefined) ?? "http://localhost:5173";
@@ -26,16 +26,19 @@ export const setToken = (t: string | null) => {
   }
 };
 
-export const useMock = (params: URLSearchParams): boolean => params.get("mock") === "1" || !API;
+export const isMock = (params: URLSearchParams): boolean => params.get("mock") === "1" || !API;
 
 /**
  * TODO(wave4): production login is OIDC (authorization-code + PKCE against the IdP); replace
  * `getToken` with the token provider and drop the dev token form in `screens/Login.tsx`.
  */
 export function createClient(params: URLSearchParams): { client: AdminClient; mock: boolean } {
-  if (useMock(params)) {
+  if (isMock(params)) {
     return {
-      client: new MockAdminClient({ role: params.get("role") ?? "admin", assetOrigin: QUEUE_PAGE_ORIGIN }),
+      client: new MockAdminClient({
+        role: params.get("role") ?? "admin",
+        assetOrigin: QUEUE_PAGE_ORIGIN,
+      }),
       mock: true,
     };
   }

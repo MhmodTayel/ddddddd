@@ -13,8 +13,8 @@ export const PREVIEW_STATES: { state: QueueUiState; label: string }[] = [
 ];
 
 export interface PreviewOptions {
-  /** Force the colour scheme of the preview (the queue page has no separate toggle message). */
-  scheme: "light" | "dark";
+  /** Force the colour scheme of the preview, or "auto" to keep the document's own setting. */
+  scheme: "auto" | "light" | "dark";
 }
 
 /**
@@ -24,7 +24,10 @@ export interface PreviewOptions {
 export function layoutMessage(layout: LayoutDoc, opts: PreviewOptions) {
   return {
     type: "flowgate:layout" as const,
-    layout: { ...layout, theme: { ...layout.theme, colorScheme: opts.scheme } },
+    layout:
+      opts.scheme === "auto"
+        ? layout
+        : { ...layout, theme: { ...layout.theme, colorScheme: opts.scheme } },
   };
 }
 

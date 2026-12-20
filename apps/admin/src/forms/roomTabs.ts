@@ -1,6 +1,13 @@
 export type RoomTab = "general" | "schedule" | "flow" | "protection" | "display" | "advanced";
 
-export const ROOM_TABS: RoomTab[] = ["general", "schedule", "flow", "protection", "display", "advanced"];
+export const ROOM_TABS: RoomTab[] = [
+  "general",
+  "schedule",
+  "flow",
+  "protection",
+  "display",
+  "advanced",
+];
 
 /** Which tab owns a validation path (for the error dot on the tab). */
 export function tabForPath(path: string): RoomTab {

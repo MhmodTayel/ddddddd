@@ -20,7 +20,9 @@ export function PhaseChip({ phase }: { phase: RoomPhase | null }) {
   const key = phase ?? "none";
   return (
     <Chip color={PHASE_COLOR[key]} variant="soft" size="sm">
-      {phase === "queue" ? <span className="fg-pulse size-1.5 rounded-full bg-success" aria-hidden /> : null}
+      {phase === "queue" ? (
+        <span className="fg-pulse size-1.5 rounded-full bg-success" aria-hidden />
+      ) : null}
       <Chip.Label>{t.rooms.phase[key]}</Chip.Label>
     </Chip>
   );
@@ -108,7 +110,13 @@ export function Sparkline({
       {p ? (
         <>
           <path d={p.area} fill={color} opacity={0.14} />
-          <path d={p.line} fill="none" stroke={color} strokeWidth={2} vectorEffect="non-scaling-stroke" />
+          <path
+            d={p.line}
+            fill="none"
+            stroke={color}
+            strokeWidth={2}
+            vectorEffect="non-scaling-stroke"
+          />
         </>
       ) : null}
     </svg>

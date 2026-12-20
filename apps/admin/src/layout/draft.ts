@@ -102,7 +102,12 @@ export function imageBlock(id: string, asset: AssetRef): LayoutBlock {
 
 const withPage = (doc: LayoutDoc, page: BlockPage): LayoutDoc => ({ ...doc, page });
 
-export function addBlock(doc: LayoutDoc, region: Region, block: LayoutBlock, index?: number): LayoutDoc {
+export function addBlock(
+  doc: LayoutDoc,
+  region: Region,
+  block: LayoutBlock,
+  index?: number,
+): LayoutDoc {
   if (!doc.page) return doc;
   const list = [...doc.page[region]];
   list.splice(index ?? list.length, 0, block);
@@ -160,7 +165,10 @@ export function updateBlock(doc: LayoutDoc, block: LayoutBlock): LayoutDoc {
   return withPage(doc, page);
 }
 
-export function findBlock(doc: LayoutDoc, id: string): { block: LayoutBlock; region: Region } | null {
+export function findBlock(
+  doc: LayoutDoc,
+  id: string,
+): { block: LayoutBlock; region: Region } | null {
   if (!doc.page) return null;
   for (const r of REGIONS) {
     const block = doc.page[r].find((b) => b.id === id);
@@ -190,7 +198,8 @@ export function setThemeColor(
   key: keyof ThemeColors,
   value: string,
 ): LayoutDoc {
-  const base = scheme === "light" ? doc.theme.light : (doc.theme.dark ?? { accent: doc.theme.light.accent });
+  const base =
+    scheme === "light" ? doc.theme.light : (doc.theme.dark ?? { accent: doc.theme.light.accent });
   return { ...doc, theme: { ...doc.theme, [scheme]: { ...base, [key]: value } } };
 }
 
@@ -262,7 +271,10 @@ export function localIssues(doc: LayoutDoc): ValidationIssue[] {
         );
       }
     }
-    const r = contrastRatio(c.accentForeground ?? (scheme === "light" ? "#ffffff" : "#000000"), c.accent);
+    const r = contrastRatio(
+      c.accentForeground ?? (scheme === "light" ? "#ffffff" : "#000000"),
+      c.accent,
+    );
     const lvl = contrastLevel(r);
     if (r !== null && lvl !== "ok") {
       out.push(
@@ -288,12 +300,20 @@ export function localIssues(doc: LayoutDoc): ValidationIssue[] {
       }
       for (const r of REGIONS) {
         if (doc.page[r].length > LAYOUT_LIMITS.blocksPerRegion) {
-          out.push(issue(`page.${r}`, "limit", `At most ${LAYOUT_LIMITS.blocksPerRegion} blocks per region.`));
+          out.push(
+            issue(
+              `page.${r}`,
+              "limit",
+              `At most ${LAYOUT_LIMITS.blocksPerRegion} blocks per region.`,
+            ),
+          );
         }
       }
       const qsBlock = blocks.find((b) => b.type === "queue-status");
       if (qsBlock?.visibleIn && qsBlock.visibleIn.length > 0) {
-        out.push(issue("page", "queue-status", "The queue status block cannot be hidden in any state."));
+        out.push(
+          issue("page", "queue-status", "The queue status block cannot be hidden in any state."),
+        );
       }
     }
   }
@@ -307,7 +327,9 @@ export function localIssues(doc: LayoutDoc): ValidationIssue[] {
         }
         for (const slot of REQUIRED_SLOTS) {
           if (html && !html.includes(`name="${slot}"`)) {
-            out.push(issue(`template.html.${loc}`, "slot", `Missing <flowgate-slot name="${slot}">.`));
+            out.push(
+              issue(`template.html.${loc}`, "slot", `Missing <flowgate-slot name="${slot}">.`),
+            );
           }
         }
       }

@@ -6,17 +6,16 @@ import { AdminApiError, codeFromStatus, parseProblem } from "./problem.ts";
 
 describe("problem parsing", () => {
   it("parses application/problem+json with issues", () => {
-    const e = parseProblem(
-      422,
-      "application/problem+json; charset=utf-8",
-      {
-        type: "about:blank",
-        title: "Bad room",
-        status: 422,
-        code: "VALIDATION_FAILED",
-        issues: [{ path: "tickMs", code: "range", message: "too low", severity: "error" }, { nope: 1 }],
-      },
-    );
+    const e = parseProblem(422, "application/problem+json; charset=utf-8", {
+      type: "about:blank",
+      title: "Bad room",
+      status: 422,
+      code: "VALIDATION_FAILED",
+      issues: [
+        { path: "tickMs", code: "range", message: "too low", severity: "error" },
+        { nope: 1 },
+      ],
+    });
     expect(e).toBeInstanceOf(AdminApiError);
     expect(e.code).toBe("VALIDATION_FAILED");
     expect(e.message).toBe("Bad room");
@@ -29,7 +28,9 @@ describe("problem parsing", () => {
     expect(codeFromStatus(503)).toBe("INTERNAL");
   });
   it("ignores unknown codes", () => {
-    expect(parseProblem(404, "application/problem+json", { code: "WAT", title: "x" }).code).toBe("NOT_FOUND");
+    expect(parseProblem(404, "application/problem+json", { code: "WAT", title: "x" }).code).toBe(
+      "NOT_FOUND",
+    );
   });
 });
 
@@ -69,7 +70,10 @@ describe("HttpAdminClient", () => {
       body: { type: "x", title: "Stale revision", status: 409, code: "CONFLICT" },
     });
     const c = new HttpAdminClient({ baseUrl: "", getToken: () => null, fetch: f });
-    await expect(c.patchRoom("a", {}, 1)).rejects.toMatchObject({ code: "CONFLICT", message: "Stale revision" });
+    await expect(c.patchRoom("a", {}, 1)).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "Stale revision",
+    });
   });
   it("maps network failures to an AdminApiError", async () => {
     const c = new HttpAdminClient({
@@ -118,7 +122,9 @@ describe("MockAdminClient", () => {
   it("rejects invalid patches with issues (422)", async () => {
     const c = mock();
     const r = await c.getRoom("egypt-morocco");
-    const e = (await c.patchRoom("egypt-morocco", { tickMs: 10 }, r.revision).catch((x) => x)) as AdminApiError;
+    const e = (await c
+      .patchRoom("egypt-morocco", { tickMs: 10 }, r.revision)
+      .catch((x) => x)) as AdminApiError;
     expect(e).toBeInstanceOf(AdminApiError);
     expect(e.issues[0]?.path).toBe("tickMs");
   });
@@ -160,8 +166,12 @@ describe("MockAdminClient", () => {
   });
   it("respects permissions", async () => {
     const v = mock("viewer");
-    await expect(v.sendCommand("egypt-morocco", { cmd: "pause" })).rejects.toMatchObject({ status: 403 });
-    await expect(mock("operator").sendCommand("egypt-morocco", { cmd: "post" })).rejects.toMatchObject({ status: 403 });
+    await expect(v.sendCommand("egypt-morocco", { cmd: "pause" })).rejects.toMatchObject({
+      status: 403,
+    });
+    await expect(
+      mock("operator").sendCommand("egypt-morocco", { cmd: "post" }),
+    ).rejects.toMatchObject({ status: 403 });
     await expect(v.listAudit()).rejects.toMatchObject({ status: 403 });
   });
   it("has 2 layouts and the presets, and creates from a preset", async () => {
@@ -204,7 +214,9 @@ describe("MockAdminClient", () => {
   });
   it("rejects unsupported and oversize uploads", async () => {
     const c = mock();
-    await expect(c.uploadAsset(new File(["x"], "a.gif", { type: "image/gif" }), "logo")).rejects.toMatchObject({ status: 415 });
+    await expect(
+      c.uploadAsset(new File(["x"], "a.gif", { type: "image/gif" }), "logo"),
+    ).rejects.toMatchObject({ status: 415 });
     const big = new File([new Uint8Array(500 * 1024)], "a.png", { type: "image/png" });
     await expect(c.uploadAsset(big, "logo")).rejects.toMatchObject({ status: 413 });
   });

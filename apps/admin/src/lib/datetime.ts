@@ -1,9 +1,9 @@
 import {
-  type ZonedDateTime,
+  fromAbsolute,
+  now,
   parseAbsolute,
   toZoned,
-  now,
-  fromAbsolute,
+  type ZonedDateTime,
 } from "@internationalized/date";
 
 export const DEFAULT_TZ = "Africa/Cairo";
@@ -29,7 +29,7 @@ export function retimezone(iso: string | null, tz: string): string | null {
   return z ? zonedToIso(z) : iso;
 }
 
-export { toZoned, now, fromAbsolute };
+export { fromAbsolute, now, toZoned };
 
 export function formatDateTime(iso: string | null, tz = DEFAULT_TZ, locale = "en-GB"): string {
   if (!iso) return "—";

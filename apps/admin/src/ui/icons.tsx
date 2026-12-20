@@ -12,6 +12,7 @@ const base = {
   "aria-hidden": true,
 };
 const I = ({ children, size = 18 }: { children: ReactNode; size?: number }) => (
+  // biome-ignore lint/a11y/noSvgWithoutTitle: decorative icon, hidden from assistive tech
   <svg {...base} width={size} height={size}>
     {children}
   </svg>

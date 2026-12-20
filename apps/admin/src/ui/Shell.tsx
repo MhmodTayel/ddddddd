@@ -6,7 +6,12 @@ import { matchRoute, usePath } from "../lib/router.ts";
 import { FlowGateMark, IconAudit, IconLayouts, IconMoon, IconRooms, IconSun } from "./icons.tsx";
 
 const NAV = [
-  { href: "#/rooms", label: t.nav.rooms, icon: <IconRooms />, match: ["rooms", "room", "room-new"] },
+  {
+    href: "#/rooms",
+    label: t.nav.rooms,
+    icon: <IconRooms />,
+    match: ["rooms", "room", "room-new"],
+  },
   { href: "#/layouts", label: t.nav.layouts, icon: <IconLayouts />, match: ["layouts", "layout"] },
   { href: "#/audit", label: t.nav.audit, icon: <IconAudit />, match: ["audit"] },
 ] as const;
@@ -42,7 +47,9 @@ export function Shell({ children }: { children: ReactNode }) {
                 href={n.href}
                 aria-current={active ? "page" : undefined}
                 className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${
-                  active ? "bg-accent/10 text-accent" : "text-muted hover:bg-default hover:text-foreground"
+                  active
+                    ? "bg-accent/10 text-accent"
+                    : "text-muted hover:bg-default hover:text-foreground"
                 }`}
               >
                 {n.icon}
@@ -69,7 +76,11 @@ export function Shell({ children }: { children: ReactNode }) {
           </div>
           <nav aria-label="Mobile" className="flex gap-1 md:hidden">
             {nav.map((n) => (
-              <a key={n.href} href={n.href} className="rounded-lg px-2 py-1 text-sm text-muted hover:bg-default">
+              <a
+                key={n.href}
+                href={n.href}
+                className="rounded-lg px-2 py-1 text-sm text-muted hover:bg-default"
+              >
                 {n.label}
               </a>
             ))}

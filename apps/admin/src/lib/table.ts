@@ -20,7 +20,8 @@ export function sortRows<T>(
       if (x === y) return a.i - b.i;
       if (x === null) return 1;
       if (y === null) return -1;
-      const c = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y));
+      const c =
+        typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y));
       return c === 0 ? a.i - b.i : c * dir;
     })
     .map((x) => x.r);
@@ -30,7 +31,14 @@ export function paginate<T>(rows: readonly T[], page: number, size: number) {
   const pages = Math.max(1, Math.ceil(rows.length / size));
   const p = Math.min(Math.max(1, page), pages);
   const from = (p - 1) * size;
-  return { items: rows.slice(from, from + size), page: p, pages, from: rows.length ? from + 1 : 0, to: Math.min(rows.length, from + size), total: rows.length };
+  return {
+    items: rows.slice(from, from + size),
+    page: p,
+    pages,
+    from: rows.length ? from + 1 : 0,
+    to: Math.min(rows.length, from + size),
+    total: rows.length,
+  };
 }
 
 /** Page numbers to show with `null` as an ellipsis. */

@@ -58,7 +58,11 @@ const isIssue = (v: unknown): v is ValidationIssue =>
   typeof (v as ValidationIssue).message === "string";
 
 /** Parse a response body; never throws. Non-problem bodies map from the HTTP status. */
-export function parseProblem(status: number, contentType: string | null, body: unknown): AdminApiError {
+export function parseProblem(
+  status: number,
+  contentType: string | null,
+  body: unknown,
+): AdminApiError {
   const isProblem = (contentType ?? "").includes("application/problem+json");
   if (isProblem && typeof body === "object" && body !== null) {
     const p = body as Partial<AdminProblem>;

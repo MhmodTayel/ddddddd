@@ -6,6 +6,7 @@ import type {
   BroadcastRequest,
   CreateLayoutRequest,
   LayoutDetail,
+  LayoutDoc,
   LayoutPresetSummary,
   LayoutSummary,
   LayoutValidationResult,
@@ -23,7 +24,6 @@ import type {
   RoomSummary,
   RoomVersionSummary,
 } from "@flowgate/protocol";
-import type { LayoutDoc } from "@flowgate/protocol";
 
 export interface ListRoomsQuery {
   status?: RoomStatus;

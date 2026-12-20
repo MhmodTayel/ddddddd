@@ -48,7 +48,9 @@ export function DateTimeField({
           className="w-44"
         >
           <DateField.Group fullWidth>
-            <DateField.Input>{(segment) => <DateField.Segment segment={segment} />}</DateField.Input>
+            <DateField.Input>
+              {(segment) => <DateField.Segment segment={segment} />}
+            </DateField.Input>
             <DateField.Suffix>
               <DatePicker.Trigger>
                 <DatePicker.TriggerIndicator />
@@ -66,7 +68,9 @@ export function DateTimeField({
                 <Calendar.NavButton slot="next" />
               </Calendar.Header>
               <Calendar.Grid>
-                <Calendar.GridHeader>{(day) => <Calendar.HeaderCell>{day}</Calendar.HeaderCell>}</Calendar.GridHeader>
+                <Calendar.GridHeader>
+                  {(day) => <Calendar.HeaderCell>{day}</Calendar.HeaderCell>}
+                </Calendar.GridHeader>
                 <Calendar.GridBody>{(d) => <Calendar.Cell date={d} />}</Calendar.GridBody>
               </Calendar.Grid>
             </Calendar>
@@ -82,7 +86,9 @@ export function DateTimeField({
           className="w-28"
         >
           <TimeField.Group fullWidth>
-            <TimeField.Input>{(segment) => <TimeField.Segment segment={segment} />}</TimeField.Input>
+            <TimeField.Input>
+              {(segment) => <TimeField.Segment segment={segment} />}
+            </TimeField.Input>
           </TimeField.Group>
         </TimeField>
         {value ? (

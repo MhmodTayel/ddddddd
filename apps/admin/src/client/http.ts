@@ -66,7 +66,11 @@ export class HttpAdminClient implements AdminClient {
     }
     let res: Response;
     try {
-      res = await this.f(`${this.opts.baseUrl}${ADMIN_BASE_PATH}${path}`, { method, headers, body });
+      res = await this.f(`${this.opts.baseUrl}${ADMIN_BASE_PATH}${path}`, {
+        method,
+        headers,
+        body,
+      });
     } catch {
       throw new AdminApiError(0, "INTERNAL", "Network error: the admin API is unreachable");
     }
@@ -100,7 +104,8 @@ export class HttpAdminClient implements AdminClient {
     });
   publishRoom = (id: string) =>
     this.req<PublishRoomResponse>("POST", `/rooms/${this.enc(id)}/publish`);
-  listRoomVersions = (id: string) => this.get<RoomVersionSummary[]>(`/rooms/${this.enc(id)}/versions`);
+  listRoomVersions = (id: string) =>
+    this.get<RoomVersionSummary[]>(`/rooms/${this.enc(id)}/versions`);
   getLive = (id: string) => this.get<RoomLive>(`/rooms/${this.enc(id)}/live`);
   async sendCommand(id: string, req: RoomCommandRequest): Promise<void> {
     await this.req<unknown>("POST", `/rooms/${this.enc(id)}/commands`, { body: req });
@@ -110,7 +115,9 @@ export class HttpAdminClient implements AdminClient {
   setBroadcast = (id: string, req: BroadcastRequest) =>
     this.req<PublishRoomResponse>("PUT", `/rooms/${this.enc(id)}/broadcast`, { body: req });
   getStats = (id: string, range: { from?: string; to?: string } = {}) =>
-    this.get<RoomStatsPoint[]>(`/rooms/${this.enc(id)}/stats${qs({ from: range.from, to: range.to })}`);
+    this.get<RoomStatsPoint[]>(
+      `/rooms/${this.enc(id)}/stats${qs({ from: range.from, to: range.to })}`,
+    );
 
   listLayouts = (cursor?: string) => this.get<Page<LayoutSummary>>(`/layouts${qs({ cursor })}`);
   listPresets = () => this.get<LayoutPresetSummary[]>("/layout-presets");

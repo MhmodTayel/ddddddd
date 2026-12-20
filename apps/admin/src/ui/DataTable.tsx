@@ -1,6 +1,6 @@
 import { Pagination, Table } from "@heroui/react";
 import { type ReactNode, useMemo, useState } from "react";
-import { type Sort, pageWindow, paginate, sortRows } from "../lib/table.ts";
+import { pageWindow, paginate, type Sort, sortRows } from "../lib/table.ts";
 
 export interface Column<T> {
   id: string;
@@ -55,7 +55,14 @@ export function DataTable<T>({
             setSort({ column: String(d.column), direction: d.direction });
             setPage(1);
           }}
-          onRowAction={onRowAction ? (k) => { const r = byKey.get(String(k)); if (r) onRowAction(r); } : undefined}
+          onRowAction={
+            onRowAction
+              ? (k) => {
+                  const r = byKey.get(String(k));
+                  if (r) onRowAction(r);
+                }
+              : undefined
+          }
         >
           <Table.Header>
             {columns.map((c) => (
@@ -68,7 +75,9 @@ export function DataTable<T>({
               >
                 {({ sortDirection }) =>
                   c.sortValue ? (
-                    <Table.SortableColumnHeader sortDirection={sortDirection}>{c.label}</Table.SortableColumnHeader>
+                    <Table.SortableColumnHeader sortDirection={sortDirection}>
+                      {c.label}
+                    </Table.SortableColumnHeader>
                   ) : (
                     c.label
                   )
@@ -76,7 +85,11 @@ export function DataTable<T>({
               </Table.Column>
             ))}
           </Table.Header>
-          <Table.Body renderEmptyState={() => <div className="py-10 text-center text-sm text-muted">{empty}</div>}>
+          <Table.Body
+            renderEmptyState={() => (
+              <div className="py-10 text-center text-sm text-muted">{empty}</div>
+            )}
+          >
             {shown.map((r) => (
               <Table.Row key={rowKey(r)} id={rowKey(r)}>
                 {columns.map((c) => (
@@ -92,10 +105,15 @@ export function DataTable<T>({
       {pg && pg.pages > 1 ? (
         <Table.Footer>
           <Pagination size="sm" className="w-full">
-            {summary ? <Pagination.Summary>{summary(pg.from, pg.to, pg.total)}</Pagination.Summary> : null}
+            {summary ? (
+              <Pagination.Summary>{summary(pg.from, pg.to, pg.total)}</Pagination.Summary>
+            ) : null}
             <Pagination.Content>
               <Pagination.Item>
-                <Pagination.Previous isDisabled={pg.page === 1} onPress={() => setPage(pg.page - 1)}>
+                <Pagination.Previous
+                  isDisabled={pg.page === 1}
+                  onPress={() => setPage(pg.page - 1)}
+                >
                   <Pagination.PreviousIcon />
                   <span>Previous</span>
                 </Pagination.Previous>
@@ -112,7 +130,10 @@ export function DataTable<T>({
                 </Pagination.Item>
               ))}
               <Pagination.Item>
-                <Pagination.Next isDisabled={pg.page === pg.pages} onPress={() => setPage(pg.page + 1)}>
+                <Pagination.Next
+                  isDisabled={pg.page === pg.pages}
+                  onPress={() => setPage(pg.page + 1)}
+                >
                   <span>Next</span>
                   <Pagination.NextIcon />
                 </Pagination.Next>
