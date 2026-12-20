@@ -132,7 +132,8 @@ export function buildRoomSnapshot(
     targetAllowlist: r.targetUrlAllowlist,
     afterRedirectUrl: r.afterRedirectUrl,
     // show_users_ahead=false hides the number entirely: cap 0.
-    usersAheadCap: r.showUsersAhead ? r.usersAheadCap : 0,
+    usersAheadCap: r.usersAheadCap,
+    showUsersAhead: r.showUsersAhead,
     pollAfterSec: r.pollAfterSec,
     noShow: { enabled: r.noshowComp, alpha: r.noshowAlpha, beta: r.noshowBeta },
     layoutRef:
