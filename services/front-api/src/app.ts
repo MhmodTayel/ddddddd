@@ -322,7 +322,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       cfg.integrationKeys,
       nowSec(),
     );
-    if (!r.ok) throw new HttpError("INVALID_TICKET", { message: "bad connector signature" });
+    if (!r.ok) throw new HttpError("UNAUTHORIZED", { message: "bad connector signature" });
     return r;
   };
 
@@ -479,7 +479,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       if (!jws) {
         // Fail closed: never invent a state.
         reply.header("retry-after", "2").header("cache-control", "max-age=1");
-        throw new HttpError("INTERNAL", { message: "room state unavailable", status: 503 });
+        throw new HttpError("UNAVAILABLE", { message: "room state unavailable" });
       }
       return reply
         .header("content-type", "application/jose")
@@ -522,7 +522,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       if (t.qid !== qid) throw new HttpError("INVALID_TICKET");
       const wait = ticketLimiter.hit(qid);
       if (wait > 0) {
-        throw new HttpError("RATE_LIMITED", { status: 429, retryAfterSec: Math.ceil(wait / 1000) });
+        throw new HttpError("TOO_MANY_REQUESTS", { retryAfterSec: Math.ceil(wait / 1000) });
       }
       const room = await requireRoom(rid);
       const s = await ticketStatus(redis, {
@@ -696,7 +696,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       const ok = row && key && IntegrationConfigStore.readKeyMatches(key, row.readKeyHash);
       if (!row || !ok) {
         reply.header("www-authenticate", "Bearer");
-        throw new HttpError("INVALID_TICKET", { message: "unauthorized" });
+        throw new HttpError("UNAUTHORIZED");
       }
       const etag = `"v${row.version}"`;
       reply.header("etag", etag).header("cache-control", "private, no-cache");

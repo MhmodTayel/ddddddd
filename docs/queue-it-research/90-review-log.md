@@ -147,3 +147,14 @@ New open questions: D15–D19. New risks: on-prem elasticity, self-run HA operat
   - headers: `x-flowgate-*`;
   - cookie and query names: `flowgate_token`, `flowgate_s_{rid}`;
   - env names: `FLOWGATE_*`.
+
+## Wave 2 review: Front API (architect) — 2026-12-20
+
+| # | Severity | Finding | Resolution |
+|---|---|---|---|
+| 34 | Minor | Auth failures, the ticket-status limit and the "no state" response had no error codes, so the implementation overloaded `INVALID_TICKET` and `RATE_LIMITED` and overrode HTTP statuses | Added `UNAUTHORIZED` 401, `TOO_MANY_REQUESTS` 429 (per-client limits) and `UNAVAILABLE` 503 (fail closed). `RATE_LIMITED` 425 stays for the redeem bucket only. |
+| 35 | Major | `EnqueueRequest.idempotencyKey` is unused, so an anonymous visitor whose enqueue reply is lost cannot retry: the PoW nonce is single use (`CHALLENGE_FAILED`). | Wave 3: the PoW single-use key stores `idempotencyKey → qid`, so a replay with the same key returns the same place (doc 30 §4.1). Until then the page asks for a fresh challenge on retry, which costs a new place only if the first reply was lost. |
+| 36 | Minor | kids share one JWKS namespace across key purposes | Documented in `.env.example`: use purpose prefixes. Keyring loading should reject cross-purpose duplicates (wave 3). |
+| 37 | Minor | `consume` does not check that the calling integration is allowed for the room | Wave 3: check against the integration snapshot's rooms. |
+| 38 | Note | Target allowlist matching uses same origin plus a path prefix (not a raw string prefix), which blocks `https://a.com.evil/` | Accepted. Better than the spec. |
+| 39 | Note | Redis evidence: 1 command per enqueue, redeem, consume, status and state; 0 for challenge; 1 extra `MGET` per room on a cold cache | Meets the hard rule. |

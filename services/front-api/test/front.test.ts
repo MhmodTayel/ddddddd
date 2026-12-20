@@ -481,6 +481,7 @@ describe("ticket status", () => {
 
     const r2 = await env.app.inject({ url, headers: th(e.ticket) });
     expect(r2.statusCode).toBe(429);
+    expect(r2.json().code).toBe("TOO_MANY_REQUESTS");
     expect(Number(r2.headers["retry-after"])).toBeGreaterThan(0);
     env.clock.now += 31_000;
     expect((await env.app.inject({ url, headers: th(e.ticket) })).statusCode).toBe(200);

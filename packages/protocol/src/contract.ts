@@ -178,6 +178,9 @@ export type ApiErrorCode =
   | "CANCELLED"
   | "ALREADY_USED"
   | "BAD_REQUEST"
+  | "UNAUTHORIZED" // bad connector signature or config read key
+  | "TOO_MANY_REQUESTS" // per-client limits (e.g. ticket status 1 / 30 s); not the redeem bucket
+  | "UNAVAILABLE" // fail closed: e.g. no current signed state
   | "INTERNAL";
 export interface ApiError {
   code: ApiErrorCode;
@@ -204,6 +207,9 @@ export const API_ERROR_STATUS: Record<ApiErrorCode, number> = {
   CANCELLED: 403,
   ALREADY_USED: 409,
   BAD_REQUEST: 400,
+  UNAUTHORIZED: 401,
+  TOO_MANY_REQUESTS: 429,
+  UNAVAILABLE: 503,
   INTERNAL: 500,
 };
 
