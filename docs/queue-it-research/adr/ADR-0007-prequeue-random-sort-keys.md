@@ -6,17 +6,22 @@ At sale start, arriving early must not be an advantage, because bots win timing 
 
 ## What Queue-it does
 - The pre-queue is randomized "like a raffle" at start time; later arrivals are FIFO. **CONFIRMED-DOC**.
-- The mechanism is probably a batch shuffle at T0. **INFERRED (M)**.
+- The Queue ID is issued at entry. Consecutive queue numbers are assigned at the randomization event, under the API value `QueueOrderAlgorithm=RandomPreQueue`. **CONFIRMED-DOC** (R4 #6–7).
+- How the numbers are generated is unknown.
 
 ## Options
 1. A batch shuffle job at T0 that rewrites N positions.
 2. **A CSPRNG key `k∈[0,1)` per entrant at entry; freeze the set at T0; post-T0 keys are `1+seq`.** ✅
 3. Cloudflare-style re-draw on every refresh. This favours visitors who refresh more often.
 
-## Proposed decision
-Option 2. The cohort is held in one or more ZSETs; θ in the cohort zone is the key at rank `admitted`.
+## Proposed decision (rev 2)
+- Option 2, with three hardening rules from the review:
+  1. **Atomic phase check:** the enqueue Lua reads `phase` and assigns a cohort or FIFO key in the same atomic call, so a stale pod cannot issue a cohort key after T0. Redeem verifies cohort membership for any `k < 2^53` (review finding #2).
+  2. **Commit-reveal:** cohort tickets carry `k` encrypted under a per-room reveal key (AES-256-GCM). `/state` publishes that key only at T0, so nobody can see, harvest or sell a good draw before the sale (review finding #6).
+  3. **Integer keys:** cohort `k ∈ [0, 2^53)` and FIFO `k = 2^53 + seq`, stored as integers, so they are exactly representable.
+- The cohort is held in one ZSET on the room instance. θ is found with a `ZRANGE` index lookup.
 
 ## Consequences
-- **+** No T0 batch spike; O(log N) per tick; auditable.
-- **−** The order is fixed at entry, but the visitor cannot see it until T0.
-- **−** A position shown during the pre-queue would reveal luck early. Recommendation: do not show it before T0, which matches Queue-it.
+- **+** No batch spike at T0; O(log N) per tick; auditable; no early draw visibility.
+- **−** The SPA must handle the reveal key (decrypting its own `k` locally).
+- **−** Pre-T0 visitors see "you're in the draw", not a position. This matches Queue-it.

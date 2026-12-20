@@ -1,6 +1,35 @@
 # 10 — Queue-it Architecture Reconstruction
 
-> Every claim below carries an evidence label (see [README](README.md#evidence-legend-used-throughout)). The detailed evidence, with file:line citations and URLs, is in [research/01](research/01-sdk-connector-source-analysis.md), [research/02](research/02-product-docs-and-apis.md) and [research/03](research/03-infrastructure-and-comparable-designs.md). Section references such as "R1 §2" point into those files.
+> Every claim below carries an evidence label (see [README](README.md#evidence-legend-used-throughout)). The detailed evidence, with file:line citations and URLs, is in [research/01](research/01-sdk-connector-source-analysis.md), [research/02](research/02-product-docs-and-apis.md), [research/03](research/03-infrastructure-and-comparable-designs.md) and [research/04](research/04-primary-source-transcripts.md). Section references such as "R1 §2" point into those files; "R4 #n" refers to row n of R4's corrections table.
+>
+> **Revision 2 (after the primary-source pass, R4).** The full SE Radio #700 transcript, the Smooth Scaling transcripts, the HA white paper and the API Swagger were read in full. They **corrected** these earlier statements:
+> - the region list;
+> - "single-owner flow manager";
+> - "no PostgreSQL";
+> - the unknown polling interval;
+> - range leasing of positions.
+>
+> The corrections are applied below and marked **(R4)**.
+
+### Key facts confirmed in R4 (verbatim sources in R4)
+- **Flow managers:**
+  - They are a **load-balanced pool**. Each node reports its recent request counts (last minute, 10 s and 1 s).
+  - Nodes coordinate either through a **shared row in DynamoDB or a cache**, where one node decides the next amount, or through an **SNS broadcast**, where every node computes the decision locally.
+  - The decision is an **"open window"**: the range of consecutive queue numbers allowed out in the next ~10 s.
+  - The window **widens (up to about 2× outflow) when no-shows made the previous minute under-deliver**.
+
+  (R4 #2–5)
+- **The Queue ID** is issued on arrival (also in the pre-queue). **The queue number** is issued separately: consecutive, and assigned at randomization (scheduled rooms) or on arrival (FIFO).
+  - Queue-it says consecutive numbering "centralizes responsibility in one component" and is researching how to drop strict numbering. (R4 #6–7)
+- **Polling:**
+  - The status API **tells the page when to poll next**: about 30 s typically, backing off to around 5 min under load.
+  - On timeout the page keeps showing the last good answer.
+  - No WebSockets are used. (R4 #8)
+- **The waiting room never releases queued visitors early when the back end is degraded** ("wait more"). Only the connector's non-queue path fails open. (R4 #20)
+- **Eventual consistency rationale:**
+  - About 1 s of lag between nodes is tolerable.
+  - Full transactions are impossible at about 100k rps.
+  - The waiting room is an entry gate, not inventory. (R4 #1)
 
 ---
 
@@ -63,7 +92,7 @@ flowchart LR
 | Design for failure: multi-region, partitioned customers, dedicated hardware for high-risk queues | Blog "Design for failure" (R3 S11) | CONFIRMED-DOC |
 | Hot path stays at the customer or edge; token validation needs no call home | Connector code; Akamai EdgeWorkers blog | CONFIRMED-CODE/DOC |
 | Rate-based (visitors per minute) admission rather than one-in-one-out | Blog "rate-based queuing" (R2 §1.5) | CONFIRMED-DOC |
-| Eventual consistency is deliberately accepted | SE Radio #700 show notes (R3 §2.2) | CONFIRMED-DOC (the reasoning itself not retrieved) |
+| Eventual consistency is deliberately accepted: about 1 s of node lag is tolerable, and the waiting room is an entry gate, not inventory | SE Radio #700 transcript (R4 #1) | CONFIRMED-DOC |
 | Fail open for the non-queue path (v5 "Direct Pass") | What's New Aug 2025; v5 npm source (R2 §1.1) | CONFIRMED-DOC/CODE |
 
 ---
@@ -81,7 +110,8 @@ flowchart LR
 | **Verify-QID API** | `POST /api/queue/verifyqidusage/{c}/{wr}/{qid}/{limit}`. Counts uses of a queue ID server-side and fails closed. | v5 npm source | CONFIRMED-CODE |
 | **Queue status polling** | `/spa-api/queue/{c}/{e}/{q}/status` (observed, undocumented) | THIRD-PARTY observation (R2 §1.4) | THIRD-PARTY |
 | **Challenge API** | Proof-of-Work challenge (`/challengeapi/pow/...`) and CAPTCHA | R2 §4.2 | CONFIRMED-DOC (feature); paths THIRD-PARTY |
-| **Flow managers** | "Waiting room flow managers" that coordinate through DynamoDB | Sarooghi, ep017 (R3 §2.2) | CONFIRMED-DOC (existence); behaviour INFERRED (M) |
+| **Flow managers** | A load-balanced pool that aggregates per-node request counts. Through a shared DynamoDB or cache row (one node decides), or an SNS broadcast, it computes the "open window" of consecutive queue numbers released over the next ~10 s. | SE Radio #700 (R4 #2–5) | CONFIRMED-DOC |
+| **RDS PostgreSQL** | Writer + reader. Holds waiting-room and theme configuration; QueueFront has a cache layer in front of it. 30-day point-in-time recovery; hourly cross-region snapshot to a passive standby. | HA white paper (R4 #13, #18) | CONFIRMED-DOC |
 | **DynamoDB** | Primary queue-state store: session states and positions, "hundreds of thousands TPS" | APN blog co-authored by Sarooghi (R3 S8) | CONFIRMED-DOC |
 | **SQS / SNS** | Asynchronous messaging (exact use not stated) | ep017 | CONFIRMED-DOC (use INFERRED) |
 | **Kinesis → OpenSearch** | Real-time traffic statistics for GO and the APIs | APN blog | CONFIRMED-DOC |
@@ -91,13 +121,13 @@ flowchart LR
 
 ### 2.2 Control plane vs data plane
 
-**What Queue-it appears to do:** it keeps the planes strictly separate. **CONFIRMED-DOC** for the separation; the details are **INFERRED (M)**.
+**What Queue-it appears to do:** it keeps the planes strictly separate: "admin platform is completely detached from our end-user-facing queue service". **CONFIRMED-DOC** (R4 #30). How they communicate in detail is **INFERRED (M)**.
 - **Control plane:** the GO portal, the Management, Integration and Statistics APIs (API Gateway), configuration publishing, and analytics (OpenSearch).
 - **Data plane, two tiers:**
   - **Customer-side connectors**, which are stateless and cache configuration (5-minute poll in v3, 60 s TTL plus 60 s stale-while-revalidate in v5).
   - **Queue-it's QueueFront** plus the flow managers plus DynamoDB.
 - Configuration flows one way, from control plane to data plane. Connectors keep working on cached or stale configuration if the control plane is unavailable. **CONFIRMED-CODE** (R1 §5).
-- Management API rate limit: **10 requests per minute per active event**, which shields the control plane during peaks. **CONFIRMED-DOC (moderate certainty)** (R2 §3.2).
+- Management API rate limit: **10 requests per minute per active event**, which shields the control plane during peaks. **CONFIRMED-DOC** (R4 #23).
 
 **Why it suits the problem:** the data plane has extreme, bursty, latency-sensitive load. The control plane has low volume and correctness-heavy operations. Mixing them would couple an admin outage to admission, or let an admission storm starve admin actions (such as "pause the room!") exactly when they are needed most.
 
@@ -106,14 +136,17 @@ flowchart LR
 | Fact | Label |
 |---|---|
 | AWS-only today, expanding onto Akamai cloud compute ("multicloud strategy") | CONFIRMED-DOC |
-| 4 AWS regions with customer data residency (US Oregon/N. Virginia, EU Ireland/Stockholm, Japan mentioned) | CONFIRMED-DOC (exact list partly unclear) |
+| 4 AWS regions: **eu-west-1 (Ireland), us-west-2 (Oregon), ap-northeast-1 (Tokyo), sa-east-1 (São Paulo)** **(R4)**. Earlier mentions of N. Virginia and Stockholm are not supported. | CONFIRMED-DOC |
 | ≥3 AZs per region; survives the loss of 2 AZs | CONFIRMED-DOC |
 | "Cell-based architecture": each customer has ≥1 dedicated subdomain and load-balancer entry point; customers are grouped into ≥3 segments per region by subdomain | CONFIRMED-DOC |
+| **(R4)** The segments map to **3 partitions per region**. Each partition has its own ALB and EC2 fleet across 3 AZs. Ops tooling remaps customers to segments and segments to partitions. A DDoS'd segment can be pointed at a **"sink" partition with no QueueFront stack**. Deploys go **one partition at a time** (canary). | CONFIRMED-DOC |
+| **(R4)** QueueFront runs on **EC2 AMIs in auto-scaling groups behind ALBs**, with path-based routing to per-microservice target groups. ECS and Fargate are also used. About 95% of the code is C# on .NET Core on Linux. Athena is also used. | CONFIRMED-DOC |
+| **(R4)** Scale: 50–100M requests/min at peak (about 90% bots). One event hit 19M rpm, with 15M visitors queued and 36M bots blocked. Load test: 1M joins/min for 2 minutes with zero ALB 503s. Normal headroom about 10×; autoscaling takes 2–5 min. Pre-scaling is required by contract. | CONFIRMED-DOC |
 | High-risk queues run on dedicated hardware | CONFIRMED-DOC |
 | Route 53 maps a customer subdomain to its cell, so a customer can be moved by a DNS change | INFERRED (H) |
 | Each waiting room lives in one home region; no cross-region queue state | INFERRED (M) |
-| Disaster recovery means DNS failover to another region, with fail-open connectors as the safety valve; RPO/RTO not published | INFERRED (M) |
-| .NET microservices on ECS (EC2-backed); C#/.NET Core and TypeScript; Azure DevOps CI/CD | CONFIRMED-DOC (CTO statement, job postings) |
+| Disaster recovery for **configuration**: hourly cross-region snapshots to a passive RDS that can be activated "within minutes" (RPO ≈ 1 h, RTO = minutes) **(R4)**. DR for **live queue state** is not stated; DynamoDB Global Tables are never mentioned. | CONFIRMED-DOC (config) / INFERRED (M): queue state is regional |
+| .NET microservices: about 95% C# on .NET Core on Linux. QueueFront runs on EC2 AMIs in auto-scaling groups (R4 #17); ECS and Fargate are also used. TypeScript for connectors and the front end; Azure DevOps CI/CD. | CONFIRMED-DOC (CTO statement, R4, job postings) |
 | Load-tested internally up to 1M virtual users per minute; claimed uptime > 99.99% | CONFIRMED-DOC (marketing-grade) |
 
 ---
@@ -147,25 +180,27 @@ stateDiagram-v2
 ### 3.2 Entering the queue
 
 1. The connector sees a protected URL, finds no valid cookie or token, and returns a 302 to `https://{c}.queue-it.net/?c={cid}&e={eventId}&t={encodedTargetUrl}&ver=…&cver={configVersion}&man={integrationName}[&cid={culture}][&l={layout}][&enqueuetoken=…]`. **CONFIRMED-CODE** (R1 §4).
-2. QueueFront runs bot checks first: Traffic Access Rules (on Queue-it's side), a Proof-of-Work challenge and/or CAPTCHA (a "softblock" that runs *before* a queue ID is issued). It also checks the enqueue token or key when one is required. **CONFIRMED-DOC**; the ordering is **INFERRED (M)**.
-3. QueueFront issues a **Queue ID** (a GUID) and backs it up in cookies on the waiting-room domain (`Queue-it-{queueId}`, `Queue-it-{c}________{e}`, `Queue-it-token`, `Queue-it-visitorsession`), "for fault tolerance". **CONFIRMED-DOC** (cookie statement).
-4. **Position:**
-   - **In the pre-queue**, no queue number is issued (only a countdown). At start time the whole pre-queue cohort is **randomized**.
-   - **After start**, arrivals get a FIFO position behind that cohort. **CONFIRMED-DOC**.
-   - How the position is stored: DynamoDB counters, range leases or timestamp ordering. **INFERRED (M)**; range/block leasing fits best with the stated burst numbers (R3 §3.1 item 4).
+2. QueueFront runs bot checks first: Traffic Access Rules (on Queue-it's side), a Proof-of-Work challenge and/or CAPTCHA (a "softblock" that runs *before* a queue ID is issued). It also checks the enqueue token or key when one is required. **CONFIRMED-DOC**, including the ordering: suspicious clients must "solve a challenge before entering a waiting room and getting a Queue ID" (R4 #26).
+3. QueueFront issues a **Queue ID** (a GUID) and backs it up in cookies on the waiting-room domain "for fault tolerance". **CONFIRMED-DOC** (cookie statement). The specific cookie names (`Queue-it-{queueId}`, `Queue-it-token`, …) come from R3 search snippets and were **not re-confirmed** in the R4 full read, so treat them as **THIRD-PARTY/unverified**.
+4. **Queue ID vs queue number (R4).** These are separate.
+   - The **Queue ID** is issued at entry, also during the pre-queue.
+   - The **queue number** is consecutive. Pre-queue visitors get theirs at start time, when the cohort is randomized (API value `QueueOrderAlgorithm=RandomPreQueue`). Visitors arriving after the start get theirs on arrival, FIFO behind the cohort.
+   - Evidence label: **CONFIRMED-DOC**.
+   - Numbers come from a centralized component. Queue-it says this "centralizes responsibility in one component" and is researching relaxing strict numbering. **CONFIRMED-DOC**.
+   - How that component generates numbers (an atomic counter or block allocation) is **unknown**. The earlier inference of range leasing is **not confirmed**.
 
 ### 3.3 Waiting and status
 
 - The queue page shows progress, estimated wait or arrival time, "users ahead" (which can be capped, e.g. "2,000+") and a last-updated time. **CONFIRMED-DOC**.
-- It polls a status endpoint (`/spa-api/queue/.../status`). **THIRD-PARTY**. The interval is unknown; Cloudflare uses 20 s (COMPARABLE).
-- **The ETA changes when the outflow changes, but the visitor's place does not.** **CONFIRMED-DOC**. This strongly suggests a **position vs. serving-pointer** model, with ETA ≈ (position − pointer) ÷ outflow. **INFERRED (H)**.
+- It polls a status API that returns the ETA, the number of Queue IDs ahead, and **when to call next**. That is about 30 s typically, backing off to around 5 min under load. On timeout the page keeps the last good answer, and no WebSockets are used. **CONFIRMED-DOC (R4 #8)**. The path `/spa-api/queue/.../status` is a **THIRD-PARTY** observation.
+- **The ETA changes when the outflow changes, but the visitor's place does not.** **CONFIRMED-DOC**. The flow managers' "open window" over consecutive queue numbers (R4 #4) confirms a **position vs. released-window** model. The ETA formula itself, ≈ (position − window end) ÷ outflow, is **INFERRED (H)**.
 - Refresh, closing the browser or a sleeping phone keeps the place (cookies plus the Queue ID in the URL). The place can be moved to another device through a "copy my link" URL. **CONFIRMED-DOC**.
 - Email "it's your turn" notification is available. **CONFIRMED-DOC**.
 
 ### 3.4 Admission and outflow control
 
 - **Max outflow = visitors per minute.** It is changed live in GO or through the API (legacy `PUT …/queue/speed {MaxRedirectsPerMinute}`). **CONFIRMED-DOC/CODE**.
-- No automatic, performance-driven outflow was found in the public docs. Operators lower it by hand during back-end trouble. **CONFIRMED-DOC (absence); may exist behind login**.
+- No automatic, performance-driven outflow was found in the public docs. Operators lower it by hand during back-end trouble. This is **NOT FOUND in public sources**, which is not the same as confirmed absent; the feature may exist behind login.
 - Statistics fields reveal how admission is accounted for internally (R2 §1.5). **CONFIRMED-CODE** (API field names):
   - `queueoutflow` vs `queueuniqueoutflow`;
   - `oldqueuenumbers`: positions whose turn came but which were never used;
@@ -173,18 +208,21 @@ stateDiagram-v2
   - `returningqueueitemsinlessthan30s`;
   - `queueexpectedwaittime` vs `queueactualwaittime`;
   - `redirectedpercentage`.
-- **Reconstructed admission loop.** **INFERRED (M–H)**; it matches the AWS VWR "serving counter" model (COMPARABLE).
+- **Admission loop.** The "open window" over consecutive queue numbers is **CONFIRMED-DOC (R4 #2–5)**. The diagram below simplifies who decides:
+  - The *window* concept and the no-show widening are confirmed.
+  - The pool of flow-manager nodes either writes counters to a shared row, where one node decides, or broadcasts through SNS. That is **not** a single leased owner.
+  - The tick of "every few seconds" corresponds to windows of about 10 s.
 
 ```mermaid
 sequenceDiagram
   autonumber
-  participant FM as Flow manager (single owner per room, INFERRED)
+  participant FM as Flow managers (LB pool; one decides via shared row, or all compute from SNS broadcast)
   participant DB as DynamoDB (room runtime state)
   participant QF as QueueFront nodes
   participant V as Visitor (queue page)
   loop every few seconds
     FM->>DB: read config (outflow/min, paused?), counters
-    FM->>DB: servingPointer += outflow × Δt (+ reclaim unused "old queue numbers"?)
+    FM->>DB: open window = next numbers to release in ~10 s (outflow-based; widened up to ~2× if previous minute under-delivered)
   end
   loop poll
     V->>QF: status(queueId)
@@ -249,7 +287,7 @@ Everything in this diagram is **CONFIRMED-CODE** (R1 §1–§3), except the queu
 | How are surges detected? | Visible-at-Peak: the room wakes when inflow per minute exceeds a threshold. v5 Direct Pass asks the front door synchronously. | CONFIRMED-DOC/CODE |
 | How is throughput controlled? | Fixed max outflow (visitors per minute), set by the operator or the API | CONFIRMED-DOC |
 | How is the origin protected? | Queued visitors put **zero** load on the origin (they hit Queue-it). Returning visitors are checked locally at the connector. The Cancel action ends the session after purchase. | CONFIRMED-DOC/CODE |
-| How do multiple rooms coexist? | One cookie per event ID; ordered integration rules (first match wins); "Double Queue Exemption" across rooms; one flow manager per room (INFERRED) | CONFIRMED-CODE + INFERRED |
+| How do multiple rooms coexist? | One cookie per event ID; ordered integration rules (first match wins); "Double Queue Exemption" across rooms; a flow-manager pool computing a per-room window (CONFIRMED-DOC, R4) | CONFIRMED-CODE + INFERRED |
 | How is traffic spread across regions? | Each customer is pinned to a home region by data residency; a subdomain maps to a cell; static assets come from a CDN | CONFIRMED-DOC + INFERRED (H) |
 
 ---
@@ -259,13 +297,14 @@ Everything in this diagram is **CONFIRMED-CODE** (R1 §1–§3), except the queu
 | Area | What Queue-it appears to do | Label | Why it fits |
 |---|---|---|---|
 | Queue state | DynamoDB items per queue ID and per room | CONFIRMED-DOC (store); schema INFERRED | Managed, horizontally partitioned, high write throughput |
-| Coordination | Flow managers "communicate through DynamoDB": shared counters, leases, pointers | CONFIRMED-DOC (phrase); mechanism INFERRED (M) | No separate consensus cluster to operate |
+| Coordination | Flow-manager pool: per-node counts aggregated in a shared DynamoDB or cache row (one node decides), or an SNS broadcast with local computation (R4) | CONFIRMED-DOC | No separate consensus cluster to operate |
 | Consistency | Eventual consistency accepted (SE Radio #700) | CONFIRMED-DOC (topic) | Admission is a *rate*, so a few seconds of staleness shifts timing slightly but does not break correctness |
-| Race prevention | Probably conditional writes for queue-ID creation, dedupe by enqueue key, and a single writer per room's pointer | INFERRED (M) | — |
+| Race prevention | Probably conditional writes for queue-ID creation and dedupe by enqueue key. Consecutive numbering is centralized in one component (CONFIRMED-DOC, R4 #6); one node decides the window (R4 #2). | INFERRED (M) / partly CONFIRMED-DOC | — |
 | Node state | Stateless QueueFront; visitor identity backed up in several cookies so any node can serve any visitor | CONFIRMED-DOC (cookies, stateless) | No sticky sessions; scale out freely |
 | Caching | Integration config cached at connectors (5 min, or 60 s + 60 s SWR); themes on a CDN; room state probably cached on nodes | CONFIRMED-CODE + INFERRED | — |
-| Failure recovery | Multi-AZ; segment isolation; fail-open connectors; retries with exponential backoff in mobile SDKs | CONFIRMED-DOC/CODE | — |
-| HA/DR | 4 regions, ≥3 AZs; RPO/RTO not public | CONFIRMED-DOC / unknown | — |
+| Failure recovery | Multi-AZ; segment isolation and DDoS sink partitions; fail-open connectors for non-queue traffic, but **no early release of queued visitors when the back end is degraded**; retries with exponential backoff in mobile SDKs | CONFIRMED-DOC/CODE | — |
+| Lessons from a real incident (SE Radio #700, R4 #19) | A spike from 100k to 100M requests/min, mostly bots. New instances crashed in a loop while warming an in-memory bot trust-score cache (1–3 min) under thread starvation. Fixed by a pre-warmed parallel environment of about 100 servers brought up off the load balancer, then cutting traffic over, plus WAF rules. Recovery took 30–40 min. Long-term fix: **non-blocking lazy warm-up with degraded decisions**. A separate iPhone-launch incident (0 to 1M users in about 1 s) led to **mandatory pre-scaling**. | CONFIRMED-DOC | Warm-up and boot time are first-class scaling concerns |
+| HA/DR | 4 regions, ≥3 AZs. Config DR: RPO ≈ 1 h, RTO in minutes (R4 #18). Queue-state DR not published. | CONFIRMED-DOC / unknown (queue state) | — |
 
 ---
 
@@ -286,11 +325,11 @@ Everything in this diagram is **CONFIRMED-CODE** (R1 §1–§3), except the queu
 ## 7. Scalability: why the design handles millions
 
 1. **Asymmetric load placement.** The highest-volume path, returning visitors, is validated **locally** with an HMAC check that needs no I/O. Only first contact and queued visitors reach Queue-it. **CONFIRMED-CODE/DOC**.
-2. **Queued visitors are cheap.** Each one is a polling client reading "my position vs. the pointer". **INFERRED (H)**.
-3. **Burst writes happen only at enqueue.** This needs a scalable ID and position allocation. **INFERRED (M)**: range leasing or a sharded design.
+2. **Queued visitors are cheap.** Each one polls a status API at a **server-directed interval**: about 30 s, backing off to 5 min under load (CONFIRMED-DOC, R4 #8).
+3. **Burst writes happen only at enqueue.** Queue IDs are issued at entry. Consecutive numbers come from a centralized component (CONFIRMED-DOC, R4 #6), whose implementation is unknown.
 4. **Cells limit the blast radius.** Large or risky events get dedicated hardware. **CONFIRMED-DOC**.
 5. **Stateless nodes plus autoscaling, with pre-scaling for scheduled peaks.** **CONFIRMED-DOC**.
-6. **Rate-based admission tolerates stale reads**, so there is no global lock on the hot path. **INFERRED (H)**.
+6. **Rate-based admission tolerates stale reads**, so there is no global lock on the hot path. **CONFIRMED-DOC** (R4 #1): about 1 s of lag between nodes is tolerated, full transactions are impossible at ~100k rps, and the waiting room is an entry gate, not inventory.
 
 ---
 
@@ -312,10 +351,13 @@ Everything in this diagram is **CONFIRMED-CODE** (R1 §1–§3), except the queu
 
 ## 9. What remains unknown about Queue-it
 
-- DynamoDB schema, partition keys, and how positions are allocated (counter, range lease, or ordering by timestamp).
-- The flow-manager ownership or election model, and its tick interval.
-- The queue page's polling interval; whether WebSockets or SSE are used.
-- The exact "Visible at Peak" activation rule; whether "dynamic outflow" exists.
-- RPO/RTO; whether DynamoDB Global Tables are used; the exact regions.
-- The current Management, Visitor and Integration API paths (the Swagger was unreachable).
-- Details of the incident discussed on SE Radio #700.
+Still unknown after the R4 pass:
+- The DynamoDB schema and partition keys.
+- How the central component generates consecutive numbers.
+- Which flow manager decides in shared-row mode, and how it is chosen.
+- The exact "Visible at Peak" formula, and whether automatic outflow exists.
+- What the cache technology is.
+- How queue state behaves when a region is lost.
+- The Visitor API paths.
+
+Resolved by R4: regions, polling, the incident, the API spec (OpenAPI at `api2.queue-it.net/swagger/v2/swagger.json`, 66 operations), PostgreSQL usage, and the flow-manager mechanism.

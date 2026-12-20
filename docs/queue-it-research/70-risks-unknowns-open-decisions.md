@@ -23,27 +23,36 @@
 
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
-| A Redis failover during the enqueue burst loses about 1 s of writes, so a few duplicate enqueues get through | M | L–M | Signed tickets are authoritative; identity dedupe is rebuilt from tickets; failover is load-tested |
-| Single room slot hot spot (ZADD/state) above about 80k ops/s | L–M | H | Range-leased seq; cohort sharding (doc 40 §1.3); dedicated cells |
+| A Redis failover during the enqueue burst loses recent writes (asynchronous replication) | M | L–M | Deterministic `qid` and `k`; rebuild from tickets plus the PostgreSQL outbox; `WAIT 1` on control writes; checkpoint plus `seq` margin; failover tested in Spike 4 |
+| Per-room ceiling of one Redis primary (~25–40k enqueue/s) is below the 50k/s target | M | M | Pre-queue smoothing with Retry-After (no fairness cost); confirm real peaks (D1); stateless pre-queue ticket option |
+| Commit-reveal adds complexity to the SPA (decrypting `k`) | L | L | Small, well-tested crypto helper (WebCrypto AES-GCM) |
 | Node.js tail latency under burst | M | M | Benchmark gate; Go fallback (ADR-0004) |
 | The CDN caches `/state` incorrectly (too long or per-user variance) | L | H | Single cache key per room; `max-age=1`; signed state with version; tests |
 | Clock skew between controller and Front API nodes affects the validity window | L | M | Controller timestamps are used everywhere (thetalog); NTP; tolerance margins |
 | Bots with valid Tazkarti accounts (account farms) | H | H | Account-creation hardening (outside TWR); PoW and CAPTCHA; analytics; per-identity limits |
-| Over-admission when no-show compensation is wrong | M | M | Bounded compensation; off for fragile back ends; concurrency cap |
+| Over-admission | L | M | The redeem token bucket hard-caps admissions regardless of θ or compensation |
 | Connector coverage gaps (an unprotected route lets visitors skip the queue) | M | H | Route-coverage test in CI; deny-by-default trigger on booking paths |
 | Operational complexity (new controller, cells) | M | M | Runbooks, game days, phased rollout behind a feature flag |
 | Legal/privacy (cookies, IP hashing) | L | M | Legal review; data minimisation |
 
 ## 3. Unknowns about Queue-it (research gaps)
 
-See doc 10 §9 and [research/04](research/04-primary-source-transcripts.md) (primary-source pass, if present).
-- DynamoDB schema and position allocation.
-- Flow-manager ownership model.
-- Polling interval.
-- Exact safety-net activation rule.
-- Dynamic outflow.
-- RPO/RTO.
-- Current API paths.
+See doc 10 §9 and [research/04](research/04-primary-source-transcripts.md).
+
+**Resolved by R4:**
+- the flow-manager mechanism;
+- the polling interval;
+- the regions;
+- the API spec;
+- the incident;
+- configuration DR.
+
+**Still open:**
+- the DynamoDB schema;
+- how numbers are generated;
+- the exact safety-net formula;
+- whether automatic outflow exists;
+- queue-state DR.
 
 None of these block our design: in each area we chose a mechanism on its own merits.
 

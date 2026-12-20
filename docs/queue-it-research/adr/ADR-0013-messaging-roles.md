@@ -5,7 +5,9 @@
 The existing stack has RabbitMQ and BullMQ. The question is whether either belongs on the hot path.
 
 ## What Queue-it does
-Uses SQS and SNS (exact role unknown) and Kinesis for statistics. **CONFIRMED-DOC**.
+- SNS is the broadcast channel between flow-manager nodes. **CONFIRMED-DOC** (R4 #16).
+- A message queue (probably SQS) buffers non-urgent writes.
+- Kinesis feeds OpenSearch for statistics. **CONFIRMED-DOC**.
 
 ## Proposed decision
 

@@ -1,4 +1,4 @@
-# ADR-0003 — Redis Cluster for hot queue state; PostgreSQL as system of record
+# ADR-0003 — Room-pinned Redis primaries for hot queue state; PostgreSQL as system of record (rev 2)
 **Status:** Proposed · **Date:** 2026-12-20
 
 ## Context
@@ -7,10 +7,12 @@
 
 ## What Queue-it does
 - Uses DynamoDB as the primary queue-state store, at "hundreds of thousands TPS". Nodes coordinate through DynamoDB, and eventual consistency is deliberately accepted. **CONFIRMED-DOC**.
-- Mentions no Redis. **CONFIRMED-DOC (absence)**.
+- **RDS PostgreSQL** (writer + reader) holds waiting-room and theme configuration, with a cache layer in front. **CONFIRMED-DOC** (R4 #13).
+- The cache technology is **unknown**: there is no public evidence for or against Redis (R4 #15).
 
 ## Options
-- **Redis Cluster** ✅.
+- **Room-pinned Redis primaries** ✅ (rev 2).
+- Redis Cluster (the rev 1 choice, rejected in the review because of CROSSSLOT).
 - DynamoDB.
 - PostgreSQL only.
 - Scylla/Cassandra.
@@ -18,16 +20,23 @@
 
 See doc 30 §7.1 for the comparison.
 
-## Proposed decision
-- **Redis Cluster** (managed if possible) with AOF `everysec` and cross-AZ replicas holds the hot state.
-- **PostgreSQL** holds the config, audit, θ floor checkpoints and archives.
-- **Signed tickets carry authority**, so a Redis data-loss window, at most about 1 s, can be recovered from the tickets visitors hold.
+## Proposed decision (rev 2, after review finding #1)
+- **One managed Multi-AZ Redis/Valkey primary (with a replica) per room**, drawn from a pool. Small rooms share an instance; mega rooms get a dedicated one. **Not Redis Cluster.**
+  - All of a room's keys, visitor items included, are co-located, so enqueue and redeem are single atomic multi-key Lua calls.
+  - In Redis Cluster, the same scripts would either raise CROSSSLOT errors or be forced onto a single slot anyway.
+- **FIFO sequence:** a dense `INCR` inside the enqueue Lua. No range leasing, because leasing broke strict FIFO and stalled θ (review finding #3).
+- **PostgreSQL** holds:
+  - config;
+  - audit;
+  - **1 s checkpoints** of `{θ, seqHWM, cohortN, admitted counters, epoch}`;
+  - an **outbox of outcomes** (redeemed, cancelled, completed);
+  - archives.
+- **Signed tickets** with deterministic `qid` and `k` let items be rebuilt after data loss.
 
 ## Consequences
-- **+** Reuses team skills; lowest latency; no cloud lock-in; rich primitives.
-- **−** Memory-bound, but 2M visitors is only about 2 GB.
-- **−** Cluster slot design needs care: hash tags, range leasing, cohort sharding.
-- **−** Failover semantics must be tested: double-enqueue within the loss window, θ floor.
+- **+** Reuses team skills; lowest latency; no cloud lock-in; atomic multi-key scripts.
+- **−** A per-room ceiling of one primary, about 25–40k enqueue/s (to be benchmarked). The pre-queue absorbs bursts with Retry-After at no fairness cost; a stateless pre-queue ticket is the documented escape hatch.
+- **−** Replication is asynchronous, so a failover loses recent writes. This is mitigated by `WAIT 1` on control writes, the PostgreSQL checkpoint and outbox, and rebuilding from tickets. **This is not zero-loss**; see doc 40 §1.4 for the honest RPO.
 
 ## Open questions
 - 🔶 Managed Redis offering available in the target cloud (ElastiCache/MemoryDB, Azure Cache, Redis Enterprise, or self-run)?

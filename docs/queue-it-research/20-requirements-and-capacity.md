@@ -44,13 +44,13 @@ Multi-tenant SaaS for external customers, an AI theme generator, the full analyt
 | ID | Requirement | Target [ASSUMPTION] |
 |---|---|---|
 | N1 | Peak concurrent waiting visitors (all rooms) | **2,000,000** at design point; tested to 5M |
-| N2 | Enqueue burst (first contact) | **50,000/s** sustained for 60 s; 100k/s spike |
+| N2 | Enqueue burst (first contact) | **50,000/s** offered for 60 s, 100k/s spike. Accepted at the room's Redis ceiling; the rest is smoothed through Retry-After without losing fairness in the pre-queue. |
 | N3 | Connector check latency (returning visitor) | p99 < 2 ms added (local, no I/O) |
 | N4 | Enqueue API latency | p99 < 150 ms at the burst |
-| N5 | Admission accuracy | Actual outflow within ±5% of target per minute; never more than 10% over target in any 10 s window |
+| N5 | Admission accuracy | **Redeems** (actual admissions) within ±5% of target per minute, and never more than 10% over target in any 10 s window. A redeem token bucket enforces this (doc 30 §4.2). The *eligibility* advance may run ahead to compensate for no-shows. |
 | N6 | Fairness | Strict FIFO after start; uniformly random order for the pre-queue cohort; no position loss on reconnect |
 | N7 | Availability (data plane) | 99.95% monthly; no single-AZ failure causes outage; configurable fail-open/fail-closed per room |
-| N8 | Durability of positions | A Redis primary failure must not reorder or drop admitted positions; at most a few seconds of *pending* enqueues may need re-entry (see ADR-0003) |
+| N8 | Durability of positions | A Redis primary failover must not reorder admissions or reuse FIFO keys. Visitors already waiting are recoverable from their signed tickets. Redeemed and cancelled outcomes are persisted with ≤ 2 s lag. About 1 s of anonymous dedupe may be lost (doc 40 §1.4). |
 | N9 | Control-plane isolation | An admin/API outage must not affect running rooms |
 | N10 | Security | Tokens cannot be forged; replay limited to the session window; per-identity limits enforced server-side |
 | N11 | Observability | Per-room metrics at 1 s resolution in real time; 13 months of history |
@@ -75,7 +75,7 @@ visitors
 | Path | Formula | Load | Where it lands |
 |---|---|---|---|
 | Returning-visitor validation | every protected request after admission | ≈ admitted users × request rate | **Connector, CPU only (signature check)**: no data-plane load |
-| Enqueue | arrivals | 50k/s burst | Data-plane API → Redis |
+| Enqueue | arrivals | 50k/s burst (the room's Redis ceiling is about 25–40k/s; the excess is smoothed with Retry-After in the pre-queue) | Data-plane API → room Redis |
 | Status polling (naive) | 2M ÷ 15 s | **133k req/s** | Would land on the data plane |
 | Status polling (**our design**: CDN-cached room state, client-side comparison) | rooms × 1 req/s per CDN PoP | **~ tens of req/s to origin**; 133k req/s served by CDN | CDN ([ADR-0006](adr/ADR-0006-cdn-cacheable-status-polling.md)) |
 | Redeem (exchange position ticket for admission token) | outflow × (1 + retry factor) | e.g. 6,000/min ≈ 100/s (×3 worst case) | Data-plane API → Redis |
@@ -84,11 +84,15 @@ visitors
 
 **Key insight.** With CDN-cached status, the data plane's peak load is dominated by the **enqueue burst**, not by polling. This sets the Redis sizing (doc 60 §2).
 
-### 3.3 Redis sizing sketch (to be validated by load test)
+### 3.3 Redis sizing sketch (rev 2: room-pinned primaries; to be validated by load test)
 
-- Per visitor state: about 200–300 bytes (queue item hash, identity dedupe key, position). 2M visitors ≈ **0.6 GB**, plus overhead, so roughly 2 GB. Memory is not the constraint.
-- Throughput: an enqueue is a Lua script of about 3–5 commands. A single Redis shard does ~80–150k simple ops/s, so about 25–40k enqueues/s per shard. The 50k/s target therefore needs **≥3 primary shards** with the hot room counter **off** the per-visitor path (range leasing, [ADR-0003](adr/ADR-0003-hot-state-redis-durable-postgres.md)).
-- Recommendation: Redis Cluster with 3–6 primaries and one replica each, AOF `everysec`, deployed across 3 AZs.
+- **Memory:** about 400 B per visitor (item plus cohort entry), so 2M visitors ≈ 0.8 GB, or under 2 GB with overhead. Memory is not the constraint.
+- **Throughput per room:** all of a room's keys sit on **one primary** (ADR-0003 rev 2), and enqueue is a single Lua call. We expect **25–40k enqueues/s per room**, to be benchmarked.
+- **The 50k/s design target therefore exceeds one room's ceiling.** This is acceptable because:
+  1. Pre-queue enqueues are not time-sensitive (order is random), so `429 + Retry-After` smooths the burst at no fairness cost.
+  2. Real Tazkarti peaks may be far below the target ([D1](70-risks-unknowns-open-decisions.md)).
+  3. If they are not, the stateless pre-queue ticket option (doc 40 §1.3) removes Redis from the pre-queue path entirely.
+- **Several rooms** spread across several primaries. A mega room gets a dedicated primary.
 
 ### 3.4 Data-plane API sizing sketch
 

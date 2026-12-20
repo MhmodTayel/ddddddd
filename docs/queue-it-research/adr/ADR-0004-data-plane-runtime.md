@@ -7,7 +7,7 @@
 - The connector core must be TypeScript anyway, to run in Node apps and at the edge.
 
 ## What Queue-it does
-Uses .NET microservices on ECS. **CONFIRMED-DOC**.
+About 95% of the code is C# on .NET Core on Linux. QueueFront runs on EC2 AMIs in auto-scaling groups behind ALBs; ECS and Fargate are also used. **CONFIRMED-DOC** (R4 #17).
 
 ## Options
 1. **Plain Fastify (no NestJS) with Node cluster/pods** ✅ (proposed first).

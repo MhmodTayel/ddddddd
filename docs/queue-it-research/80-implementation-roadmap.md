@@ -3,8 +3,13 @@
 > ⛔ **No implementation starts until you approve the architecture explicitly.** Durations are rough estimates for a team of 3–4 engineers and will be re-estimated after the decisions in doc 70 are made.
 
 ## Phase 0 — Decisions & spikes (1–2 weeks)
-- Resolve D1–D14 and move ADRs to Accepted or Rejected.
-- **Spike 1:** Redis Lua enqueue/redeem scripts plus a Fastify Front API skeleton → **benchmark gate** (ADR-0004). This is throw-away code.
+- Resolve D1–D14 and move ADRs to Accepted or Rejected. **Validate D1 against Tazkarti's real historical peaks first**, because several options are only needed above those peaks (review finding #20).
+- **Spike 1:** Redis Lua enqueue/redeem scripts on one managed primary, plus a Fastify Front API skeleton. Two goals:
+  - the **benchmark gate** (ADR-0004);
+  - **measuring the per-room enqueue ceiling** (doc 40 §1.3).
+
+  This is throw-away code.
+- **Spike 4:** Redis failover under load, to verify the recovery rules (`WAIT`, checkpoint, rebuild from tickets, `seq` margin).
 - **Spike 2:** CDN caching behaviour of `/state` (TTL 1 s, stale-if-error).
 - **Spike 3:** controller lease and failover test.
 - Deliverables: accepted ADRs, benchmark report, final capacity plan.
@@ -12,7 +17,12 @@
 ## Phase 1 — MVP: scheduled rooms for one booking flow (6–8 weeks)
 - Connector core with the Fastify/NestJS adapter, test vectors, and Queue, Ignore and Cancel actions.
 - Front API: challenge (PoW), enqueue, state, redeem, cancel; Ed25519 keys; JWKS.
-- Flow Controller: phases, pre-queue randomization, rate-based θ, pause/resume/end, validity window, max redirects.
+- Flow Controller:
+  - phases, with an atomic T0 freeze and the reveal key;
+  - rate-based θ plus the redeem bucket;
+  - **no-show compensation** (needed for N5);
+  - pause/resume/end, a pause-aware validity window and max redirects;
+  - 1 s PostgreSQL checkpoints and the outcome outbox.
 - Queue page SPA (AR/EN, RTL), polling, and an ETA based on the observed rate.
 - Admin API (NestJS) with a minimal UI: rooms, publish, live operations, audit.
 - PostgreSQL per-minute stats; Prometheus metrics; operator dashboard.
@@ -28,7 +38,7 @@
 
 ## Phase 3 — Intelligence & scale (4–6 weeks)
 - Dynamic outflow (AIMD from checkout health over RabbitMQ or Prometheus).
-- Concurrency cap with `order.completed` integration; no-show compensation.
+- Concurrency cap (fixed sessions or booking seat-lock signals) with `order.completed` integration.
 - ClickHouse analytics; historical reports; visitor support tools.
 - Notifications ("your turn" via push or SMS).
 - Invite-only and presale rooms (signed enqueue tokens).

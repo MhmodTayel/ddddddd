@@ -1,6 +1,6 @@
 # Queue-it Research & Virtual Waiting Room Architecture
 
-**Status:** 🟡 RESEARCH + INITIAL PROPOSAL. **Awaiting architecture review and approval.**
+**Status:** 🟡 RESEARCH + PROPOSAL **revision 2** (after an independent architecture review). **Awaiting your review and approval.**
 **No implementation has started, and none will start without explicit approval.**
 **Date:** 2026-12-20
 
@@ -22,10 +22,12 @@ This folder holds three things:
 | 60 | [Scalability, infrastructure & deployment](60-scalability-infrastructure-deployment.md) | Scaling, cells, high availability and disaster recovery, observability, failure modes |
 | 70 | [Risks, unknowns & open decisions](70-risks-unknowns-open-decisions.md) | The inputs we need from you before finalising |
 | 80 | [Implementation roadmap](80-implementation-roadmap.md) | Phased plan only; no implementation yet |
+| 90 | [Review log](90-review-log.md) | Independent review findings and how each was resolved |
 | ADR | [Architecture Decision Records](adr/README.md) | One record per significant decision (all currently *Proposed*) |
 | R1 | [research/01 – SDK/connector source analysis](research/01-sdk-connector-source-analysis.md) | Primary source: Queue-it's open-source connector code, with file:line citations |
 | R2 | [research/02 – Product docs & APIs](research/02-product-docs-and-apis.md) | Documented behaviour, configuration, APIs, bot features |
-| R3 | [research/03 – Infrastructure & comparable designs](research/03-infrastructure-and-comparable-designs.md) | Talks, podcasts, white papers; AWS, Cloudflare, SeatGeek and Shopify designs |
+| R3 | [research/03 – Infrastructure & comparable designs](research/03-infrastructure-and-comparable-designs.md) | Talks, podcasts, white papers; AWS, Cloudflare, SeatGeek and Shopify designs (snippet-based; partly superseded by R4) |
+| R4 | [research/04 – Primary-source transcripts](research/04-primary-source-transcripts.md) | **Full read** of SE Radio #700, the Smooth Scaling episodes, the HA white paper and the API Swagger, plus a table of 30 corrections and confirmations |
 
 ## Evidence legend (used throughout)
 
@@ -46,18 +48,18 @@ This folder holds three things:
   - the v5 `@queue-it/fastly` and `@queue-it/connector-javascript` npm packages;
   - the API v2 sample;
   - AWS's open-source Virtual Waiting Room.
-- **Read only through search-engine summaries:** this cloud session's network policy blocks queue-it.com, queue-it.net, se-radio.net, aws.amazon.com and blog.cloudflare.com, so the following were read through summaries rather than in full:
-  - Queue-it's docs, blog and help centre;
-  - the High-Availability white paper;
-  - the SE Radio #700 and Smooth Scaling ep017 transcripts;
+- **First pass (R1–R3):** the session's network policy blocked queue-it.com, se-radio.net, aws.amazon.com and blog.cloudflare.com, so those sources came from search-engine summaries.
+- **Second pass (R4):** after you approved a research network environment, these were **read in full**:
+  - the SE Radio #700 transcript;
+  - Smooth Scaling ep001–004, 006, 017 and 023;
+  - the HA white paper (Sep 2026);
+  - the security and availability FAQ;
+  - the cookie statement;
   - the AWS APN blog;
-  - the Cloudflare engineering blogs.
-  
-  The wording quoted from those sources may therefore differ slightly from the originals.
-- **Most valuable follow-up reads** if you allow those hosts (or read them yourself):
-  1. The SE Radio #700 transcript. It explains why DynamoDB's eventual consistency fits and describes a real incident.
-  2. The Smooth Scaling ep017 transcript or video (https://www.youtube.com/watch?v=vgneUcaiiGU).
-  3. The Queue-it High-Availability white paper (PDF).
-  4. The live Swagger at `api2.queue-it.net`.
+  - the Queue-it REST API pages and the OpenAPI spec (`api2.queue-it.net/swagger/v2/swagger.json`);
+  - two Cloudflare engineering posts.
+
+  R4 corrected several earlier inferences. Where R4 and R3 disagree, **R4 wins**. Doc 10 marks corrected items **(R4)**.
+- **Not read:** YouTube video content (no transcript extraction) and the podcast RSS (blocked).
 - Queue-it's back-end source is **not public**. Everything about its internals beyond the connectors is CONFIRMED-DOC at best, and usually INFERRED.
 - The research agents downloaded public SDK packages **for reading only**. Nothing was installed into any project and no application code was written.

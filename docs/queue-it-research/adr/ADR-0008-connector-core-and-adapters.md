@@ -15,6 +15,8 @@ The protected applications need minimal changes, and enforcement must happen ser
   2. Gateway (NGINX/OpenResty or a Node gateway).
   3. Edge worker.
 - Ship a **language-neutral JSON test-vector suite** that every adapter must pass: tokens, cookies, trigger matching, decisions.
+- Config reaches connectors over **HTTP only** (ETag pull plus optional SSE). Connectors never connect to data-plane Redis. Every adapter ships with a **baked bootstrap config**.
+- **Active or scheduled rooms always fail closed.** Only the dormant safety-net `try-pass` path may fail open, which is Queue-it v5 parity (R4 #20).
 - Every room and integration declares a **fail policy** (open or closed) for each failure point: config missing, try-pass timeout, JWKS unavailable.
 
 ## Decision needed from you

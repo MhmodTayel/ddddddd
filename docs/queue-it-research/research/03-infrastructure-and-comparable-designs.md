@@ -4,6 +4,16 @@ Scope: Queue-it's internal architecture, infrastructure and operations, rebuilt 
 Out of scope (covered by other agents): connector/SDK source code and product/API documentation. They appear here only where needed for context.
 Date of research: 2026-12-20.
 
+> **Superseded in part by [research/04](04-primary-source-transcripts.md)** (full transcripts). Corrections:
+> - the region list;
+> - flow managers are a pool, not a single owner;
+> - RDS PostgreSQL is used;
+> - polling is about 30 s and server-directed;
+> - range leasing is not confirmed;
+> - the Cloudflare "20 s refresh" could not be verified in the Cloudflare posts R4 read.
+>
+> Where this file and R4 disagree, R4 wins.
+
 ## 0. Method, limitations and labels
 
 **Labels used for every claim**

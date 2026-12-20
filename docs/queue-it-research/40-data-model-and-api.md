@@ -2,51 +2,57 @@
 
 > These are design contracts for discussion, not code. Names and fields are proposals.
 
-## 1. Redis data model (data plane, hot state)
+## 1. Redis data model (data plane, hot state) — rev 2
 
-**Slot strategy.**
-- Every key belonging to one room uses the hash tag `{r:<roomId>}`. This keeps them in one cluster slot, so the room's Lua scripts are atomic.
-- Per-visitor keys are hashed by `qid` and are therefore **spread across the cluster**.
-- The enqueue path touches the room slot **only once per lease of 1,000 sequence numbers**, plus one cohort `ZADD` during the pre-queue. Pre-queue `ZADD`s all land on the room slot; see §1.3 for the mitigation.
+**Topology (ADR-0003 rev 2):**
+- Every room is **pinned to one Redis primary**: a managed Multi-AZ instance with a replica, not Redis Cluster.
+- All of a room's keys, including its per-visitor keys, live on that instance. Enqueue and redeem are therefore each **one atomic multi-key Lua call**.
+- Analytics streams live on a **separate** instance.
+- Keys are prefixed `twr:{R}:` (R = room ID) for readability. Should we ever move to Redis Cluster, the `{R}` hash tag keeps them co-located.
 
-### 1.1 Room-scoped keys (`{r:R}` slot)
+### 1.1 Room keys
 
 | Key | Type | Content |
 |---|---|---|
-| `twr:{r:R}:state` | Hash | `phase` (idle, pre, queue, paused, post, dormant), `theta` (string decimal), `admittedCohort`, `admittedSeq`, `cohortN`, `seqLeased`, `redeemed`, `cancelled`, `activeSessions`, `outflowEff`, `cfgVersion`, `updatedAt`, `controllerEpoch` |
-| `twr:{r:R}:lease` | String (PX TTL) | `controllerId:epoch`, the fencing token |
-| `twr:{r:R}:seq` | String (int) | FIFO sequence counter; nodes `INCRBY 1000` to lease blocks |
-| `twr:{r:R}:cohort` | ZSET | member `qid`, score = random key `k ∈ [0,1)`. Frozen at T0. |
-| `twr:{r:R}:thetalog` | ZSET | member `tick timestamp`, score = θ. Used to find when a key became eligible. Trimmed to the validity window × 2. |
-| `twr:{r:R}:inflow:{s}:{sec}` | String (int, TTL 120 s) | Sharded (s = 0..15) per-second inflow counters for safety-net detection |
-| `twr:{r:R}:events` | Stream (MAXLEN ~1M) | Room-level events (phase change, tick metrics) |
+| `twr:{R}:state` | Hash | `phase` (idle/pre/queue/paused/post/dormant), `theta` (int64), `admittedCohort`, `admittedSeq`, `cohortN`, `redeemed`, `cancelled`, `outflowEff`, `cfgVersion`, `epoch`, `t0At`, `lastResumeAt`, `pausedTotalMs`, `updatedAt` |
+| `twr:{R}:lease` | String (PX 3000) | `controllerId:epoch`. The epoch comes from a PostgreSQL sequence. Written with `WAIT 1`. |
+| `twr:{R}:seq` | String (int) | **Dense** FIFO counter (`INCR` inside the enqueue Lua; no leasing) |
+| `twr:{R}:cohort` | ZSET | member `qid`, score `k` (integer in [0, 2^53), exact in a double). Frozen atomically by `phase=queue`. |
+| `twr:{R}:thetalog` | ZSET | member = tick timestamp (ms), score = θ. Trimmed to 2 × validity. |
+| `twr:{R}:bucket` | Hash | `tokens`, `cap`, `refilledAt`. Redeem token bucket; refilled by the controller and consumed by the redeem Lua. |
+| `twr:{R}:inflow` | Hash | `{podId}:{sec}` → count, flushed by pods every second; summed by the controller (safety net) |
+| `twr:{R}:pow:{nonce}` | String (TTL = challenge expiry) | Single-use PoW challenges (`SET NX`) |
 
-### 1.2 Visitor-scoped keys (spread by `qid` / identity)
+### 1.2 Visitor keys (same instance as the room)
 
 | Key | Type | TTL | Content |
 |---|---|---|---|
-| `twr:q:{qid}` | Hash | room end + 24 h | `rid`, `k`, `enqAt`, `status` (waiting, redeemed, cancelled, blocked, completed), `redirects`, `idh`, `iph`, `src` (web or app) |
-| `twr:id:{R}:{idh}` | String | room end + 24 h | `qid`: dedupe, one place per identity per room (`SET NX`) |
-| `twr:ev:{shard}` | Stream | capped | Visitor events (enqueued, redeemed, rejected, cancelled) for analytics |
+| `twr:{R}:q:{qid}` | Hash | room end + 24 h | `k`, `ph` (pre/q), `enqAt`, `status` (waiting/redeemed/cancelled/blocked/completed), `redirects`, `idh`, `iph`, `tgt` |
+| `twr:{R}:jti:{jti}` | String | token `exp` + 60 s | Single-use admission consumption (`SET NX`), optional per room |
 
-### 1.3 Hot-spot mitigation for a large pre-queue
-Cohort entries all go to one ZSET on one slot. A single slot handles about 80–100k `ZADD`/s, which is enough for the 50k/s target.
+**Identity dedupe needs no separate key.** For identified visitors, `qid = base64url(HMAC(roomSecret, R‖idh))[0..22]`, so `HSETNX twr:{R}:q:{qid}` *is* the dedupe. This makes retries idempotent and means an item can be rebuilt from a ticket.
 
-If we need more:
-- **Option A:** shard the cohort into `S` ZSETs, `cohort:{s}`, placed on different slots. The visitor lands on shard `s = hash(qid) mod S`. At T0 the controller merges them in a k-way merge to compute θ. Since `k` is uniform, θ can also be found by binary search on `Σ ZCOUNT(cohort:s, 0, θ)`, costing O(S log N) per tick.
-- **Option B:** don't store the cohort at all. The keys are uniform, so θ can be computed as `n / N` (the expected fraction). We then admit by threshold and accept a ±√N statistical deviation, about 0.07% at N = 2M. This is simplest, but admission counts become approximate.
+### 1.3 Capacity per room instance
+- **Memory:** about 300 B per visitor in the item hash, plus about 80 B in the cohort ZSET. 2M visitors ≈ 0.8 GB, under 2 GB with overhead.
+- **Throughput:** enqueue is about 4–6 commands in one Lua call. Expect **25–40k enqueues/s per primary**; the Phase 0 benchmark confirms it.
+  - Beyond that, the Front API returns `429 + Retry-After`.
+  - **Pre-queue arrivals lose nothing by retrying**, because order is random. That is where mega bursts happen.
+  - After T0, FIFO order is by successful enqueue time, which is acceptable.
+- **If one primary is ever not enough** (e.g. 5M people in one pre-queue within seconds):
+  - **Option B:** for anonymous pre-queue visitors, issue a **stateless ticket** with no Redis write (the random `k` is signed into the ticket; per-pod counters give N), and set θ statistically as `θ = (admitted+n)/N × 2^53`. The admitted count is then approximate (±√N).
+  - Or shard the cohort over several instances and merge at T0.
+  - Both are documented options, not v1.
 
-**Proposal:** Option A with S = 1 by default, configurable up to 8.
-
-### 1.4 Durability
-- AOF `everysec`, one replica per primary across AZs.
-- **What a failover can lose:** up to about 1 s of acknowledged writes. In practice that means:
-  - some enqueues, whose visitors already hold *signed tickets*;
-  - some redeem markers.
-- **Recovery rules (ADR-0003):**
-  - **Missing ticket.** A redeem whose `twr:q:{qid}` is missing but whose ticket signature is valid is **reconstructed** from the ticket. The identity dedupe is restored from `idh`.
-  - **Sequence counter.** After a failover the controller bumps `seq` by `+leaseSize × nodes` so that numbers are never reused.
-  - **θ.** It is never lower than the max in `thetalog` or the last published state (the controller also persists θ to PostgreSQL every 5 s as an extra floor).
+### 1.4 Durability and recovery (honest version)
+- Replication is **asynchronous**. AOF `everysec` protects against process crashes, **not** against losing writes that never reached the replica before a failover.
+- **Control state** (θ, lease, epoch, bucket config) is written with `WAIT 1 100ms` (about 1 write/s per room, negligible). The controller also **checkpoints `{θ, seqHWM, cohortN, admittedCohort, admittedSeq, epoch}` to PostgreSQL every 1 s**.
+- **Reliable outbox:** redeemed, cancelled and completed qids (at about the outflow rate) go to PostgreSQL through an outbox.
+- **After a failover:**
+  - θ is restored to `max(redis θ, PG checkpoint)`.
+  - `seq` is set to `max(redis seq, PG seqHWM) + margin`. The margin is the maximum enqueue rate × the checkpoint interval × 2, so a FIFO key is never reused.
+  - A redeem for a **missing item with a valid ticket** rebuilds the item from the ticket (the deterministic `qid` and `k` make this safe). Its status is then taken from the PG outbox, so a cancelled or redeemed item is not revived.
+- **What can still be lost:** about 1 s of enqueues. Those visitors hold tickets and are rebuilt lazily. Anonymous dedupe within that window is lost, which allows a small double-enqueue.
+- **Per-visitor RPO:** waiting state is "recoverable from tickets". Redeemed and cancelled state follows the outbox lag (target ≤ 2 s).
 
 ## 2. PostgreSQL data model (control plane, system of record)
 
@@ -61,6 +67,7 @@ room(id, tenant_id, slug, display_name, status, mode[scheduled|safety_net|always
      captcha_policy, pow_policy jsonb, fail_policy[open|closed],
      idle_logic, after_logic, after_redirect_url, target_url, target_url_allowlist text[],
      theme_id, default_locale, show_users_ahead bool, users_ahead_cap int,
+     single_use_admission bool, linked_room_ids text[], redis_instance text, expected_peak int,
      version int, created_by, updated_at)
 room_config_version(room_id, version, snapshot jsonb, hash, signature, kid, published_at, published_by)
 integration(id, tenant_id, name, hmac_kid, created_at)
@@ -73,8 +80,11 @@ signing_key(kid, purpose[admission|ticket|snapshot], alg, public_key, status[act
 audit_log(id, actor, action, entity, entity_id, before jsonb, after jsonb, at, ip)
 room_stats_minute(room_id, minute, inflow, uniq_inflow, enqueued, redeemed, uniq_redeemed, cancelled,
      rejected_pow, rejected_captcha, rejected_rule, expired, noshow, queue_size, theta, outflow_target,
+     redeem_throttled,
      outflow_eff, exp_wait_s, act_wait_p50_s, act_wait_p95_s)     -- MVP analytics (ClickHouse later)
-queue_item_archive(room_id, qid, k, enq_at, redeemed_at, status, redirects, idh, iph, src)  -- partitioned by room
+room_checkpoint(room_id, epoch, theta, seq_hwm, cohort_n, admitted_cohort, admitted_seq, at)  -- every 1 s (DR floor)
+queue_item_outcome(room_id, qid, status[redeemed|cancelled|completed|blocked], redirects, at) -- outbox, at about the outflow rate
+queue_item_archive(room_id, qid, k, enq_at, redeemed_at, status, redirects, idh, iph, src)  -- partitioned by room; written after the room ends
 ```
 
 ## 3. Token & ticket formats
@@ -87,7 +97,9 @@ All signed artefacts are **JWS compact, `alg: EdDSA` (Ed25519)**, with header `{
 |---|---|
 | `rid` | room ID |
 | `qid` | queue ID (128-bit random, base64url) |
-| `k` | sort key: a decimal string `0.xxxx` (cohort) or an integer ≥ 1 encoded as `1+seq` |
+| `k` | FIFO tickets only: the integer `2^53 + seq` |
+| `ke` | Cohort tickets only: `k` encrypted with AES-256-GCM under the room's **reveal key**. The key is published in `/state` at T0 (commit-reveal, ADR-0007). |
+| `tgt` | Signed target URL reference. Re-checked against the room's target allowlist at redeem. |
 | `iat` | issue time |
 | `exp` | room end + grace |
 | `idh` | optional: HMAC(identityPepper, userId), truncated to 16 B |
@@ -100,12 +112,13 @@ All signed artefacts are **JWS compact, `alg: EdDSA` (Ed25519)**, with header `{
 |---|---|
 | `rid, qid` | room and queue ID |
 | `rt` | reason: `queue`, `safetynet`, `bypass`, `idle`, `after`, `disabled`, `timeout`, `debug` (Queue-it parity) |
-| `iat, exp` | `exp` is short (default 180 s): the window for arriving at the target |
+| `iat, exp` | `exp` is short (≤ 120 s): the window for arriving at the target |
+| `tgt` | Target URL. The connector checks it matches the request host and path prefix. |
 | `sv` | session validity in minutes |
 | `sm` | `f` (fixed) or `s` (sliding) |
 | `idh?` | identity hash; the connector compares it with the logged-in user if the room needs it |
 | `iph?` | IP-prefix hash (optional) |
-| `jti` | unique ID. Connectors *may* keep a small LRU of used `jti`s to stop replay inside `exp`; this is best-effort. |
+| `jti` | Unique ID. In rooms with `singleUseAdmission`, the connector consumes it **once** through `POST /v1/admissions/{jti}/consume` (a `SET NX` on the room instance), so a copied URL is useless. A per-pod LRU alone would only be best-effort. |
 
 ### 3.3 Connector session cookie `twr_s_{rid}`
 - Value: `v1.{kid}.{rid}.{qid}.{iatSec}.{sv}.{sm}.{rt}.{idh?}.{mac}`
@@ -120,24 +133,31 @@ All signed artefacts are **JWS compact, `alg: EdDSA` (Ed25519)**, with header `{
   "rid": "ahly-zamalek-2026",
   "phase": "queue",             // idle | pre | queue | paused | post | dormant
   "startsAt": "2026-12-28T18:00:00Z",
-  "theta": "1.000000|48211",    // cohort θ (decimal) or "1|<admittedSeq>" in the FIFO zone
+  "theta": "2814749767106560",  // int64 as string; < 2^53 = cohort zone, ≥ 2^53 = FIFO zone (2^53 + admittedSeq)
+  "revealKey": "base64url…",    // present only from T0 on: decrypts cohort tickets' ke
   "cohortN": 1850000,
   "admittedCohort": 412000,
   "admittedSeq": 0,
   "rateTargetPerMin": 6000,
   "rateObservedPerMin": 5870,   // for ETA
   "usersAheadCap": null,
-  "message": null,              // operator broadcast (localized keys)
-  "sig": "<JWS of the above>"   // optional: lets clients/edge verify state authenticity
+  "pollAfterSec": 15,           // server-directed poll interval (Queue-it parity, R4); client uses min(this, ETA/2, validity/3)
+  "message": null               // operator broadcast (localized keys)
 }
 ```
-Headers: `Cache-Control: public, max-age=1, stale-while-revalidate=2, stale-if-error=30`.
+The whole document is delivered as a **JWS** (`typ: twr-state+jws`, Ed25519). The SPA **must verify** it with the pinned key before acting on θ.
+
+**CDN rules:**
+- Cache key = **path only** (query strings stripped).
+- `Cache-Control: public, max-age=1, stale-while-revalidate=2, stale-if-error=30`.
+- Unknown rooms are negatively cached as 404 for 30 s.
 
 **Client-side calculations:**
 - **Eligible** if `k ≤ θ`.
 - **Users ahead**:
-  - cohort ticket: ≈ `k × cohortN − admittedCohort`;
+  - cohort ticket (after T0): ≈ `(k / 2^53) × cohortN − admittedCohort`;
   - FIFO ticket: `(cohortN − admittedCohort) + (seq − admittedSeq)`.
+- **Before T0:** the visitor sees "you're in the draw" and no position.
 - **ETA** = usersAhead / `rateObservedPerMin`.
 
 ## 4. Data-plane API (Front API)
@@ -146,11 +166,12 @@ The base URL is `https://queue.tazkarti.com` (🔶 domain). JSON everywhere. Err
 
 | Method & path | Request | Response | Notes |
 |---|---|---|---|
-| `POST /v1/rooms/{rid}/challenge` | `{}` | `{challenge: JWS{rid, nonce, diff, exp}, algo:"sha256-lz"}` | Stateless. Difficulty is adaptive per room load and IP reputation. |
-| `POST /v1/rooms/{rid}/enqueue` | `{challenge, solution, captchaToken?, target?: signedTargetRef, locale?}` + `Authorization: Bearer <tazkarti JWT>?` | `201 {ticket, qid, phase, k, stateUrl}` or `200` with the existing ticket (idempotent per identity) | 403 `ROOM_REQUIRES_LOGIN`, `CHALLENGE_FAILED`, `BLOCKED_BY_RULE`; 409 `ALREADY_IN_QUEUE` (returns the existing ticket); 410 `ROOM_ENDED`; 429 |
+| `POST /v1/rooms/{rid}/challenge` | `{}` | `{challenge: JWS{rid, nonce, ipp (IP-prefix hash), diff, exp}, algo:"scrypt-lz"}` | Memory-hard PoW. Difficulty adapts to room load and IP reputation. Single use via `twr:{R}:pow:{nonce}`. |
+| `POST /v1/rooms/{rid}/enqueue` | `{challenge, solution, captchaToken? (risk-based only), target: signedTargetRef, idempotencyKey, locale?}` + `Authorization: Bearer <tazkarti JWT>?` | `201 {ticket, qid, phase, stateUrl}`, or `200` with the existing ticket (idempotent). **`k` is never returned in plaintext before T0.** | 403 `ROOM_REQUIRES_LOGIN`, `CHALLENGE_FAILED`, `BLOCKED_BY_RULE`; 409 `ALREADY_IN_QUEUE` (returns the existing ticket); 410 `ROOM_ENDED`; 429 |
 | `GET /v1/rooms/{rid}/state` | — | Room state document (§3.4) | CDN-cached |
 | `GET /v1/rooms/{rid}/tickets/{qid}` | `X-TWR-Ticket` header | `{exactUsersAhead, status}` | Rate-limited to 1 request per 30 s per qid |
-| `POST /v1/rooms/{rid}/redeem` | `{ticket}` | `200 {redirectUrl, admissionToken, expiresIn}` | 425 `NOT_YET_ELIGIBLE`, 410 `ELIGIBILITY_EXPIRED` (re-queue), 429 `MAX_REDIRECTS`, 423 `ROOM_PAUSED`, 403 `CANCELLED` |
+| `POST /v1/rooms/{rid}/redeem` | `{ticket}` | `200 {redirectUrl, admissionToken, expiresIn}` | 425 `NOT_YET_ELIGIBLE` or `RATE_LIMITED` + `Retry-After` (bucket empty), 410 `ELIGIBILITY_EXPIRED` (re-queue), 429 `MAX_REDIRECTS`, 423 `ROOM_PAUSED`, 403 `CANCELLED` |
+| `POST /v1/admissions/{jti}/consume` | Connector; HMAC-signed request | `204` the first time, `409 ALREADY_USED` after that | Optional per room (`singleUseAdmission`) |
 | `POST /v1/rooms/{rid}/try-pass` | server-to-server; `X-TWR-Integration-Key` + HMAC request signature; `{clientIpHash, ua, url}` | `{decision: "pass", admissionToken}` or `{decision: "queue", queueUrl}` | Safety-net rooms |
 | `POST /v1/rooms/{rid}/tickets/{qid}/cancel` | ticket, or internal service authentication | `204` | Leave the queue, or after-purchase cancel |
 | `GET /.well-known/twr-jwks.json` | — | JWKS | Cached 1 h by connectors |
@@ -159,7 +180,8 @@ The base URL is `https://queue.tazkarti.com` (🔶 domain). JSON everywhere. Err
 **Connector ↔ client protocol (AJAX/SPA/mobile, parity with Queue-it):**
 - Request header `X-TWR-Ajax: <current page URL>`.
 - When the visitor must queue, the connector returns `200` with `X-TWR-Redirect: <queue URL>` and `Access-Control-Expose-Headers: X-TWR-Redirect`.
-- Mobile apps open the queue URL in a WebView or a native screen, receive the admission token at the deep link `tazkarti://twr/return?twr_token=…`, and retry the API call with the `X-TWR-Token` header.
+- Mobile apps open the queue URL in a WebView or a native screen. They receive the admission token through a verified **Android App Link or iOS Universal Link** (`https://tazkarti.com/twr/return?...`), not a custom scheme, which other apps can hijack. They then retry the API call with the `X-TWR-Token` header.
+- **Double-queue exemption (F15):** an integration rule can list linked rooms. A valid session cookie for room A counts as a pass for room B (`rt=exempt`), evaluated in the connector.
 
 ## 5. Control-plane API (Admin, NestJS)
 

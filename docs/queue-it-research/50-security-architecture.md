@@ -34,14 +34,17 @@ flowchart LR
 | Threat | Example | Mitigation |
 |---|---|---|
 | **Spoofing / forging admission** | Crafting `twr_token` | Ed25519 signature; `alg`/`typ` allowlist; `kid` lookup in pinned JWKS; `rid` must match the protected room; short `exp` |
-| **Tampering with ticket position** | Editing `k` to jump ahead | Ticket is signed; the server re-checks `k` and `qid` against Redis at redeem |
-| **Replay** | Reusing an admission token or sharing a session cookie | Admission `exp` ≈ 3 min; optional `jti` LRU at the connector; **identity binding** (`idh` checked against the logged-in user); optional IP-prefix binding; max redirects per qid; Cancel after purchase |
+| **Tampering with ticket position** | Editing `k` to jump ahead | Ticket is signed; the server re-checks `k`, `qid` and cohort membership against Redis at redeem |
+| **Draw harvesting** | Bots enqueue many times during the pre-queue, keep the best `k`, and sell it before T0 | `k` is **encrypted until T0** (commit-reveal). Identity-required rooms allow one draw per account. PoW cost on each attempt. |
+| **Forged or poisoned room state** | CDN cache poisoning, or a forged θ that triggers a redeem stampede | `/state` is a **mandatory Ed25519 JWS** verified by the SPA. Cache key is the path only. Server-side redeem re-check plus the redeem bucket, so a forged θ cannot cause over-admission anyway. |
+| **Replay / sharing** | Reusing an admission token or sharing a session cookie | Admission `exp` ≤ 120 s. **Single-use `jti` consumed server-side** at first use (anonymous on-sale rooms). **Identity binding** (`idh` checked against the logged-in user). Optional IP-prefix binding. Max redirects per qid. `Referrer-Policy: no-referrer` on the target. Cancel after purchase. **Limitation:** in anonymous rooms, a session cookie copied to another device stays valid for its session; only identity binding fully prevents this. |
 | **Queue skipping** | Going straight to the target URL | Server or edge connector (never JS-only for on-sales); every protected route is covered by triggers (verified with a route-coverage test) |
 | **Bots / scalping** | Mass enqueue, many identities | PoW (adaptive), Turnstile/CAPTCHA, identity required for hot rooms (KYC'd accounts if available), per-IP/ASN/datacenter rules, randomized pre-queue (removes timing advantage), abuse analytics |
 | **Sybil identities** | Farms of Tazkarti accounts | Out of TWR's scope but central: account-creation controls (phone/ID verification) in Tazkarti Auth. 🔶 policy decision. |
 | **DoS on the data plane** | Floods on enqueue or redeem | CDN/WAF in front; PoW gate before any Redis write; per-IP token buckets at the edge; enqueue is idempotent per identity; cells isolate rooms |
 | **Info disclosure** | PII in tokens | Only hashes (`idh`, `iph`), peppered with HMAC; no PII in Redis; archives in PostgreSQL protected by row-level access; logs scrubbed |
-| **Open redirect** | `t=` parameter abused | The target is a **signed target reference** created by the connector (or validated against an allowlist per room), never a raw URL (Queue-it uses `TargetUrlValidationRegex`) |
+| **Open redirect** | `t=` parameter abused | The target is a **signed target reference** created by the connector. It is carried in the ticket and the admission token, and **always re-checked against the room's allowlist at redeem**, never a raw URL. Queue-it uses `TargetUrlValidationRegex`. |
+| **Deep-link hijack** | A malicious app registers the custom scheme | Verified Android App Links and iOS Universal Links only |
 | **Elevation (admin)** | Unauthorized outflow change | SSO + MFA, RBAC, approval for destructive actions (optional two-person rule for "admit all"), full audit log |
 | **Clickjacking / XSS on the queue page** | Theme injection | Strict CSP; themes are sanitized templates (no arbitrary JS, unlike Queue-it's custom JS); `frame-ancestors 'none'` |
 | **Timing attacks** | MAC comparison | Constant-time comparisons everywhere (Queue-it's connectors do not use them, CONFIRMED-CODE) |
@@ -63,13 +66,17 @@ flowchart LR
 
 1. **Edge:** WAF, rate limits, IP reputation (CDN).
 2. **Access rules:** IP, CIDR, ASN, country, user agent, header → block, challenge or bypass (staff). Evaluated in the Front API from the config snapshot. Queue-it allows ≤100 such rules.
-3. **Proof-of-Work:**
-   - The client must find a nonce such that `SHA-256(challenge‖nonce)` has `d` leading zero bits. Default `d` takes about 0.5–2 s on a mid-range phone.
+3. **Proof-of-Work, as a cost and rate limiter, not a bot detector:**
+   - The PoW is **memory-hard** (scrypt or Argon2id with small parameters). With SHA-256 leading zeros, GPUs and ASICs get a 10³–10⁴× advantage over phones; a memory-hard function narrows that gap.
+   - The challenge is bound to the client's IP prefix. Default difficulty takes about 0.5–2 s on a mid-range phone.
    - `d` adapts to the IP or ASN reputation and to room pressure.
-   - It is stateless, single-use and expiring. Replay is prevented by `SET NX` on the challenge `nonce` with a TTL.
-4. **CAPTCHA/Turnstile:** per-room policy (off, always, or risk-based).
+   - It is stateless, single-use and expiring. Replay is prevented by `SET NX twr:{R}:pow:{nonce}` (on the room instance) with a TTL.
+   - Challenge parameters change per event, as Queue-it does (R4), so bots cannot replay pre-solved payloads.
+4. **CAPTCHA/Turnstile:** per-room policy (off, or **risk-based**).
+   - Never called on every enqueue at burst rate.
+   - The `siteverify` call has a 1 s timeout and a per-room fail policy (risk-score fallback).
 5. **Identity:**
-   - Optional or required Tazkarti login, giving one place per account (`SET NX twr:id:{R}:{idh}`).
+   - Optional or required Tazkarti login, giving one place per account (deterministic `qid = HMAC(roomSecret, R‖idh)` and `HSETNX twr:{R}:q:{qid}`).
    - Invite-only rooms use signed **enqueue tokens** issued by Tazkarti (e.g. for season-ticket holders). This is equivalent to Queue-it's QT1 but uses a JWS rather than AES-CBC + a plain SHA-256.
 6. **Behavioural analytics:** tickets per IP/ASN, fast re-entries, solve-time outliers, and redeem-without-poll patterns. The operator can block or bulk-cancel.
 

@@ -22,8 +22,8 @@ Format: each ADR has these sections:
 | ADR | Title | Status |
 |---|---|---|
 | [0001](ADR-0001-separate-data-and-control-plane.md) | Separate the data plane from the control plane | Proposed |
-| [0002](ADR-0002-rate-based-admission-threshold.md) | Rate-based admission via a monotonic admission threshold (+ optional concurrency cap) | Proposed |
-| [0003](ADR-0003-hot-state-redis-durable-postgres.md) | Redis Cluster for hot queue state; PostgreSQL as system of record | Proposed |
+| [0002](ADR-0002-rate-based-admission-threshold.md) | Rate-based admission: monotonic eligibility threshold + redeem token bucket (rev 2) | Proposed |
+| [0003](ADR-0003-hot-state-redis-durable-postgres.md) | Room-pinned Redis primaries for hot queue state; PostgreSQL as system of record (rev 2) | Proposed |
 | [0004](ADR-0004-data-plane-runtime.md) | Data-plane runtime: Fastify/TypeScript with a benchmark gate (Go fallback) | Proposed 🔶 |
 | [0005](ADR-0005-asymmetric-tokens.md) | Ed25519-signed tickets and admission tokens with key IDs; HMAC session cookie | Proposed |
 | [0006](ADR-0006-cdn-cacheable-status-polling.md) | CDN-cacheable room state + client-side eligibility instead of per-visitor polling | Proposed 🔶 (CDN choice) |

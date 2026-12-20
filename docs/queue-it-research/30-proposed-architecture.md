@@ -1,5 +1,7 @@
 # 30 — Proposed Architecture: Tazkarti Virtual Waiting Room ("TWR")
 
+> **Revision 2.** This revision includes the fixes from the independent architecture review (see [90-review-log](90-review-log.md)).
+>
 > **Status: PROPOSED, NOT APPROVED.** This is the first proposal for discussion. Decisions that need your input are marked **🔶 DECISION**. Each significant choice has an ADR in [adr/](adr/README.md).
 > Working name: **TWR** (Tazkarti Waiting Room). Rename freely.
 
@@ -33,6 +35,7 @@ It improves on Queue-it where the evidence shows weaknesses:
 1. Admission tokens use asymmetric signatures with key IDs, so the private key never leaves the issuing service and keys can be rotated.
 2. The queue page compares its own signed ticket with a CDN-cached room state, so 2M pollers put almost no load on the origin.
 3. Queue places can be bound to Tazkarti identities: one place per verified account.
+6. A redeem token bucket hard-caps admissions, so a jump in θ can never cause a stampede, and pre-queue draws stay encrypted until the sale starts (commit-reveal).
 4. Outflow can follow checkout health through closed-loop back-pressure.
 5. A single connector core is shared by all adapters, with a conformance test suite.
 
@@ -77,7 +80,7 @@ flowchart TB
   subgraph DP["TWR DATA PLANE (per region / cell)"]
     FA["Front API (stateless)<br/>enqueue · ticket · redeem · try-pass<br/>challenge · cancel"]
     FC["Flow Controller<br/>(leased single writer per room)"]
-    RS[("Redis Cluster<br/>hot queue state")]
+    RS[("Redis primaries (room-pinned,<br/>Multi-AZ) — hot queue state")]
     SNAP["Config snapshot cache<br/>(in-memory, versioned)"]
   end
 
@@ -104,7 +107,7 @@ flowchart TB
   FA --- SNAP
   FC --- SNAP
   PUB -- "versioned snapshots + notify" --> SNAP
-  PUB -- "connector config" --> MC
+  PUB -- "connector config (HTTP/ETag)" --> MC
   ADM <--> PG
   ADM --> PUB
   KMS -- "signing key (enc.)" --> FA
@@ -142,119 +145,182 @@ flowchart TB
   2. NGINX/OpenResty or gateway plugin (🔶 depends on the Tazkarti edge).
   3. Cloudflare Worker / CloudFront Function (phase 2, if a CDN is adopted).
 - **Why:** Queue-it's ports drifted apart and picked up bugs (doc 10 §8). One core plus a **conformance test-vector suite** prevents that.
-- **Config:** pulled from `GET /v1/integrations/{integrationId}/config` (ETag, 30 s poll, last-known-good kept on disk or in memory, signed snapshot). Optional push through Redis pub/sub for immediate invalidation.
+- **Config:** pulled from `GET /v1/integrations/{integrationId}/config` (ETag, 30 s poll, last-known-good kept on disk or in memory, signed snapshot). Optional SSE notification from the publisher over HTTP. Connectors never get Redis access. A baked bootstrap config ships in each build.
 
 ### 3.2 Front API (`twr-front`) — data plane
 A stateless HTTP service. Endpoints (full contracts in doc 40):
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /v1/rooms/{roomId}/challenge` | Issue a Proof-of-Work challenge (stateless, signed) |
-| `POST /v1/rooms/{roomId}/enqueue` | Verify the challenge, CAPTCHA and identity; dedupe; assign a sort key; return a **signed queue ticket** |
-| `GET  /v1/rooms/{roomId}/state` | Room snapshot (phase, admission threshold, rates, counts); **CDN-cached for 1 s** |
-| `GET  /v1/rooms/{roomId}/tickets/{qid}` | Exact position (rate-limited, optional; for precise "users ahead") |
-| `POST /v1/rooms/{roomId}/redeem` | Exchange an eligible ticket for an **admission token** (Ed25519); enforce validity window and max redirects |
-| `POST /v1/rooms/{roomId}/try-pass` | Server-to-server for safety-net rooms: count inflow, then pass with a token or tell the caller to queue |
-| `POST /v1/rooms/{roomId}/tickets/{qid}/cancel` | Leave the queue, or Cancel action after purchase |
+| `POST /v1/rooms/{roomId}/challenge` | Issue a Proof-of-Work challenge: stateless, signed, bound to an IP prefix |
+| `POST /v1/rooms/{roomId}/enqueue` | Verify the challenge, risk-based CAPTCHA and identity. Then, in **one atomic Lua call on the room's Redis**, check the phase, dedupe, assign the sort key `k`, and create the item. Returns a **signed queue ticket** (in pre-queue, `k` is encrypted until T0). |
+| `GET  /v1/rooms/{roomId}/state` | Signed room snapshot (phase, θ, rates, counts, `pollAfterSec`, and the T0 reveal key once T0 has passed). **CDN-cached for 1 s, cache key = path only.** |
+| `GET  /v1/rooms/{roomId}/tickets/{qid}` | Exact position. Rate-limited, optional. |
+| `POST /v1/rooms/{roomId}/redeem` | One atomic Lua call. Checks eligibility (`k ≤ θ`, cohort membership), validity window, status, redirect limit, and takes a **redeem token** from the room's bucket (hard rate cap). Returns an **admission token** (Ed25519). |
+| `POST /v1/admissions/{jti}/consume` | Connector, first use only. Single-use enforcement of an admission token (anti-sharing) at roughly the outflow rate. Optional per room. |
+| `POST /v1/rooms/{roomId}/try-pass` | Server-to-server, for safety-net rooms in the dormant state |
+| `POST /v1/rooms/{roomId}/tickets/{qid}/cancel` | Leave the queue, or the Cancel action after purchase |
 | `GET  /.well-known/twr-jwks.json` | Public keys (also served by the control plane) |
 
-Each request does at most **one Redis round trip** (a Lua script, or a pipeline to one slot). Room configuration is read from the in-memory snapshot.
+- Each request makes at most **one Redis round trip**. This is possible because **all keys of a room live on the same Redis primary** (ADR-0003 rev 2): the room is pinned to a non-cluster Redis instance, so multi-key Lua scripts are legal and atomic.
+- Room configuration is read from the in-memory snapshot.
+- Analytics events go to a separate, best-effort Redis Stream instance (asynchronous, never awaited).
 
 ### 3.3 Flow Controller (`twr-controller`) — data plane
-- **One logical writer per room**, held by a **lease** (Redis `SET NX PX` with a fencing token; ADR-0009). Many controller replicas spread rooms among themselves through consistent hashing and leases.
-- **Each tick** (default **1 s**; configurable from 250 ms to 5 s):
-  1. Read the room config snapshot and runtime counters.
-  2. Run the phase transitions from the schedule: Idle → PreQueue → Queue (**freeze and randomize the cohort**) → PostQueue. Apply pause, resume and end.
-  3. Compute the **admission budget** for this tick: `outflowPerMin/60 × Δt`, plus a bounded **no-show compensation**, limited by an optional **max-active-sessions cap**. In dynamic mode, apply an **AIMD factor** driven by checkout health (§6.4).
-  4. Advance the **admission threshold** monotonically. Append `(t, threshold)` to the threshold log, which is used to enforce the validity window.
-  5. Safety-net rooms: compare the inflow rate (sharded per-second counters) with the threshold; activate or deactivate.
-  6. Publish the room state (Redis key plus pub/sub to Front API caches) and emit metrics.
-- **Why a single writer:** admission must be monotonic and auditable. With a leased single writer there are no distributed counters to reconcile, and failover takes about one lease TTL (~3 s), during which admission just pauses briefly. That is safe.
+**One logical writer per room**, held by a **fenced lease** (ADR-0009):
+- The lease is `SET NX PX` on the room's Redis, acknowledged by `WAIT 1`.
+- The epoch comes from a PostgreSQL sequence.
+- Every θ write is a Lua compare-and-set that checks the epoch.
+- Many controller replicas spread rooms among themselves.
 
-### 3.4 Redis Cluster — data plane state
-The hot state is: room runtime state, per-visitor queue items, identity dedupe keys, the pre-queue sorted set, inflow counters, the threshold log, and the event streams. Key design and slot (hash-tag) strategy are in doc 40 §1. **Persistence:** AOF everysec plus replicas. The authoritative ordering is also *carried in the signed ticket*, which makes the system robust to a small amount of Redis data loss (ADR-0003).
+Queue-it's equivalent (R4) is a load-balanced pool of flow managers where "one of them" decides through a shared row. Our lease makes that decider explicit.
+
+**Each tick** (default **1 s**, configurable from 250 ms to 5 s):
+1. Read the config snapshot and runtime counters. Time comes from `redis.call('TIME')`, not from the node clocks.
+2. Phase transitions from the schedule:
+   - Idle → PreQueue → Queue. At T0 the Lua script sets `phase=queue` atomically with the freeze. From that moment the enqueue Lua can only issue FIFO keys, and the room's **reveal key** is published.
+   - → PostQueue.
+   - Pause, resume and end. Pause/resume is recorded so that validity windows stretch across pauses (§4.4).
+3. Compute the **eligibility advance**. This is the equivalent of Queue-it's "open window", where their flow managers release the next ~10 s of consecutive numbers (R4). Inputs:
+   - the base rate: `outflowPerMin/60 × Δt`;
+   - plus no-show compensation (§4.5);
+   - in dynamic mode, scaled by an AIMD factor from checkout health (§6.4).
+4. **Refill the redeem bucket** with `outflowPerMin/60 × Δt` tokens, with a burst capacity of about 10 s. The **bucket**, not θ, is what hard-caps admissions per second.
+5. Advance θ monotonically (CAS) and append `(t, θ)` to the thetalog. Checkpoint `{θ, seqHWM, cohortN, epoch}` to PostgreSQL **every 1 s** (DR floor).
+6. Safety-net rooms: aggregate the per-pod inflow counts, which pods flush every second to a room hash. Then activate or deactivate, with hysteresis.
+7. Publish the signed room state (Redis key plus pub/sub to Front API caches) and emit metrics.
+
+### 3.4 Redis — data plane state (rev 2: room-pinned instances, not one big cluster)
+- **Topology:**
+  - A **pool of independent managed Redis primaries** (Multi-AZ, with a replica).
+  - The control plane **assigns each room to one instance** (`room.redis_instance`).
+  - Rooms are small (2M visitors ≈ 1–2 GB), so a mega on-sale gets a **dedicated instance**. Smaller rooms share.
+  - Analytics streams go to a separate instance, so they never compete with admission.
+- **Why not Redis Cluster** (review finding #1):
+  - Enqueue and redeem must atomically touch room keys *and* visitor keys. In Redis Cluster that is a CROSSSLOT error unless everything carries the room hash tag, and that puts the room on one slot anyway.
+  - Pinning gives the same per-room ceiling with simpler operations and no cross-slot traps.
+- **Per-room ceiling:** one primary handles about 80–150k simple ops/s, which is about **25–40k enqueue Lua calls/s** [to be validated by the Phase 0 benchmark]. Pre-queue arrivals are not time-critical (order is random), so clients that get `429 + Retry-After` lose nothing. After T0, FIFO arrivals beyond the ceiling are shaped by the CDN or WAF and by client retries.
+- **Durability:**
+  - AOF everysec plus an async replica.
+  - θ, the lease and checkpoint writes use `WAIT 1`.
+  - Per-visitor waiting state can be **recovered from signed tickets**.
+  - Redeemed and cancelled qids are persisted to PostgreSQL at roughly the outflow rate.
+
+  See §4.8 and doc 60 for what is and isn't lost on failover.
 
 ### 3.5 Queue page (static SPA on the CDN)
-- Arabic/English with RTL, themeable, light (< 50 KB).
-- Stores the signed ticket in a first-party cookie on the queue domain (`HttpOnly` is not possible because the JS needs to read it; see doc 50) **and** in localStorage, which gives redundancy as Queue-it does.
-- Polls `/state` every 5–15 s with jitter (adaptive: faster near the front). When the turn comes, it calls `/redeem` and navigates to `target?twr_token=…`.
-- Shows position or "users ahead" (exact or estimated; doc 40 §3.4), ETA (from the threshold rate), progress, and a notify-me option (phase 3: SMS/push through Tazkarti's notification service).
+- Arabic/English with RTL, themeable, light (< 50 KB). Strict CSP.
+- Stores the signed ticket in a cookie on the queue domain **and** in localStorage, for redundancy as Queue-it does. It also keeps a **"token already issued" fallback**: if the admission token is lost (e.g. a login redirect drops the query string), the page can call `/redeem` again within the redirect limit.
+- **Verifies the signature on `/state`** (pinned public key) before acting on θ.
+- Polls at the **server-directed interval `pollAfterSec`**, as Queue-it does (R4). The client uses `min(pollAfterSec, ETA/2, validity/3)`, adds jitter, and keeps the last good state on errors. The control plane rejects room configs where `queueNumberValidity < maxPollInterval + CDN TTL + margin`.
+- When eligible, it waits a random 0–3 s, then calls `/redeem` (honouring `425 Retry-After`), then navigates to `target?twr_token=…`.
+- Shows position or "users ahead" (exact or estimated, doc 40 §3.4), ETA, progress, and notify-me (phase 3).
 
 ### 3.6 Admin API & UI (`twr-admin`, NestJS) — control plane
 - CRUD for rooms, integrations, triggers, themes, access rules and invite lists.
-- Live operations: pause, resume, end, change outflow, set dynamic mode, emergency "admit all" or "block all".
-- RBAC (operator, admin, viewer); **audit log** for every change; integration with Tazkarti SSO.
-- Publishes **versioned, immutable config snapshots** through the Config Publisher.
-- Consumes domain events from RabbitMQ: `event.soldout` ends the room (if the policy says so); `order.completed` triggers a ticket cancel (frees the session); `checkout.health` feeds the controller.
+- Live operations: pause, resume, end, change outflow, dynamic mode, broadcast messages.
+  - **"Admit all" is a connector-config switch** (room disabled, so the connector passes visitors with `rt=disabled`). It is not θ=∞, which would cause a redeem stampede.
+  - "Block new" stops enqueue.
+- RBAC; audit log for every change; Tazkarti SSO with MFA; optional two-person approval for destructive actions.
+- Publishes **versioned, immutable, signed config snapshots** through the Config Publisher.
+- Consumes domain events from RabbitMQ (§6.3).
 
 ### 3.7 Config Publisher — control plane
-- Builds snapshots: `RoomConfigSnapshot` for the data plane and `IntegrationConfigSnapshot` for connectors. Both are versioned, content-hashed and **Ed25519-signed**.
-- Stores them in PostgreSQL. Writes the current pointer to Redis and to object storage or CDN (for connectors). Notifies through Redis pub/sub.
-- The data plane keeps the **last-known-good snapshot**. A control-plane outage changes nothing for running rooms.
+- Builds snapshots for the data plane (`RoomConfigSnapshot`) and for connectors (`IntegrationConfigSnapshot`). Both are versioned, content-hashed and **Ed25519-signed**.
+- **Data plane delivery:** written to Redis plus pub/sub.
+- **Connector delivery:** over **HTTP only** (ETag pull plus optional SSE notify from the publisher). Connectors, which run on semi-trusted app hosts, never get Redis access.
+- Each connector ships a **baked bootstrap config** in its build artefact. It is used until the first successful fetch, so "never had config" never happens.
+- Last-known-good is kept everywhere, and rollback is by version.
 
 ### 3.8 Key service
-- Ed25519 signing keys for admission tokens, tickets and snapshots, each with a `kid`. Keys are stored in KMS or Vault and fetched encrypted by the Front API at boot. Rotation is overlapping: publish the new public key, wait one TTL, then switch signing.
-- HMAC keys for connector session cookies are per integration, with a `kid`, distributed to the connector over its config channel or a secret store.
+- Ed25519 signing keys for: tickets, admission tokens, room state, snapshots and challenges. Each has a separate purpose and a `kid`.
+- Per-room **reveal keys** (AES-256-GCM) encrypt the pre-queue sort keys until T0.
+- Keys live in KMS or Vault and are loaded at boot. Rotation overlaps (publish the next key at least 24 h ahead).
+- HMAC keys for connector session cookies are per integration, carry a `kid`, and are distributed through the connector's secret store.
 
 ### 3.9 Analytics pipeline — control plane
-- The Front API and Controller append events (enqueued, redeemed, rejected, cancelled, tick) to **Redis Streams**: sharded, capped and asynchronous. They never block on analytics.
-- The ingester (Node) batches them into **ClickHouse** (🔶 alternatives in §7.6) for per-second and per-minute stats, and archives queue items to PostgreSQL after a room ends (for disputes and audit).
-- Real-time dashboard numbers come straight from the controller's tick metrics (Redis) for the live view, and from ClickHouse for history.
+- The Front API and the controller emit events (enqueued, redeemed, rejected, cancelled, tick) to a **separate Redis Streams instance**. Emission is fire-and-forget and is dropped under pressure. Admission never depends on it.
+- The ingester batches events into **PostgreSQL per-minute aggregates (MVP)**, with ClickHouse later (🔶 ADR-0011).
+- **Redeemed, cancelled and completed qids** use a reliable path instead: written by the Front API's outbox, at roughly the outflow rate, to PostgreSQL. They are needed for DR and disputes.
 
 ---
 
-## 4. Ordering, positions and admission — the core algorithm
+## 4. Ordering, positions and admission — the core algorithm (rev 2)
 
-### 4.1 One sort key per visitor per room
+### 4.1 One sort key per visitor per room, assigned atomically with the phase check
 
-| Arrival | Sort key | Notes |
+| Arrival | Sort key `k` (stored as a 64-bit integer) | Notes |
 |---|---|---|
-| During **PreQueue** | `k = random 53-bit float in [0,1)` (CSPRNG, server-side) | Order inside the cohort is uniformly random. Arriving early does not matter, so bots gain nothing from timing. |
-| After **start** (Queue phase) | `k = 1 + seq`, where `seq` is a FIFO integer from a range-leased counter | Strict FIFO after start, always behind the whole cohort |
+| During **PreQueue** | `k = random integer in [0, 2^53)` (CSPRNG in the Front API, passed into Lua) | Order within the cohort is uniformly random. The key is stored in the item and in the cohort ZSET (on the same instance). The ticket carries `k` **encrypted** under the room's reveal key (commit-reveal), so nobody, bots included, can see or sell their draw before T0 (ADR-0007). |
+| After **start** | `k = 2^53 + INCR(seq)`, a **dense** counter with no leasing | Strict FIFO after start, always behind the entire cohort |
 
-The sort key goes into the **signed ticket**, so the client knows its own key and cannot change it.
+- The enqueue Lua reads `phase` **inside the same atomic call** that assigns `k` (review finding #2). A pod with a stale cached phase therefore cannot issue a cohort key after T0.
+- Redeem also rejects any ticket whose item is not in the cohort ZSET but has `k < 2^53`.
+- **Idempotency:**
+  - For identified visitors, `qid = HMAC(roomSecret, rid‖idh)` and the dedupe key equals the item key (`HSETNX`), so retries return the same ticket.
+  - For anonymous visitors, a client-generated idempotency key is bound to the PoW challenge.
 
-### 4.2 Admission threshold
+### 4.2 Admission threshold θ and the redeem bucket
+- θ increases monotonically in the same integer key space. A ticket is **eligible** when `k ≤ θ`.
+  - **Cohort part:** to make `n` more visitors eligible, the controller sets `θ = ZRANGE cohort (admittedCohort+n−1) (admittedCohort+n−1) WITHSCORES` (index mode), an O(log N) operation.
+  - **FIFO part:** `θ = 2^53 + admittedSeq`.
+- **Eligibility is not admission.** Admission also requires a **redeem token** from the room's bucket, which the controller refills at the target rate. So even if θ jumps (resume after a pause, catch-up, slow pollers redeeming together), **actual admissions per second stay capped**. Excess redeemers get `425 Retry-After` with jitter (review finding #5).
+- θ is published in the signed `/state` document. Every client checks its own eligibility locally, so per-visitor polling never reaches the origin.
 
-The controller keeps a single monotonically increasing **admission threshold** `θ` per room, in the same key space. A ticket is **eligible** when `k ≤ θ`.
-- **Cohort part (θ < 1):** at T0 the controller freezes the cohort ZSET (all keys). To admit the next `n` visitors it sets `θ = key at rank (admittedCount + n)` using `ZRANGE … BYINDEX`, an O(log N) lookup.
-- **FIFO part (θ ≥ 1):** `θ = 1 + admittedSeq`. Pure arithmetic, no lookups.
-- `θ` is published in `/state` (CDN-cached), so **every client checks its own eligibility locally**. No per-visitor polling reaches the origin.
-
-### 4.3 Why this design (vs. Queue-it's probable per-visitor position lookup)
-
-- **Polling:** status polling becomes a cacheable broadcast of a few hundred bytes per room per second. Load on the origin no longer grows with the number of waiters.
-- **No batch shuffle at T0:** no visitor records need rewriting at T0. The randomization *is* the random key assigned at entry; T0 only freezes the set.
+### 4.3 Why this design
+- **Status polling** becomes a cacheable broadcast. Queue-it uses a per-Queue-ID status API (CONFIRMED-DOC, R4), so its origin load grows with the number of waiters. Ours does not.
+- **No batch rewrite at T0.** Queue-it assigns consecutive numbers at T0 (CONFIRMED-DOC, R4 #7). We only flip the phase and publish the reveal key.
 - **"Users ahead":**
-  - FIFO tickets: exact, computed as `(k−1) − admittedSeq + cohortRemaining`.
-  - Cohort tickets: estimated as `k × N − admittedCohort`. With N = 2M, the error is about ±0.1% (√N ≈ 1.4k), well within the "about 412,000 ahead" display precision. An exact rank is available from `/tickets/{qid}` (rate-limited) when needed.
-- **Fairness is auditable:** the ZSET snapshot at T0 plus the threshold log fully determine admission order.
+  - FIFO tickets: exact.
+  - Cohort tickets: estimated as `(k / 2^53) × cohortN − admittedCohort`. The standard error is about √N ≈ 1.4k at N = 2M, i.e. ±0.07%. The exact rank is available from `/tickets/{qid}` (rate-limited).
+- **Auditable fairness:** the frozen cohort plus the thetalog fully determine eligibility order.
 
-### 4.4 Redemption and validity
+### 4.4 Redemption and validity (one Lua call on the room's instance)
+1. Verify the ticket signature and room (in the Front API, no I/O).
+2. The Lua script, using `redis.call('TIME')`:
+   - checks `phase ∉ {paused, ended}`;
+   - checks that the item exists and is consistent with its ticket (`k`, and cohort membership if `k < 2^53`);
+   - checks `k ≤ θ`;
+   - finds `t_eligible` from the thetalog;
+   - computes the validity clock as `now − max(t_eligible, lastResumeAt)` and rejects with `410 ELIGIBILITY_EXPIRED` once it exceeds `queueNumberValidity`;
+   - checks status (not cancelled, blocked or completed);
+   - checks `redirects < maxRedirects`;
+   - **takes one token from the redeem bucket**, or returns `425 + Retry-After`;
+   - increments `redirects` and `redeemed`;
+   - records a `jti`.
+3. The Front API returns an **admission token**: Ed25519, about 250 B, claims `kid, rid, qid, jti, tgt (signed target from the ticket, re-checked against the room's target allowlist), sub?/idh?, iat, exp (≤ 120 s), sv, sm, rt`. It also writes the qid to the PostgreSQL outbox (redeemed).
+4. The browser goes to `target?twr_token=…` with `Referrer-Policy: no-referrer`. The connector then:
+   - verifies the token;
+   - **optionally consumes the `jti`** (`/admissions/{jti}/consume`, a `SET NX`; on by default for anonymous on-sale rooms);
+   - checks `idh` against the logged-in user if the room requires it;
+   - strips the token and sets the **session cookie**.
 
-1. The client sees `k ≤ θ` and calls `/redeem` with its ticket.
-2. The Front API verifies the ticket signature and room, then runs one Lua script on the room's slot that:
-   - re-checks `k ≤ θ` against Redis;
-   - finds `t_eligible` from the threshold log (the first tick where θ ≥ k) and rejects with `EXPIRED` if `now − t_eligible > queueNumberValidity`;
-   - checks that the item status is not cancelled or blocked;
-   - increments `redirectCount` (≤ `maxRedirectsPerQueueId`);
-   - increments the room's `redeemed` counter (for no-show compensation and the concurrency cap).
-3. It returns an **admission token**: Ed25519, ~250 B, carrying `kid, rid, qid, sub?(identity hash), iat, exp (short: 2–5 min to reach the target), sv (session validity), sm (fixed|sliding), rt (queue|safetynet|bypass|…), ipb?`.
-4. The browser goes to `target?twr_token=…`. The connector verifies the token, strips it (302 to a clean URL), and sets the **session cookie**.
-
-### 4.5 No-show compensation (Queue-it "old queue numbers")
-- Problem: if 30% of eligible visitors never redeem, the effective outflow is only 70% of the target.
-- Controller: `deficit = targetAdmittedInWindow − redeemedInWindow`. The budget is increased by `min(deficit × α, outflow × β)` with `α = 0.5`, `β = 0.5` (tunable). It is **bounded** so that a late burst of redeems cannot exceed `(1+β) × outflow`.
-- It is optional per room, and off for rooms protecting fragile back ends.
+### 4.5 No-show compensation (Queue-it's "old queue numbers")
+- Queue-it widens its open window up to about 2× when no-shows made the previous minute under-deliver (CONFIRMED-DOC, R4).
+- Ours: `deficit = target(window) − redeemed(window) − outstandingEligible(window)`, where *outstandingEligible* are tickets that are eligible, not yet redeemed, and still inside the validity window. **θ** advances by an extra `min(deficit × α, outflow × β)`, with α = 0.5, β ≤ 1.0 (default 0.5).
+- The **redeem bucket remains the hard cap**, so compensation can never push admissions above target. It only makes sure enough people are *eligible* to use the budget.
+- Included in Phase 1 (needed for N5).
 
 ### 4.6 Optional concurrency cap
-- `activeSessions ≈ redeemed − cancelled − expired(sessionValidity)`. The controller does not advance θ while `activeSessions ≥ cap`.
-- Use this for checkout flows where the real constraint is concurrent seat locks. It works best when the booking service sends `order.completed` or abandon events.
+- Allowed **only** with **fixed** session validity (active = redeems in the last `sv` minutes, counted server-side), **or** when the booking service reports active seat locks or checkouts over RabbitMQ.
+- With sliding sessions the server cannot observe expiry, so the cap is disabled (review finding #11).
 
 ### 4.7 Safety-net (visible at peak)
-- For a room in **safety-net mode**, the connector calls `try-pass` for visitors who have no session (server-to-server, ~1 Redis round trip; timeout 300–800 ms; 🔶 fail policy).
-- The Front API increments a per-second inflow counter, sharded into 16 keys. If the room is dormant and the rate is below the threshold, it returns `PASS` with an admission token (`rt=safetynet`). Otherwise it returns `QUEUE`.
-- The controller activates the room when `inflow/min > activationThreshold` and deactivates it when the queue is empty and inflow stays below `deactivationThreshold` for X minutes (hysteresis). Queue-it documents the "goes dormant when empty" behaviour; the hysteresis is our addition.
+- When a room is **dormant**, the connector calls `try-pass` for visitors without a session (server-to-server, timeout 300–800 ms).
+  - The Front API counts inflow **in memory per pod**; pods flush every 1 s to the room hash.
+  - It returns `PASS` with an admission token (`rt=safetynet`) while dormant, otherwise `QUEUE`.
+- The controller activates the room when inflow per minute exceeds the activation threshold, and deactivates it when the queue is empty and inflow stays below the deactivation threshold for X minutes.
+- **This is the only path allowed to fail open:** on a timeout the connector issues a 3-minute session with `rt=timeout`, which is Queue-it v5 parity.
+
+### 4.8 Fail policy (rev 2, review finding #7)
+
+| Situation | Policy |
+|---|---|
+| Room **active** (queueing) or scheduled, and the data plane is unavailable | **Always fail closed.** The queue page shows the last good state or a static "high demand, keep this page open" message from the CDN. Tickets are kept. **No early releases**, matching Queue-it's "wait more" (R4). |
+| Safety-net room **dormant**, `try-pass` times out | Fail open (configurable): a short `timeout` session |
+| Connector cannot refresh config | Last-known-good config, or the baked bootstrap config |
+| JWKS unavailable at the connector | Cached JWKS plus a pinned fallback key set; tokens already verified keep their sessions |
+| `jti` consume endpoint unavailable | Per room: closed (strict on-sale) or open (log and continue) |
 
 ---
 
@@ -269,49 +335,55 @@ sequenceDiagram
   participant C as Connector (Tazkarti app)
   participant CDN as CDN
   participant F as Front API
-  participant R as Redis
+  participant R as Room Redis (pinned)
   participant FC as Flow Controller
   B->>C: GET /events/123/book
   C->>C: trigger match → Queue action (room R1); no session/token
   C-->>B: 302 https://queue.tazkarti.com/r/R1?t=<signed target ref>
   B->>CDN: GET queue page SPA (cached)
-  B->>F: POST /challenge → PoW (+ Turnstile if enabled)
-  B->>F: POST /enqueue {pow, captcha?, tazkartiJWT?}
-  F->>R: Lua: dedupe(identity) · assign k (random if PreQueue / leased seq) · create item · XADD event
-  F-->>B: ticket = Ed25519{rid,qid,k,iat,idh,…} (+cookie)
-  loop every 5–15 s (jittered)
-    B->>CDN: GET /rooms/R1/state (TTL 1s)
+  B->>F: POST /challenge → PoW (+ CAPTCHA only if risk-based policy says so)
+  B->>F: POST /enqueue {pow, tazkartiJWT?, target}
+  F->>R: Lua (atomic): read phase · dedupe · k = rand (pre) or 2^53+INCR seq · HSET item · ZADD cohort (pre)
+  F-->>B: ticket = Ed25519{rid,qid,enc(k) or k,tgt,iat,idh?}
+  loop at pollAfterSec (jittered)
+    B->>CDN: GET /rooms/R1/state (TTL 1s, path-only cache key)
     CDN->>F: (miss ≈1/s/PoP)
-    F-->>CDN: {phase, θ, outflow, N, admitted, eta params, v}
+    F-->>CDN: signed {phase, θ, revealKey?, rates, counts, pollAfterSec, v}
     CDN-->>B: state
-    B->>B: eligible? k ≤ θ ; usersAhead, ETA (local)
+    B->>B: verify sig; decrypt k at T0; eligible? k ≤ θ ; usersAhead, ETA
   end
-  FC->>R: each tick: advance θ, log (t,θ)
-  B->>F: POST /redeem {ticket}
-  F->>R: Lua: check θ, validity window, redirects, status → mark redeemed
-  F-->>B: {redirectUrl: target?twr_token=<Ed25519 admission token>}
+  FC->>R: each tick: refill redeem bucket · CAS θ · thetalog · checkpoint→PG
+  B->>F: POST /redeem {ticket} (after 0–3 s jitter)
+  F->>R: Lua: phase, item/cohort check, k ≤ θ, validity, status, redirects, take bucket token
+  alt bucket empty
+    F-->>B: 425 Retry-After
+  else ok
+    F-->>B: {redirectUrl: tgt?twr_token=<Ed25519 admission token, exp ≤120s>}
+  end
   B->>C: GET /events/123/book?twr_token=…
-  C->>C: verify sig (cached JWKS), rid, exp, [idh vs logged-in user]
+  C->>C: verify sig (cached JWKS), rid, exp, tgt, [idh vs logged-in user]
+  C->>F: (optional) POST /admissions/{jti}/consume (once)
   C-->>B: 302 clean URL + Set-Cookie twr_s_R1 (HMAC, validity)
   B->>C: GET /events/123/book (cookie) → PASS to booking service
 ```
 
-### 5.2 Pre-queue → T0 randomization
+### 5.2 Pre-queue → T0
 
 ```mermaid
 sequenceDiagram
   autonumber
   participant B as Visitors (pre-queue)
   participant F as Front API
-  participant R as Redis
+  participant R as Room Redis
   participant FC as Flow Controller
   B->>F: enqueue during PreQueue
-  F->>R: ZADD R1:cohort k=rand() qid ; INCR cohort count
-  F-->>B: ticket{k (random), phase=pre}
-  Note over B: countdown; no position shown (Queue-it parity) or "you're in the draw"
-  FC->>R: T0 reached → SET R1:phase=Queue, R1:cohortFrozen=1, N=ZCARD
-  FC->>R: tick: θ = ZRANGE R1:cohort (admitted+n) BYINDEX → key
-  Note over F,R: arrivals after T0 get k = 1+seq (FIFO, behind cohort)
+  F->>R: Lua: phase==pre ✓ → ZADD cohort k=rand qid ; HSET item
+  F-->>B: ticket{enc_k (AES-GCM under room reveal key), ph=pre}
+  Note over B: countdown; "you're in — order is drawn at sale start"
+  FC->>R: T0: Lua sets phase=queue (atomic freeze), N=ZCARD; publish revealKey in /state
+  B->>B: decrypt own k with revealKey → usersAhead estimate
+  FC->>R: ticks: θ = cohort key at index (admitted+n−1); bucket refill
+  Note over F,R: post-T0 arrivals: same Lua sees phase=queue → k = 2^53+INCR seq (behind cohort)
 ```
 
 ### 5.3 Purchase completion → Cancel (free the session)
@@ -320,32 +392,32 @@ sequenceDiagram
 sequenceDiagram
   participant BK as Booking service
   participant MQ as RabbitMQ
-  participant ADM as TWR admin/integration worker
+  participant ADM as TWR integration worker
   participant F as Front API
-  participant R as Redis
+  participant R as Room Redis
   BK->>MQ: order.completed {userId, eventId, twrQid?}
   MQ->>ADM: consume (idempotent by orderId)
   ADM->>F: internal cancel(qid) or (rid, identity)
-  F->>R: status=completed; activeSessions--
-  Note over BK: Alternatively the connector's Cancel action on the<br/>"order confirmed" URL deletes the session cookie (Queue-it parity)
+  F->>R: status=completed (+ outbox → PG)
+  Note over BK: Alternatively, the connector's Cancel action on the<br/>"order confirmed" URL deletes the session cookie (Queue-it parity)
 ```
 
-### 5.4 Safety-net try-pass with fail-open
+### 5.4 Safety-net try-pass (the only fail-open path)
 
 ```mermaid
 sequenceDiagram
   participant C as Connector
   participant F as Front API
-  participant R as Redis
-  C->>F: POST /try-pass {rid, ip, ua} (timeout 500 ms)
-  alt room dormant and inflow < threshold
-    F->>R: INCR inflow shard
+  participant R as Room Redis
+  C->>F: POST /try-pass {rid, ipHash, ua} (timeout 500 ms)
+  alt room dormant
+    F->>F: count inflow in memory (flushed to R each second)
     F-->>C: PASS + admission token (rt=safetynet)
     C->>C: set session cookie → pass
   else room active
     F-->>C: QUEUE → connector 302 to queue
   else timeout / 5xx
-    C->>C: room policy: fail-open → short "timeout" session (3 min, rt=timeout)<br/>fail-closed → show static "busy" page
+    C->>C: policy fail-open → 3-min session rt=timeout (or fail-closed busy page)
   end
 ```
 
@@ -406,11 +478,12 @@ TWR emits (for Tazkarti analytics and notifications): `twr.room.phase_changed`, 
 
 > The question asked first is *what the component needs*. The answer is *which technology* only after that. Existing Tazkarti technologies are kept unless there is a strong reason not to.
 
-### 7.1 Hot queue state store → **Redis Cluster** (ADR-0003)
+### 7.1 Hot queue state store → **room-pinned Redis primaries** (ADR-0003 rev 2)
 
 | Option | Fit | Trade-offs |
 |---|---|---|
-| **Redis Cluster** (or Valkey) ✅ | Sub-ms latency; atomic Lua; sorted sets for the cohort; streams; the team knows it | In-memory, so durability needs AOF and replicas; failover can lose about 1 s of writes (mitigated by signed tickets); cluster hash-tag design matters |
+| **Redis/Valkey, one managed Multi-AZ primary per room (pool of instances)** ✅ | Sub-ms latency; multi-key atomic Lua (no CROSSSLOT); sorted sets for the cohort; the team knows it | In-memory. Replication is asynchronous, so failover can lose recent writes; mitigated by `WAIT 1` on control writes, signed tickets and a PostgreSQL outbox. Per-room ceiling is one primary (~25–40k enqueue/s, to be benchmarked). |
+| Redis Cluster | Scales out total throughput | Room-atomic scripts force a single slot per room anyway; CROSSSLOT traps; more operations. Revisit only for many simultaneous mega rooms. |
 | DynamoDB (Queue-it's choice) | Managed, durable, effectively unlimited scale | AWS lock-in; hot-partition limits (~1k WCU per partition) force sharding or range leasing; ~5–10 ms latency; no sorted-set primitive; cost at burst |
 | PostgreSQL | Durable, transactional, known | A 50k/s single-row-counter write burst is a bad fit (hot row, WAL, vacuum); possible with heavy sharding and batching but operationally risky |
 | ScyllaDB/Cassandra | Massive write throughput, durable | New operational skill set; no atomic counters with good semantics; overkill |
@@ -479,8 +552,8 @@ Cloudflare offers Workers, Turnstile, cheap egress and strong DDoS protection. C
 ### 7.10 Bot defence (ADR-0014)
 Layered:
 1. CDN/WAF rate limits and reputation.
-2. **In-house PoW** (adaptive difficulty) before enqueue.
-3. **Cloudflare Turnstile** (privacy-friendly; 🔶 vs reCAPTCHA/hCaptcha) for high-risk rooms.
+2. **In-house PoW**, used as a cost and rate limiter rather than a bot detector. It is memory-hard (scrypt or Argon2id, small parameters) so GPUs gain little, has adaptive difficulty, and is bound to an IP prefix.
+3. **Cloudflare Turnstile** (privacy-friendly; 🔶 vs reCAPTCHA/hCaptcha), **risk-based only**. It is never called on every enqueue: it has an explicit timeout and fail policy, and it is included in the benchmark.
 4. **Identity binding** (one place per account), the strongest layer.
 5. IP/ASN/user-agent access rules.
 6. Abuse analytics (many tickets per IP or ASN; fast re-entries).
@@ -494,9 +567,11 @@ Layered:
 | Area | Queue-it (evidence) | TWR | Reason |
 |---|---|---|---|
 | Token crypto | Shared HMAC secret, no `kid`, non-constant-time compare (CONFIRMED-CODE) | Ed25519 + `kid`, constant-time, short `exp` | Least privilege; rotation |
-| Status polling | Per-visitor status calls (THIRD-PARTY observation) | Broadcast threshold via CDN; client-side eligibility | Origin load independent of waiters |
-| Pre-queue shuffle | Batch randomization at T0 (INFERRED) | Random key at entry; freeze at T0 | No T0 batch job; O(1) per visitor |
-| Anti-sharing | Server-side "Verify Action" (fails closed) | Identity hash in the token, checked locally by the connector | No extra hot-path calls |
+| Status polling | Per-visitor status API with a server-directed interval of 30 s to 5 min (CONFIRMED-DOC, R4) | A broadcast threshold through the CDN, client-side eligibility checks, and the same server-directed interval | Origin load no longer depends on the number of waiters |
+| Flow control | Load-balanced flow-manager pool; shared row (one decides) or SNS broadcast; ~10 s open window (CONFIRMED-DOC, R4) | A fenced single writer per room; 1 s ticks | The same idea made explicit; finer granularity smooths the outflow |
+| Degraded back end | Never releases queued visitors early, "wait more" (R4) | The same, plus automatic AIMD slow-down | Order preserved; closed loop |
+| Pre-queue shuffle | Consecutive queue numbers assigned at T0 (CONFIRMED-DOC, R4); mechanism unknown | Random key at entry, encrypted until T0 (commit-reveal); atomic freeze at T0 | No T0 batch job; draws cannot be seen or sold early |
+| Anti-sharing | Server-side "Verify Action" (fails closed) | Identity hash checked locally by the connector (identified rooms), plus a single-use `jti` consume at first use (anonymous rooms) | Calls happen at the outflow rate, not per request |
 | Outflow | Manual or API (public docs) | Manual + dynamic AIMD from checkout health | Back-pressure from the real bottleneck |
-| Store | DynamoDB | Redis (hot) + PostgreSQL (durable) | Team skills, latency, sorted sets, no lock-in |
+| Store | DynamoDB for queue state, RDS PostgreSQL for config (R4) | Room-pinned Redis (hot) + PostgreSQL (config, checkpoints, outbox) | Team skills, latency, atomic multi-key Lua, no lock-in |
 | Connectors | Many divergent ports | One core plus adapters plus conformance vectors | Avoid drift and bugs |

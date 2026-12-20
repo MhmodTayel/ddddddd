@@ -6,8 +6,8 @@
 - Dedicated hardware for high-risk queues. **CONFIRMED-DOC**.
 
 ## Proposed decision
-- A **cell** is the unit of deployment: Front API pool, controllers and Redis Cluster.
-- v1 runs one shared cell plus on-demand **dedicated cells** for mega on-sales.
+- A **cell** is the unit of deployment: Front API pool, controllers and a pool of room-pinned Redis primaries.
+- **v1 (simplified after review finding #20):** one region and one cell. A mega on-sale gets a **dedicated Redis primary** and optionally a dedicated Front API node pool. Full multi-cell routing is deferred until real volumes justify it.
 - The data model carries a `tenant_id` and a `cell_id` from day one. SaaS features (billing, tenant self-service) are not built.
 
 ## Decision needed from you

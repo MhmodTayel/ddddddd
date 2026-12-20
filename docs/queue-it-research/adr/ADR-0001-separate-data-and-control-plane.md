@@ -9,7 +9,8 @@
 ## What Queue-it does
 - GO portal and api2 REST (behind API Gateway) are separate from QueueFront, the flow managers and DynamoDB. **CONFIRMED-DOC** (R3 §2).
 - Connectors keep working on cached or stale config. **CONFIRMED-CODE** (R1 §5).
-- The Management API is limited to 10 requests per minute per event. **CONFIRMED-DOC (moderate)**.
+- The Management API is limited to 10 requests per minute per event. **CONFIRMED-DOC** (R4 #23).
+- Queue-it: "admin platform is completely detached from our end-user-facing queue service". **CONFIRMED-DOC** (R4 #30).
 
 ## Options
 1. A single NestJS application with modules.
