@@ -7,7 +7,12 @@ import {
   ruleHitsLastHour,
   writeAudit,
 } from "@flowgate/db";
-import type { AbuseReport, AccessRuleInput, AccessRuleRecord } from "@flowgate/protocol";
+import type {
+  AbuseReport,
+  AccessRuleInput,
+  AccessRuleRecord,
+  RepublishResult,
+} from "@flowgate/protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Pool, PoolClient } from "pg";
 import type { Logger } from "pino";
@@ -21,6 +26,17 @@ import { parseAccessRuleInput } from "./validate.ts";
 /** Upper bound on rules per tenant: every rule rides inside each room's config snapshot. */
 export const MAX_RULES_PER_TENANT = 200;
 const MAX_ABUSE_RANGE_MS = 24 * 3600_000;
+
+/** A change's result plus what happened to the rooms it republished (review #86). */
+export interface WithRepublish<T> {
+  value: T;
+  republish: RepublishResult;
+}
+
+const mergeRepublish = (a: RepublishResult, b: RepublishResult): RepublishResult => ({
+  republishedRoomIds: [...new Set([...a.republishedRoomIds, ...b.republishedRoomIds])],
+  failedRoomIds: [...new Set([...a.failedRoomIds, ...b.failedRoomIds])],
+});
 
 @Injectable()
 export class RulesService {
@@ -99,7 +115,7 @@ export class RulesService {
     return value;
   }
 
-  async create(body: unknown, actor: string): Promise<AccessRuleRecord> {
+  async create(body: unknown, actor: string): Promise<WithRepublish<AccessRuleRecord>> {
     const input = this.parse(body);
     if (input.roomId) await this.assertRoom(input.roomId);
     const id = await inTx(this.pool, async (c) => {
@@ -134,11 +150,11 @@ export class RulesService {
       });
       return rid;
     });
-    await this.republish(input.roomId, actor);
-    return (await this.recordOf(id)) as AccessRuleRecord;
+    const republish = await this.republish(input.roomId, actor);
+    return { value: await this.recordOf(id), republish };
   }
 
-  async update(id: string, body: unknown, actor: string): Promise<AccessRuleRecord> {
+  async update(id: string, body: unknown, actor: string): Promise<WithRepublish<AccessRuleRecord>> {
     const input = this.parse(body);
     if (input.roomId) await this.assertRoom(input.roomId);
     const before = await inTx(this.pool, async (c) => {
@@ -166,12 +182,13 @@ export class RulesService {
       });
       return cur;
     });
-    await this.republish(before.roomId, actor);
-    if (input.roomId !== before.roomId) await this.republish(input.roomId, actor);
-    return (await this.recordOf(id)) as AccessRuleRecord;
+    let republish = await this.republish(before.roomId, actor);
+    if (input.roomId !== before.roomId)
+      republish = mergeRepublish(republish, await this.republish(input.roomId, actor));
+    return { value: await this.recordOf(id), republish };
   }
 
-  async remove(id: string, actor: string): Promise<void> {
+  async remove(id: string, actor: string): Promise<RepublishResult> {
     const before = await inTx(this.pool, async (c) => {
       const cur = await this.load(c, id, true);
       await c.query("DELETE FROM access_rule WHERE id = $1", [id]);
@@ -184,7 +201,7 @@ export class RulesService {
       });
       return cur;
     });
-    await this.republish(before.roomId, actor);
+    return this.republish(before.roomId, actor);
   }
 
   private toInput(r: AccessRuleRow): AccessRuleInput {
@@ -200,28 +217,39 @@ export class RulesService {
   /**
    * Republishes every published room the rule scope covers (roomId null → all published rooms of
    * the tenant) with the room's current rule set, computed inside each publish transaction.
-   * Rooms that were never published pick the rules up at their first publish. A failure on one
-   * room is logged and does not stop the others: the rule change itself is already committed.
+   * Rooms that were never published pick the rules up at their first publish. One room failing
+   * does not stop the others: the rule change itself is already committed. A room whose new
+   * version is saved but not yet in Redis, or whose publish failed, is reported in
+   * `failedRoomIds` and retried in the background (review #86).
    */
-  private async republish(roomId: string | null, actor: string): Promise<string[]> {
+  private async republish(roomId: string | null, actor: string): Promise<RepublishResult> {
     const { rows } = await this.pool.query(
       `SELECT id FROM room WHERE tenant_id = $1 AND status = 'published' AND version > 0
           ${roomId ? "AND id = $2" : ""} ORDER BY id`,
       roomId ? [this.cfg.tenantId, roomId] : [this.cfg.tenantId],
     );
-    const failed: string[] = [];
+    const out: RepublishResult = { republishedRoomIds: [], failedRoomIds: [] };
     for (const r of rows) {
       const rid = r.id as string;
-      try {
-        await this.publisher.publishPatched(rid, actor, "room.accessRules", (c: PoolClient) =>
+      const publish = () =>
+        this.publisher.publishPatched(rid, actor, "room.accessRules", (c: PoolClient) =>
           this.rulesPatch(c, rid),
         );
+      try {
+        // publishPatched schedules the Redis push retry itself when the push fails.
+        (await publish()).redisPushed
+          ? out.republishedRoomIds.push(rid)
+          : out.failedRoomIds.push(rid);
       } catch (err) {
-        failed.push(rid);
-        this.log.error({ rid, err }, "access-rule republish failed");
+        out.failedRoomIds.push(rid);
+        this.log.error({ rid, err }, "access-rule republish failed; retrying in the background");
+        this.publisher.retryInBackground(`access rules ${rid}`, async () => {
+          await publish();
+          return true;
+        });
       }
     }
-    return failed;
+    return out;
   }
 
   private async rulesPatch(c: PoolClient, rid: string) {

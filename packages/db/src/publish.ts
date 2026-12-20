@@ -8,6 +8,7 @@ import { type Keyring, signJws } from "@flowgate/protocol/node";
 import { CONFIG_CHANNEL, roomKeys } from "@flowgate/redis-scripts";
 import type { Redis } from "ioredis";
 import type { Pool } from "pg";
+import { countActiveInviteLists, rebuildInvitesSet } from "./invites.ts";
 import { type Db, getIntegration, getRoom, writeAudit } from "./repos.ts";
 import { buildRoomSnapshot, ConfigValidationError, type RoomRow, sha256Hex } from "./snapshot.ts";
 
@@ -40,8 +41,10 @@ export async function pushSnapshotToRedis(
   await redis.publish(CONFIG_CHANNEL, snapshot.rid);
 }
 
-async function tryPush(redis: Redis, snapshot: RoomConfigSnapshot) {
+async function tryPush(pool: Pool, redis: Redis, snapshot: RoomConfigSnapshot) {
   try {
+    // The invite set goes first: the data plane must not see an invite room without its invites.
+    if (snapshot.access === "invite") await rebuildInvitesSet(pool, redis, snapshot.rid);
     await pushSnapshotToRedis(redis, snapshot);
     return { redisPushed: true } as const;
   } catch (err) {
@@ -84,6 +87,10 @@ export async function publishRoom(
       throw new PublishError("ROOM_ARCHIVED", `room ${rid} is archived`);
     const version = room.version + 1;
     snapshot = buildRoomSnapshot(room, version);
+    if (snapshot.access === "invite" && (await countActiveInviteLists(client, rid)) === 0)
+      throw new ConfigValidationError(rid, [
+        "access.noLists: an invite-only room needs at least one invite list before it is published",
+      ]);
     const json = JSON.stringify(snapshot);
     hash = sha256Hex(json);
     const draft = typeof opts.draft === "function" ? await opts.draft(client) : opts.draft;
@@ -112,7 +119,7 @@ export async function publishRoom(
   } finally {
     client.release();
   }
-  const pushed = await tryPush(redis, snapshot);
+  const pushed = await tryPush(pool, redis, snapshot);
   return { rid, version: snapshot.version, hash, snapshot, ...pushed };
 }
 
@@ -130,7 +137,7 @@ export async function republishRoom(
   const row = rows[0];
   if (!row) throw new PublishError("ROOM_NOT_FOUND", `room ${rid} has no published version`);
   const snapshot = row.snapshot as RoomConfigSnapshot;
-  const pushed = await tryPush(redis, snapshot);
+  const pushed = await tryPush(pool, redis, snapshot);
   return { rid, version: row.version, hash: row.hash, snapshot, ...pushed };
 }
 

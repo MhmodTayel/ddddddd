@@ -1,4 +1,4 @@
-import { checkAllowlistEntry } from "@flowgate/db";
+import { checkAllowlistEntry, dynamicOutflowShape, notifyProblems } from "@flowgate/db";
 import type { RoomDraft, ValidationIssue } from "@flowgate/protocol";
 import { issue } from "../errors.ts";
 
@@ -171,14 +171,12 @@ const FIELD_CHECKS: { [K in keyof RoomDraft]: (v: unknown) => string | null } = 
     isStr(v) && /^[a-z0-9][a-z0-9-]{0,62}$/.test(v) ? null : "must be a Valkey instance name",
   safetyNet: (v) => (v === null ? null : safetyNetShape(v)),
   attestedPowDiff: (v) => (nullable((x) => isInt(x, 0, 24))(v) ? null : "must be 0..24 or null"),
-  // Wave 6: shape checks are placeholders until the wave 6 admin-api work (contract "Wave 6 rules").
+  // Wave 6 (admin.ts "Wave 6 rules"); cross-field rules are in `crossCheckDraft`.
   access: (v) => (oneOf(v, ["public", "invite"]) ? null : "must be public or invite"),
-  dynamicOutflow: (v) => (v === null ? null : "not supported yet"),
-  concurrencyCap: (v) => (v === null ? null : "not supported yet"),
-  notify: (v) =>
-    typeof v === "object" && v !== null && (v as { enabled?: unknown }).enabled === false
-      ? null
-      : "not supported yet",
+  dynamicOutflow: (v) => (v === null ? null : (dynamicOutflowShape(v)[0] ?? null)),
+  concurrencyCap: (v) =>
+    nullable((x) => isInt(x, 1))(v) ? null : "must be an integer >= 1 or null",
+  notify: (v) => notifyProblems(v)[0] ?? null,
   tazkartiEventId: (v) => (nullable((x) => isStr(x) && x.length <= 64)(v) ? null : "max 64 chars"),
 };
 
@@ -234,8 +232,44 @@ export function crossCheckDraft(d: RoomDraft): ValidationIssue[] {
     out.push(issue("safetyNet", "ignored", "only used when mode is safety_net", "warning"));
   if (d.attestedPowDiff !== null && d.attestedPowDiff > d.pow.diff)
     out.push(issue("attestedPowDiff", "range", "must be <= pow.diff"));
+  out.push(...crossCheckWave6(d));
   if (d.mode === "scheduled" && s === null && d.enabled)
     out.push(issue("schedule.startAt", "required", "scheduled rooms need startAt", "warning"));
+  return out;
+}
+
+/** Wave 6 cross-field rules (admin.ts "Wave 6 rules"). */
+function crossCheckWave6(d: RoomDraft): ValidationIssue[] {
+  const out: ValidationIssue[] = [];
+  if (d.concurrencyCap !== null && d.session.mode !== "f")
+    out.push(
+      issue(
+        "concurrencyCap",
+        "concurrencyCap.sliding",
+        'a concurrency cap needs session.mode "f" (a sliding session has no fixed end)',
+      ),
+    );
+  if (d.notify.enabled && d.identityPolicy === "none")
+    out.push(
+      issue("notify.enabled", "notify.identity", 'needs identityPolicy "optional" or "required"'),
+    );
+  const o = d.dynamicOutflow;
+  if (o !== null) {
+    if (o.minPerMin > o.maxPerMin)
+      out.push(issue("dynamicOutflow.maxPerMin", "range", "must be >= minPerMin"));
+    else if (d.outflowPerMin < o.minPerMin || d.outflowPerMin > o.maxPerMin)
+      out.push(
+        issue("outflowPerMin", "range", "must be within dynamicOutflow [minPerMin, maxPerMin]"),
+      );
+    if (d.bucketBurstSec * o.minPerMin < 60)
+      out.push(
+        issue(
+          "dynamicOutflow.minPerMin",
+          BUCKET_CAPACITY,
+          "bucketBurstSec × minPerMin must be >= 60 (the redeem bucket needs capacity for 1 token)",
+        ),
+      );
+  }
   return out;
 }
 
@@ -352,6 +386,11 @@ export function draftColumns(d: RoomDraft): [string, unknown][] {
     ["redis_instance", d.redisInstance],
     ["safety_net", d.safetyNet === null ? null : JSON.stringify(d.safetyNet)],
     ["attested_pow_diff", d.attestedPowDiff],
+    ["access_mode", d.access],
+    ["dynamic_outflow", d.dynamicOutflow === null ? null : JSON.stringify(d.dynamicOutflow)],
+    ["concurrency_cap", d.concurrencyCap],
+    ["notify", JSON.stringify(d.notify)],
+    ["tazkarti_event_id", d.tazkartiEventId],
   ];
 }
 

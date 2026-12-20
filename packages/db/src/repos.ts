@@ -17,7 +17,8 @@ const ROOM_SELECT = `
          r.captcha_site_key, r.pow_enabled, r.pow_diff, r.fail_policy, r.target_url_allowlist,
          r.after_redirect_url, r.layout_id, l.published_version AS layout_published_version,
          r.default_locale, r.users_ahead_cap, r.show_users_ahead, r.poll_after_sec,
-         r.single_use_admission, r.linked_room_ids, r.message_en, r.message_ar, r.safety_net, r.attested_pow_diff, r.version
+         r.single_use_admission, r.linked_room_ids, r.message_en, r.message_ar, r.safety_net, r.attested_pow_diff,
+         r.access_mode, r.dynamic_outflow, r.concurrency_cap, r.notify, r.tazkarti_event_id, r.version
     FROM room r LEFT JOIN layout l ON l.id = r.layout_id`;
 
 // biome-ignore lint/suspicious/noExplicitAny: raw pg row (snake_case, untyped) mapped once here
@@ -69,6 +70,11 @@ export function rowToRoom(x: Raw): RoomRow {
     messageAr: x.message_ar,
     safetyNet: x.safety_net ?? null,
     attestedPowDiff: x.attested_pow_diff ?? null,
+    access: x.access_mode ?? "public",
+    dynamicOutflow: x.dynamic_outflow ?? null,
+    concurrencyCap: x.concurrency_cap ?? null,
+    notify: x.notify ?? { enabled: false, leadSec: 0 },
+    tazkartiEventId: x.tazkarti_event_id ?? null,
     version: x.version,
   };
 }

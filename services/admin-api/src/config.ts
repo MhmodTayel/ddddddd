@@ -1,4 +1,5 @@
 import type { AdminRole, AdminUser } from "@flowgate/protocol";
+import { b64uDecode } from "@flowgate/protocol";
 import { type Keyring, parseKeyring } from "@flowgate/protocol/node";
 import { parseRedisInstances, type RedisInstances } from "@flowgate/redis-pool";
 
@@ -27,6 +28,12 @@ export interface AdminConfig {
   trustProxy: boolean;
   /** Signs integration config snapshots (FLOWGATE_KEYS_SNAPSHOT); null = publishing disabled. */
   snapshotKeyring: Keyring | null;
+  /** Signs invite tokens (FLOWGATE_KEYS_INVITE); null = token lists cannot issue. */
+  inviteKeyring: Keyring | null;
+  /** Pepper of the invite hashes (FLOWGATE_HASH_PEPPER, same value as front-api); null = invites disabled. */
+  hashPepper: Uint8Array | null;
+  /** Origin of the public queue page, base of invite links (ADMIN_QUEUE_PAGE_ORIGIN). */
+  queuePageOrigin: string | null;
   s3: {
     endpoint: string;
     region: string;
@@ -69,6 +76,31 @@ function parseDevTokens(raw: string | undefined): Record<string, AdminUser> {
   return out;
 }
 
+function parsePepper(v: string | undefined): Uint8Array | null {
+  if (!v) return null;
+  let b: Uint8Array;
+  try {
+    b = b64uDecode(v);
+  } catch {
+    throw new Error("FLOWGATE_HASH_PEPPER must be base64url");
+  }
+  if (b.length !== 32) throw new Error("FLOWGATE_HASH_PEPPER must be 32 bytes (base64url)");
+  return b;
+}
+
+function parseOrigin(v: string | undefined): string | null {
+  if (!v) return null;
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    throw new Error("ADMIN_QUEUE_PAGE_ORIGIN must be a URL origin like https://queue.example.com");
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:")
+    throw new Error("ADMIN_QUEUE_PAGE_ORIGIN must be http(s)");
+  return u.origin;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AdminConfig {
   const nodeEnv = env.NODE_ENV ?? "development";
   const authMode = (env.ADMIN_AUTH_MODE ?? "dev") as "dev" | "oidc";
@@ -82,6 +114,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AdminConfig {
   ).replace(/\/$/, "");
   if (nodeEnv === "production" && !env.FLOWGATE_KEYS_SNAPSHOT)
     throw new Error("FLOWGATE_KEYS_SNAPSHOT is required when NODE_ENV=production");
+  if (nodeEnv === "production" && !env.FLOWGATE_HASH_PEPPER)
+    throw new Error("FLOWGATE_HASH_PEPPER is required when NODE_ENV=production");
   return {
     port: Number(env.ADMIN_PORT ?? 8090),
     nodeEnv,
@@ -100,6 +134,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AdminConfig {
     snapshotKeyring: env.FLOWGATE_KEYS_SNAPSHOT
       ? parseKeyring(env.FLOWGATE_KEYS_SNAPSHOT, "FLOWGATE_KEYS_SNAPSHOT")
       : null,
+    inviteKeyring: env.FLOWGATE_KEYS_INVITE
+      ? parseKeyring(env.FLOWGATE_KEYS_INVITE, "FLOWGATE_KEYS_INVITE")
+      : null,
+    hashPepper: parsePepper(env.FLOWGATE_HASH_PEPPER),
+    queuePageOrigin: parseOrigin(env.ADMIN_QUEUE_PAGE_ORIGIN),
     s3: {
       endpoint: env.S3_ENDPOINT ?? "http://localhost:8333",
       region: env.S3_REGION ?? "us-east-1",

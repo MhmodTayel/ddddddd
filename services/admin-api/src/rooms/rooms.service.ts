@@ -120,6 +120,11 @@ export class RoomsService {
         ...publishedDraft,
         safetyNet: publishedDraft.safetyNet ?? null,
         attestedPowDiff: publishedDraft.attestedPowDiff ?? null,
+        access: publishedDraft.access ?? "public",
+        dynamicOutflow: publishedDraft.dynamicOutflow ?? null,
+        concurrencyCap: publishedDraft.concurrencyCap ?? null,
+        notify: publishedDraft.notify ?? { enabled: false, leadSec: 0 },
+        tazkartiEventId: publishedDraft.tazkartiEventId ?? null,
       };
     return {
       draft,

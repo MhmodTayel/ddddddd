@@ -16,10 +16,14 @@ import type { AdminConfig } from "./config.ts";
 import { ProblemFilter } from "./errors.ts";
 import { IntegrationsController } from "./integrations/integrations.controller.ts";
 import { IntegrationsService } from "./integrations/integrations.service.ts";
+import { InvitesController } from "./invites/invites.controller.ts";
+import { InvitesService } from "./invites/invites.service.ts";
 import { LayoutsController } from "./layouts/layouts.controller.ts";
 import { LayoutsService } from "./layouts/layouts.service.ts";
 import { MiscController } from "./misc.controller.ts";
 import { RedisRouter } from "./redis/redis-router.ts";
+import { ReportsController } from "./reports/reports.controller.ts";
+import { ReportsService } from "./reports/reports.service.ts";
 import { RoomPublisher } from "./rooms/publisher.ts";
 import { RoomsController } from "./rooms/rooms.controller.ts";
 import { RoomsService } from "./rooms/rooms.service.ts";
@@ -68,6 +72,8 @@ export function buildModule(cfg: AdminConfig, log: Logger) {
       VisitorsController,
       IntegrationsController,
       RulesController,
+      InvitesController,
+      ReportsController,
     ],
     providers: [
       { provide: CONFIG, useValue: cfg },
@@ -87,6 +93,8 @@ export function buildModule(cfg: AdminConfig, log: Logger) {
       VisitorsService,
       IntegrationsService,
       RulesService,
+      InvitesService,
+      ReportsService,
       ObjectStore,
       RoomPublisher,
       RoomsService,
@@ -127,7 +135,7 @@ export async function buildApp(
     origin: cfg.corsOrigins,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["authorization", "content-type", "if-match"],
-    exposedHeaders: ["etag"],
+    exposedHeaders: ["etag", "x-flowgate-republish"],
   });
   app.enableShutdownHooks();
   await app.init();

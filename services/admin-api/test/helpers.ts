@@ -30,6 +30,9 @@ export function testConfig(over: Partial<NodeJS.ProcessEnv> = {}): AdminConfig {
     ASSETS_PUBLIC_BASE_URL: "http://localhost:8333/flowgate-assets-test",
     ADMIN_REPUBLISH_BASE_MS: "20",
     FLOWGATE_KEYS_SNAPSHOT: JSON.stringify([newKeyringEntry("snap-test")]),
+    FLOWGATE_KEYS_INVITE: JSON.stringify([newKeyringEntry("inv-test")]),
+    FLOWGATE_HASH_PEPPER: randomBytes(32).toString("base64url"),
+    ADMIN_QUEUE_PAGE_ORIGIN: "https://queue.example.com",
     // "alt" is a second instance (logical db 1 of the same local Valkey) for pinning tests.
     FLOWGATE_REDIS_INSTANCES: JSON.stringify({
       default: { url: process.env.REDIS_URL ?? "redis://localhost:6379" },
