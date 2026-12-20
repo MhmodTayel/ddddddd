@@ -34,6 +34,19 @@ export function seedRooms(base = Date.now()): SeedRoom[] {
       timezone: "Africa/Cairo",
     },
     message: { en: "Gates open at 18:00.", ar: "تفتح البوابات الساعة 6 مساءً." },
+    dynamicOutflow: {
+      backend: "checkout-main",
+      minPerMin: 1000,
+      maxPerMin: 8000,
+      increasePct: 10,
+      decreaseFactor: 0.7,
+      stepSec: 30,
+      sloP95Ms: 1500,
+      sloErrorRate: 0.02,
+      staleAfterSec: 90,
+    },
+    concurrencyCap: 8000,
+    tazkartiEventId: "evt-2027-1042",
   };
   const b: RoomDraft = {
     ...defaultRoomDraft("ahly-zamalek"),
@@ -48,6 +61,18 @@ export function seedRooms(base = Date.now()): SeedRoom[] {
       startAt: iso(55, base),
       endAt: iso(300, base),
       timezone: "Africa/Cairo",
+    },
+    notify: { enabled: true, leadSec: 120 },
+    dynamicOutflow: {
+      backend: "checkout-presale",
+      minPerMin: 500,
+      maxPerMin: 4000,
+      increasePct: 8,
+      decreaseFactor: 0.7,
+      stepSec: 30,
+      sloP95Ms: 1000,
+      sloErrorRate: 0.02,
+      staleAfterSec: 60,
     },
   };
   const c: RoomDraft = {
@@ -81,6 +106,33 @@ export function seedRooms(base = Date.now()): SeedRoom[] {
       endAt: iso(2 * 24 * 60 + 300, base),
       timezone: "Africa/Cairo",
     },
+    dynamicOutflow: {
+      backend: "checkout-cup",
+      minPerMin: 800,
+      maxPerMin: 6000,
+      increasePct: 10,
+      decreaseFactor: 0.7,
+      stepSec: 30,
+      sloP95Ms: 1500,
+      sloErrorRate: 0.02,
+      staleAfterSec: 90,
+    },
+  };
+  // Invite-only presale pinned to an unreachable Valkey instance: republishes to it fail (review #86).
+  const e: RoomDraft = {
+    ...defaultRoomDraft("presale-members"),
+    displayName: { en: "Members presale", ar: "البيع المسبق للأعضاء" },
+    venue: { en: "Cairo International Stadium", ar: "استاد القاهرة الدولي" },
+    access: "invite",
+    identityPolicy: "required",
+    outflowPerMin: 1500,
+    redisInstance: "tickets-eu",
+    schedule: {
+      prequeueStartAt: iso(60, base),
+      startAt: iso(90, base),
+      endAt: iso(400, base),
+      timezone: "Africa/Cairo",
+    },
   };
   return [
     { draft: a, status: "published", phase: "queue", version: 14, updatedBy: "mona.tarek" },
@@ -94,6 +146,7 @@ export function seedRooms(base = Date.now()): SeedRoom[] {
       updatedBy: "omar.hassan",
       statePublished: false,
     },
+    { draft: e, status: "published", phase: "dormant", version: 2, updatedBy: "omar.hassan" },
   ];
 }
 

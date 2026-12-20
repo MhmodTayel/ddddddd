@@ -13,6 +13,7 @@ import {
   IconShield,
   IconSun,
 } from "./icons.tsx";
+import { RepublishBanner } from "./RepublishBanner.tsx";
 
 /** Nav entries; labels are resolved at render time (the language can change). */
 const NAV = [
@@ -135,7 +136,10 @@ export function Shell({ children }: { children: ReactNode }) {
             </Button>
           </div>
         </div>
-        <main className="mx-auto w-full max-w-[1400px] flex-1 px-6 py-8">{children}</main>
+        <main className="mx-auto w-full max-w-[1400px] flex-1 px-6 py-8">
+          <RepublishBanner />
+          {children}
+        </main>
       </div>
     </div>
   );

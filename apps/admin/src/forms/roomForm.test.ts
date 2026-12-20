@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   bucketHoldsAToken,
   buildPatch,
+  defaultDynamicOutflow,
   defaultRoomDraft,
   defaultSafetyNet,
   diffRoom,
   issuesByPath,
   redisInstanceLocked,
+  validateDynamicOutflow,
   validateRoomDraft,
   withMode,
 } from "./roomForm.ts";
@@ -235,5 +237,178 @@ describe("safety net and attested PoW (wave 5)", () => {
     expect(labels).toContain("attestedPowDiff");
     expect(labels).toContain("safetyNet.activatePerMin");
     expect(labels).toContain("safetyNet.timeoutPolicy");
+  });
+});
+
+describe("wave 6 settings validation", () => {
+  const dyn = () => ({ ...valid(), dynamicOutflow: defaultDynamicOutflow(3000) });
+  const paths = (d: ReturnType<typeof valid>) => validateRoomDraft(d).map((i) => i.path);
+
+  it("defaults for dynamic outflow satisfy every rule", () => {
+    const d = dyn();
+    expect(d.dynamicOutflow).toMatchObject({
+      minPerMin: 600,
+      maxPerMin: 6000,
+      decreaseFactor: 0.7,
+    });
+    // Only the empty back-end name is missing.
+    expect(paths(d)).toEqual(["dynamicOutflow.backend"]);
+    d.dynamicOutflow = { ...d.dynamicOutflow, backend: "checkout-main" };
+    expect(validateRoomDraft(d)).toEqual([]);
+  });
+  it("scales defaults to tiny and invalid outflows", () => {
+    expect(defaultDynamicOutflow(3).minPerMin).toBe(1);
+    expect(defaultDynamicOutflow(Number.NaN).maxPerMin).toBe(2000);
+    expect(defaultDynamicOutflow(900_000).maxPerMin).toBe(1_000_000);
+  });
+  it("checks every dynamic outflow range from the contract", () => {
+    const base = { ...defaultDynamicOutflow(3000), backend: "b" };
+    const bad = (patch: object, path: string) =>
+      expect(validateDynamicOutflow({ ...base, ...patch }, valid()).map((i) => i.path)).toContain(
+        `dynamicOutflow.${path}`,
+      );
+    bad({ increasePct: 0 }, "increasePct");
+    bad({ increasePct: 51 }, "increasePct");
+    bad({ decreaseFactor: 0.29 }, "decreaseFactor");
+    bad({ decreaseFactor: 0.96 }, "decreaseFactor");
+    bad({ stepSec: 9 }, "stepSec");
+    bad({ stepSec: 301 }, "stepSec");
+    bad({ staleAfterSec: 29 }, "staleAfterSec");
+    bad({ staleAfterSec: 601 }, "staleAfterSec");
+    bad({ sloErrorRate: 1.1 }, "sloErrorRate");
+    bad({ sloErrorRate: -0.1 }, "sloErrorRate");
+    bad({ sloP95Ms: 0 }, "sloP95Ms");
+    bad({ minPerMin: 0 }, "minPerMin");
+    bad({ backend: "  " }, "backend");
+    bad({ increasePct: Number.NaN }, "increasePct");
+    for (const ok of [
+      { increasePct: 1 },
+      { increasePct: 50 },
+      { decreaseFactor: 0.3 },
+      { decreaseFactor: 0.95 },
+      { sloErrorRate: 0 },
+      { sloErrorRate: 1 },
+      { stepSec: 10 },
+      { staleAfterSec: 600 },
+    ]) {
+      expect(validateDynamicOutflow({ ...base, ...ok }, valid())).toEqual([]);
+    }
+  });
+  it("requires min <= outflowPerMin <= max and min <= max", () => {
+    const d = { ...valid(), outflowPerMin: 3000 };
+    const at = (min: number, max: number) =>
+      validateDynamicOutflow(
+        { ...defaultDynamicOutflow(3000), backend: "b", minPerMin: min, maxPerMin: max },
+        d,
+      );
+    expect(at(3000, 3000)).toEqual([]);
+    expect(at(3001, 5000).map((i) => i.path)).toEqual(["dynamicOutflow.minPerMin"]);
+    expect(at(1000, 2999).map((i) => i.path)).toEqual(["dynamicOutflow.maxPerMin"]);
+    expect(at(5000, 1000).map((i) => i.code)).toContain("order");
+  });
+  it("applies the bucket rule at the minimum (burst × min >= 60)", () => {
+    const d = { ...valid(), outflowPerMin: 3000, bucketBurstSec: 10 };
+    const cfg = { ...defaultDynamicOutflow(3000), backend: "b" };
+    expect(validateDynamicOutflow({ ...cfg, minPerMin: 6 }, d)).toEqual([]);
+    const e = validateDynamicOutflow({ ...cfg, minPerMin: 5 }, d);
+    expect(e).toHaveLength(1);
+    expect(e[0]).toMatchObject({ path: "dynamicOutflow.minPerMin", code: "bucket.capacity" });
+    // A longer burst window makes a smaller minimum fine.
+    expect(validateDynamicOutflow({ ...cfg, minPerMin: 5 }, { ...d, bucketBurstSec: 12 })).toEqual(
+      [],
+    );
+  });
+  it("a concurrency cap needs session mode fixed (concurrencyCap.sliding)", () => {
+    const d = { ...valid(), concurrencyCap: 5000 };
+    expect(validateRoomDraft(d)).toEqual([]);
+    const sliding = { ...d, session: { validityMin: 15, mode: "s" as const } };
+    const i = validateRoomDraft(sliding);
+    expect(i).toHaveLength(1);
+    expect(i[0]).toMatchObject({ path: "concurrencyCap", code: "concurrencyCap.sliding" });
+    expect(paths({ ...d, concurrencyCap: 0 })).toEqual(["concurrencyCap"]);
+    expect(paths({ ...d, concurrencyCap: 1.5 })).toEqual(["concurrencyCap"]);
+    expect(validateRoomDraft({ ...sliding, concurrencyCap: null })).toEqual([]);
+  });
+  it("notifications need an identity policy other than none", () => {
+    const d = { ...valid(), notify: { enabled: true, leadSec: 120 } };
+    expect(validateRoomDraft(d)[0]).toMatchObject({
+      path: "notify.enabled",
+      code: "notify.identity",
+    });
+    expect(validateRoomDraft({ ...d, identityPolicy: "optional" })).toEqual([]);
+    expect(validateRoomDraft({ ...d, identityPolicy: "required" })).toEqual([]);
+    expect(validateRoomDraft({ ...d, notify: { enabled: false, leadSec: 0 } })).toEqual([]);
+  });
+  it("lead time is 0..3600", () => {
+    const d = { ...valid(), identityPolicy: "required" as const };
+    expect(paths({ ...d, notify: { enabled: true, leadSec: 3601 } })).toEqual(["notify.leadSec"]);
+    expect(paths({ ...d, notify: { enabled: true, leadSec: -1 } })).toEqual(["notify.leadSec"]);
+    expect(paths({ ...d, notify: { enabled: true, leadSec: 3600 } })).toEqual([]);
+    expect(paths({ ...d, notify: { enabled: true, leadSec: 0 } })).toEqual([]);
+  });
+  it("the Tazkarti event id is optional, up to 100 characters, no spaces", () => {
+    expect(paths({ ...valid(), tazkartiEventId: "evt-1042" })).toEqual([]);
+    expect(paths({ ...valid(), tazkartiEventId: "has space" })).toEqual(["tazkartiEventId"]);
+    expect(paths({ ...valid(), tazkartiEventId: " " })).toEqual(["tazkartiEventId"]);
+    expect(paths({ ...valid(), tazkartiEventId: "x".repeat(101) })).toEqual(["tazkartiEventId"]);
+  });
+  it("rejects an unknown access mode", () => {
+    expect(paths({ ...valid(), access: "vip" as never })).toEqual(["access"]);
+  });
+});
+
+describe("wave 6 in the publish diff and patch", () => {
+  const base = () => {
+    const d = defaultRoomDraft("r1");
+    d.displayName = { en: "A", ar: "ب" };
+    return d;
+  };
+  it("lists access, dynamic outflow, cap, notifications and event id changes", () => {
+    const a = base();
+    const b = {
+      ...base(),
+      access: "invite" as const,
+      dynamicOutflow: { ...defaultDynamicOutflow(3000), backend: "checkout-main" },
+      concurrencyCap: 8000,
+      identityPolicy: "optional" as const,
+      notify: { enabled: true, leadSec: 90 },
+      tazkartiEventId: "evt-1",
+    };
+    const fields = diffRoom(a, b).map((l) => l.field);
+    expect(fields).toEqual(
+      expect.arrayContaining([
+        "access",
+        "dynamicOutflow.enabled",
+        "dynamicOutflow.backend",
+        "dynamicOutflow.minPerMin",
+        "concurrencyCap",
+        "notify.enabled",
+        "notify.leadSec",
+        "tazkartiEventId",
+      ]),
+    );
+    const line = (f: string) => diffRoom(a, b).find((l) => l.field === f);
+    expect(line("access")).toMatchObject({ from: "Public", to: "Invite only" });
+    expect(line("dynamicOutflow.enabled")).toMatchObject({ from: "Off", to: "On" });
+    expect(line("concurrencyCap")).toMatchObject({ from: "—", to: "8000" });
+  });
+  it("formats the SLO error rate as a percentage and ignores unchanged settings", () => {
+    const a = { ...base(), dynamicOutflow: { ...defaultDynamicOutflow(3000), backend: "b" } };
+    const b = { ...a, dynamicOutflow: { ...a.dynamicOutflow, sloErrorRate: 0.035 } };
+    const d = diffRoom(a, b);
+    expect(d).toHaveLength(1);
+    expect(d[0]).toMatchObject({ field: "dynamicOutflow.sloErrorRate", from: "2%", to: "3.5%" });
+    expect(diffRoom(a, a)).toEqual([]);
+  });
+  it("the patch carries the whole changed wave 6 object", () => {
+    const a = base();
+    const dyn = { ...defaultDynamicOutflow(3000), backend: "b" };
+    expect(buildPatch(a, { ...a, dynamicOutflow: dyn, access: "invite" })).toEqual({
+      dynamicOutflow: dyn,
+      access: "invite",
+    });
+    expect(buildPatch(a, { ...a, notify: { enabled: false, leadSec: 5 } })).toEqual({
+      notify: { enabled: false, leadSec: 5 },
+    });
   });
 });

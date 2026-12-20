@@ -7,6 +7,13 @@ import { DEFAULT_TZ } from "../lib/datetime.ts";
 import { navigate } from "../lib/router.ts";
 import { NumInput, SelectField, SwitchRow, TextAreaInput, TextInput } from "../ui/controls.tsx";
 import { DateTimeField } from "../ui/DateTimeField.tsx";
+import {
+  AccessSection,
+  ConcurrencySection,
+  DynamicOutflowSection,
+  EventIdField,
+  NotifySection,
+} from "./roomTabsW6.tsx";
 
 export interface TabProps {
   f: RoomDraft;
@@ -30,7 +37,8 @@ const Grid = ({ children }: { children: React.ReactNode }) => (
   <div className="grid gap-5 sm:grid-cols-2">{children}</div>
 );
 
-export function GeneralTab({ f, set, err, ro, isNew }: TabProps) {
+export function GeneralTab(props: TabProps) {
+  const { f, set, err, ro, isNew } = props;
   const venue = f.venue ?? { en: "", ar: "" };
   const setVenue = (v: { en: string; ar: string }) => set({ venue: v.en || v.ar ? v : null });
   return (
@@ -85,6 +93,7 @@ export function GeneralTab({ f, set, err, ro, isNew }: TabProps) {
           dir="rtl"
         />
       </Grid>
+      <AccessSection {...props} />
       {f.mode === "safety_net" && f.safetyNet ? (
         <SafetyNetSection
           sn={f.safetyNet}
@@ -239,7 +248,8 @@ export function ScheduleTab({ f, set, err, ro }: TabProps) {
   );
 }
 
-export function FlowTab({ f, set, err, ro }: TabProps) {
+export function FlowTab(props: TabProps) {
+  const { f, set, err, ro } = props;
   const n = (k: keyof RoomDraft, label: string, min: number, max: number, help?: string) => (
     <NumInput
       label={label}
@@ -274,16 +284,25 @@ export function FlowTab({ f, set, err, ro }: TabProps) {
           label={t.fields.sessionMode}
           value={f.session.mode}
           options={opts(t.fields.sessionModes)}
-          onChange={(mode) => set({ session: { ...f.session, mode } })}
+          // A concurrency cap only exists with a fixed window (API 422 concurrencyCap.sliding).
+          onChange={(mode) =>
+            set({
+              session: { ...f.session, mode },
+              ...(mode === "f" ? {} : { concurrencyCap: null }),
+            })
+          }
           isDisabled={ro}
         />
         {n("admissionTtlSec", t.fields.admissionTtlSec, 5, 120, t.fields.admissionHelp)}
       </Grid>
+      <DynamicOutflowSection {...props} />
+      <ConcurrencySection {...props} />
     </div>
   );
 }
 
-export function ProtectionTab({ f, set, err, ro, challengeRules }: TabProps) {
+export function ProtectionTab(props: TabProps) {
+  const { f, set, err, ro, challengeRules } = props;
   const noKey = !(f.captcha.siteKey ?? "").trim();
   return (
     <div className="flex flex-col gap-6">
@@ -309,7 +328,13 @@ export function ProtectionTab({ f, set, err, ro, challengeRules }: TabProps) {
           label={t.fields.identity}
           value={f.identityPolicy}
           options={opts(t.fields.identities)}
-          onChange={(identityPolicy) => set({ identityPolicy })}
+          // Notifications go to a signed-in account: none = off (API 422 otherwise).
+          onChange={(identityPolicy) =>
+            set({
+              identityPolicy,
+              ...(identityPolicy === "none" ? { notify: { ...f.notify, enabled: false } } : {}),
+            })
+          }
           isDisabled={ro}
         />
         <SelectField
@@ -373,6 +398,7 @@ export function ProtectionTab({ f, set, err, ro, challengeRules }: TabProps) {
         onChange={(singleUseAdmission) => set({ singleUseAdmission })}
         isDisabled={ro}
       />
+      <NotifySection {...props} />
     </div>
   );
 }
@@ -504,7 +530,8 @@ function Section({
   );
 }
 
-export function AdvancedTab({ f, set, err, ro, redis, redisLocked }: TabProps) {
+export function AdvancedTab(props: TabProps) {
+  const { f, set, err, ro, redis, redisLocked } = props;
   return (
     <div className="flex flex-col gap-4">
       <Section title={t.editor.infra} defaultExpanded>
@@ -597,6 +624,7 @@ export function AdvancedTab({ f, set, err, ro, redis, redisLocked }: TabProps) {
             isDisabled={ro}
             dir="ltr"
           />
+          <EventIdField {...props} />
         </Grid>
       </Section>
     </div>

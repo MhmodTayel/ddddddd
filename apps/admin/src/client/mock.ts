@@ -3,20 +3,27 @@ import type {
   AbuseReport,
   AccessRuleInput,
   AccessRuleRecord,
+  AddInviteEntriesRequest,
+  AddInviteEntriesResponse,
   AdminPermission,
   AdminUser,
   AssetKind,
   AssetUploadResponse,
   AuditEntry,
+  BackendHealth,
   BroadcastRequest,
   CreateIntegrationRequest,
   CreateIntegrationResponse,
+  CreateInviteListRequest,
   CreateLayoutRequest,
   IntegrationDetail,
   IntegrationPatch,
   IntegrationRule,
   IntegrationSummary,
   IntegrationVersionSummary,
+  InviteListSummary,
+  IssueInviteTokensRequest,
+  IssueInviteTokensResponse,
   LayoutDetail,
   LayoutDoc,
   LayoutMode,
@@ -30,12 +37,14 @@ import type {
   PublishLayoutResponse,
   PublishRoomResponse,
   RedisInstanceSummary,
+  RepublishResult,
   RoomCommand,
   RoomCommandRequest,
   RoomDetail,
   RoomDraft,
   RoomLive,
   RoomPhase,
+  RoomReport,
   RoomStatsPoint,
   RoomSummary,
   RoomVersionSummary,
@@ -49,11 +58,21 @@ import type {
 import { can } from "@flowgate/protocol";
 import { parseRuleForm, ruleToForm } from "../forms/accessRules.ts";
 import { validateCreate, validateRules } from "../forms/integration.ts";
+import { validateCount, validateInviteList, validateKeys } from "../forms/invites.ts";
 import { buildPatch, validateRoomDraft } from "../forms/roomForm.ts";
 import { hasErrors, localIssues } from "../layout/draft.ts";
+import { MAX_INVITE_BATCH, normalizeCode, reportToCsv } from "../lib/csv.ts";
 import { mockAbuseReport, seedAccessRules } from "./mockAbuse.ts";
 import { REDIS_INSTANCES, ROLE_SETS, seedAudit, seedRooms } from "./mockData.ts";
+import {
+  fakeInviteToken,
+  mockReportMinutes,
+  randomCode,
+  seedBackendHealth,
+  summarizeMinutes,
+} from "./mockWave6.ts";
 import { AdminApiError } from "./problem.ts";
+import type { RepublishListener } from "./republish.ts";
 import type { AdminClient, AuditQuery, ListRoomsQuery } from "./types.ts";
 
 interface RoomRec {
@@ -96,6 +115,13 @@ interface VisitorRec {
   identityBound: boolean;
   joinedAt: string;
   eligibleUntil: string | null;
+}
+interface InviteListRec {
+  summary: InviteListSummary;
+  /** Entries that exist only as a count (seeded data). */
+  baseline: number;
+  /** Normalised keys added in this session (duplicate detection). */
+  keys: Set<string>;
 }
 interface LayoutRec {
   id: string;
@@ -165,6 +191,9 @@ export class MockAdminClient implements AdminClient {
   private integrations = new Map<string, IntegrationRec>();
   private seq = 100;
   private accessRules: AccessRuleRecord[] = [];
+  private inviteLists = new Map<string, InviteListRec>();
+  private backendHealth: Omit<BackendHealth, "roomIds">[] = [];
+  private readonly republishListeners = new Set<RepublishListener>();
 
   constructor(opts: MockOptions = {}) {
     this.now = opts.now ?? Date.now;
@@ -210,6 +239,8 @@ export class MockAdminClient implements AdminClient {
     this.seedVisitors(t);
     this.seedIntegrations(t);
     this.accessRules = seedAccessRules(t);
+    this.backendHealth = seedBackendHealth(t);
+    this.seedInvites(t);
   }
 
   // ---------- plumbing ----------
@@ -401,6 +432,17 @@ export class MockAdminClient implements AdminClient {
     this.need("rooms.publish");
     const r = this.room(id);
     const issues = validateRoomDraft(r.draft);
+    if (
+      r.draft.access === "invite" &&
+      ![...this.inviteLists.values()].some((l) => l.summary.roomId === id)
+    ) {
+      issues.push({
+        path: "access",
+        code: "access.noLists",
+        message: "An invite-only room needs at least one invite list before it can be published.",
+        severity: "error",
+      });
+    }
     if (hasErrors(issues)) {
       throw new AdminApiError(422, "VALIDATION_FAILED", "The room is not valid.", issues);
     }
@@ -1215,6 +1257,7 @@ export class MockAdminClient implements AdminClient {
     const h = hash(JSON.stringify(i.published) + version);
     i.versions.unshift({ version, hash: h, publishedAt: i.publishedAt, publishedBy: this.user.id });
     this.log("integration.publish", "integration", id, { version: version - 1 }, { version });
+    this.republish(null);
     return { version, hash: h };
   }
 
@@ -1281,6 +1324,7 @@ export class MockAdminClient implements AdminClient {
     };
     this.accessRules.push(rec);
     this.log("access_rule.create", "access_rule", rec.id, null, value);
+    this.republish(value.roomId);
     return structuredClone(rec);
   }
 
@@ -1292,6 +1336,7 @@ export class MockAdminClient implements AdminClient {
     const before = { ...rec };
     Object.assign(rec, value);
     this.log("access_rule.update", "access_rule", id, before, value);
+    this.republish(value.roomId);
     return structuredClone(rec);
   }
 
@@ -1301,6 +1346,7 @@ export class MockAdminClient implements AdminClient {
     const rec = this.rule(id);
     this.accessRules = this.accessRules.filter((r) => r.id !== id);
     this.log("access_rule.delete", "access_rule", id, rec, null);
+    this.republish(rec.roomId);
   }
 
   async getAbuse(roomId: string, range: { from?: string; to?: string } = {}): Promise<AbuseReport> {
@@ -1315,5 +1361,271 @@ export class MockAdminClient implements AdminClient {
       ]);
     }
     return mockAbuseReport(roomId, from, to);
+  }
+
+  // ---------- wave 6: republish results, invites, reports, back-end health ----------
+
+  onRepublish(listener: RepublishListener): () => void {
+    this.republishListeners.add(listener);
+    return () => this.republishListeners.delete(listener);
+  }
+
+  /**
+   * Rule and integration changes republish the published rooms they affect (`roomId` null = all).
+   * Rooms pinned to an unreachable Valkey instance (ping null) fail: saved, retried later.
+   */
+  private republish(roomId: string | null): RepublishResult {
+    const unreachable = new Set(
+      REDIS_INSTANCES.filter((i) => i.pingMs === null).map((i) => i.name),
+    );
+    const result: RepublishResult = { republishedRoomIds: [], failedRoomIds: [] };
+    for (const r of this.rooms.values()) {
+      if (!r.published || (roomId !== null && r.draft.id !== roomId)) continue;
+      (unreachable.has(r.draft.redisInstance)
+        ? result.failedRoomIds
+        : result.republishedRoomIds
+      ).push(r.draft.id);
+    }
+    if (result.failedRoomIds.length > 0) for (const l of this.republishListeners) l(result);
+    return result;
+  }
+
+  private seedInvites(t: number): void {
+    const room = "presale-members";
+    const at = (min: number) => new Date(t + min * 60_000).toISOString();
+    const put = (
+      id: string,
+      type: InviteListSummary["type"],
+      name: string,
+      entries: number,
+      used: number,
+      ago: number,
+    ) =>
+      this.inviteLists.set(id, {
+        summary: {
+          id,
+          roomId: room,
+          type,
+          name,
+          entries,
+          used,
+          createdAt: at(-ago),
+          createdBy: "omar.hassan",
+        },
+        baseline: entries,
+        keys: new Set(),
+      });
+    put("inv-1", "userId", "Season-ticket holders", 12_400, 3_120, 2 * 24 * 60);
+    put("inv-2", "code", "Partner codes", 500, 188, 26 * 60);
+    put("inv-3", "token", "Press and sponsors", 150, 12, 3 * 60);
+  }
+
+  private inviteList(id: string): InviteListRec {
+    const l = this.inviteLists.get(id);
+    if (!l) throw new AdminApiError(404, "NOT_FOUND", `Invite list "${id}" does not exist.`);
+    return l;
+  }
+
+  private invalid(issues: ValidationIssue[], title: string): never {
+    throw new AdminApiError(422, "VALIDATION_FAILED", title, issues);
+  }
+
+  async listInviteLists(roomId: string): Promise<InviteListSummary[]> {
+    await this.wait();
+    this.need("invites.read");
+    this.room(roomId);
+    return [...this.inviteLists.values()]
+      .filter((l) => l.summary.roomId === roomId)
+      .map((l) => ({ ...l.summary, entries: l.baseline + l.keys.size }));
+  }
+
+  async createInviteList(roomId: string, req: CreateInviteListRequest): Promise<InviteListSummary> {
+    await this.wait();
+    this.need("invites.write");
+    this.room(roomId);
+    const issues = validateInviteList(req.type, req.name);
+    if (issues.length) this.invalid(issues, "The invite list is not valid.");
+    const id = `inv-${++this.seq}`;
+    const summary: InviteListSummary = {
+      id,
+      roomId,
+      type: req.type,
+      name: req.name.trim(),
+      entries: 0,
+      used: 0,
+      createdAt: new Date(this.now()).toISOString(),
+      createdBy: this.user.id,
+    };
+    this.inviteLists.set(id, { summary, baseline: 0, keys: new Set() });
+    this.log("invite_list.create", "invite_list", id, null, { roomId, type: req.type });
+    return { ...summary };
+  }
+
+  async addInviteEntries(
+    listId: string,
+    req: AddInviteEntriesRequest,
+  ): Promise<AddInviteEntriesResponse> {
+    await this.wait();
+    this.need("invites.write");
+    const l = this.inviteList(listId);
+    const type = l.summary.type;
+    if (type === "token")
+      this.invalid(
+        [
+          {
+            path: "type",
+            code: "invalid",
+            message: "Token lists take no entries here: issue links instead.",
+            severity: "error",
+          },
+        ],
+        "The entries are not valid.",
+      );
+    const hasGen = req.generate !== undefined;
+    const hasKeys = req.keys !== undefined;
+    if (hasGen === hasKeys) {
+      this.invalid(
+        [
+          {
+            path: "generate",
+            code: "invalid",
+            message: "Send either `generate` or `keys`.",
+            severity: "error",
+          },
+        ],
+        "The entries are not valid.",
+      );
+    }
+    if (hasGen && type !== "code") {
+      this.invalid(
+        [
+          {
+            path: "generate",
+            code: "invalid",
+            message: "Only code lists can generate codes.",
+            severity: "error",
+          },
+        ],
+        "The entries are not valid.",
+      );
+    }
+    const norm = (k: string) => (type === "code" ? normalizeCode(k) : k.trim());
+    if (hasGen) {
+      const issues = validateCount(req.generate ?? null, "generate");
+      if (issues.length) this.invalid(issues, "The entries are not valid.");
+      const codes: string[] = [];
+      while (codes.length < (req.generate as number)) {
+        const c = randomCode();
+        if (!l.keys.has(c)) {
+          l.keys.add(c);
+          codes.push(c);
+        }
+      }
+      this.log("invite_list.generate", "invite_list", listId, null, { count: codes.length });
+      return { added: codes.length, duplicates: 0, codes };
+    }
+    const keys = (req.keys ?? []).map(norm).filter(Boolean);
+    const issues = validateKeys(keys);
+    if (issues.length) this.invalid(issues, "The entries are not valid.");
+    let added = 0;
+    let duplicates = 0;
+    for (const k of keys) {
+      if (l.keys.has(k)) duplicates++;
+      else {
+        l.keys.add(k);
+        added++;
+      }
+    }
+    this.log("invite_list.import", "invite_list", listId, null, { added, duplicates });
+    return { added, duplicates };
+  }
+
+  async issueInviteTokens(
+    listId: string,
+    req: IssueInviteTokensRequest,
+  ): Promise<IssueInviteTokensResponse> {
+    await this.wait();
+    this.need("invites.write");
+    const l = this.inviteList(listId);
+    if (l.summary.type !== "token") {
+      this.invalid(
+        [
+          {
+            path: "type",
+            code: "invalid",
+            message: "Only token lists issue invite links.",
+            severity: "error",
+          },
+        ],
+        "The request is not valid.",
+      );
+    }
+    const issues = validateCount(req.count);
+    const draft = this.room(l.summary.roomId).draft;
+    const end = draft.schedule.endAt ? Date.parse(draft.schedule.endAt) : null;
+    const limit = end === null ? null : Math.floor(end / 1000) + 86_400;
+    if (req.exp !== undefined && limit !== null && req.exp > limit) {
+      issues.push({
+        path: "exp",
+        code: "range",
+        message: "exp cannot be later than the room end plus one day.",
+        severity: "error",
+      });
+    }
+    if (issues.length) this.invalid(issues, "The request is not valid.");
+    const exp = req.exp ?? limit ?? Math.floor(this.now() / 1000) + 7 * 86_400;
+    const links = Array.from(
+      { length: req.count },
+      () =>
+        `${this.origin}/?rid=${encodeURIComponent(l.summary.roomId)}&inv=${fakeInviteToken(l.summary.roomId, exp)}`,
+    );
+    l.baseline += req.count;
+    this.log("invite_list.tokens", "invite_list", listId, null, { count: req.count });
+    return { links };
+  }
+
+  async deleteInviteList(listId: string): Promise<void> {
+    await this.wait();
+    this.need("invites.write");
+    const l = this.inviteList(listId);
+    this.inviteLists.delete(listId);
+    this.log("invite_list.delete", "invite_list", listId, l.summary, null);
+  }
+
+  async getReport(roomId: string, range: { from?: string; to?: string } = {}): Promise<RoomReport> {
+    await this.wait();
+    this.need("reports.read");
+    const r = this.room(roomId);
+    const ran = r.phase === "queue" || r.phase === "paused" || r.phase === "post";
+    const minutes = ran
+      ? mockReportMinutes(roomId, {
+          now: this.now(),
+          minutes: roomId === "egypt-morocco" ? 150 : 40,
+          outflow: r.draft.outflowPerMin,
+          dynamic: r.draft.dynamicOutflow !== null,
+        })
+      : [];
+    const from = range.from ? Date.parse(range.from) : null;
+    const to = range.to ? Date.parse(range.to) : null;
+    const inRange = minutes.filter((m) => {
+      const t = Date.parse(m.minute);
+      return (from === null || t >= from) && (to === null || t < to);
+    });
+    return summarizeMinutes(roomId, inRange, range);
+  }
+
+  async getReportCsv(roomId: string): Promise<string> {
+    return reportToCsv((await this.getReport(roomId)).minutes);
+  }
+
+  async listBackendHealth(): Promise<BackendHealth[]> {
+    await this.wait();
+    this.need("rooms.read");
+    return this.backendHealth.map((b) => ({
+      ...b,
+      roomIds: [...this.rooms.values()]
+        .filter((r) => r.draft.dynamicOutflow?.backend === b.backend)
+        .map((r) => r.draft.id),
+    }));
   }
 }

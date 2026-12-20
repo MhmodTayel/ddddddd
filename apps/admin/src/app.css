@@ -114,3 +114,10 @@ html.dark {
   --abuse-4: #d28e05;
   --abuse-5: #e24d8b;
 }
+
+/* Report chart: effective outflow, target outflow (dashed), queue size. Reuse categorical slots 1, 2, 3. */
+:root {
+  --rep-eff: var(--abuse-1);
+  --rep-target: var(--abuse-2);
+  --rep-queue: var(--abuse-3);
+}

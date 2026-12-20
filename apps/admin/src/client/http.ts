@@ -2,18 +2,25 @@ import type {
   AbuseReport,
   AccessRuleInput,
   AccessRuleRecord,
+  AddInviteEntriesRequest,
+  AddInviteEntriesResponse,
   AdminUser,
   AssetKind,
   AssetUploadResponse,
   AuditEntry,
+  BackendHealth,
   BroadcastRequest,
   CreateIntegrationRequest,
   CreateIntegrationResponse,
+  CreateInviteListRequest,
   CreateLayoutRequest,
   IntegrationDetail,
   IntegrationPatch,
   IntegrationSummary,
   IntegrationVersionSummary,
+  InviteListSummary,
+  IssueInviteTokensRequest,
+  IssueInviteTokensResponse,
   LayoutDetail,
   LayoutDoc,
   LayoutPresetSummary,
@@ -26,10 +33,12 @@ import type {
   PublishLayoutResponse,
   PublishRoomResponse,
   RedisInstanceSummary,
+  RepublishResult,
   RoomCommandRequest,
   RoomDetail,
   RoomDraft,
   RoomLive,
+  RoomReport,
   RoomStatsPoint,
   RoomSummary,
   RoomVersionSummary,
@@ -39,6 +48,12 @@ import type {
 } from "@flowgate/protocol";
 import { ADMIN_BASE_PATH } from "@flowgate/protocol";
 import { AdminApiError, parseProblem } from "./problem.ts";
+import {
+  extractRepublish,
+  REPUBLISH_HEADER,
+  type RepublishListener,
+  republishes,
+} from "./republish.ts";
 import type { AdminClient, AuditQuery, ListRoomsQuery } from "./types.ts";
 
 export interface HttpClientOptions {
@@ -51,6 +66,14 @@ export interface HttpClientOptions {
   fetch?: typeof fetch;
 }
 
+function tryJson(text: string): unknown {
+  try {
+    return text ? JSON.parse(text) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Query string from defined values only. Exported for tests. */
 export function qs(params: Record<string, string | undefined>): string {
   const u = new URLSearchParams();
@@ -61,6 +84,7 @@ export function qs(params: Record<string, string | undefined>): string {
 
 export class HttpAdminClient implements AdminClient {
   private readonly f: typeof fetch;
+  private readonly republishListeners = new Set<RepublishListener>();
 
   constructor(private readonly opts: HttpClientOptions) {
     this.f = opts.fetch ?? ((...a) => fetch(...a));
@@ -69,9 +93,18 @@ export class HttpAdminClient implements AdminClient {
   private async req<T>(
     method: string,
     path: string,
-    opts: { body?: unknown; headers?: Record<string, string>; form?: FormData } = {},
+    opts: {
+      body?: unknown;
+      headers?: Record<string, string>;
+      form?: FormData;
+      /** Return the raw body text (CSV downloads). */
+      text?: boolean;
+    } = {},
   ): Promise<T> {
-    const headers: Record<string, string> = { accept: "application/json", ...opts.headers };
+    const headers: Record<string, string> = {
+      accept: opts.text ? "text/csv" : "application/json",
+      ...opts.headers,
+    };
     const token = await this.opts.getToken();
     if (token) headers.authorization = `Bearer ${token}`;
     let body: BodyInit | undefined;
@@ -93,7 +126,7 @@ export class HttpAdminClient implements AdminClient {
     const ct = res.headers.get("content-type");
     const text = await res.text();
     let json: unknown = null;
-    if (text) {
+    if (text && !opts.text) {
       try {
         json = JSON.parse(text);
       } catch {
@@ -102,10 +135,22 @@ export class HttpAdminClient implements AdminClient {
     }
     if (!res.ok) {
       if (res.status === 401) this.opts.onUnauthenticated?.();
-      throw parseProblem(res.status, ct, json);
+      throw parseProblem(res.status, ct, opts.text ? tryJson(text) : json);
     }
-    return json as T;
+    if (republishes(method, path)) this.emitRepublish(res.headers.get(REPUBLISH_HEADER), json);
+    return (opts.text ? text : json) as T;
   }
+
+  private emitRepublish(header: string | null, body: unknown): void {
+    const r = extractRepublish(header, body);
+    if (!r || r.failedRoomIds.length === 0) return;
+    for (const l of this.republishListeners) l(r);
+  }
+
+  onRepublish = (listener: RepublishListener): (() => void) => {
+    this.republishListeners.add(listener);
+    return () => this.republishListeners.delete(listener);
+  };
 
   private get = <T>(path: string) => this.req<T>("GET", path);
   private enc = encodeURIComponent;
@@ -207,4 +252,27 @@ export class HttpAdminClient implements AdminClient {
     this.get<AbuseReport>(
       `/rooms/${this.enc(roomId)}/abuse${qs({ from: range.from, to: range.to })}`,
     );
+
+  listInviteLists = (roomId: string) =>
+    this.get<InviteListSummary[]>(`/rooms/${this.enc(roomId)}/invite-lists`);
+  createInviteList = (roomId: string, req: CreateInviteListRequest) =>
+    this.req<InviteListSummary>("POST", `/rooms/${this.enc(roomId)}/invite-lists`, { body: req });
+  addInviteEntries = (listId: string, req: AddInviteEntriesRequest) =>
+    this.req<AddInviteEntriesResponse>("POST", `/invite-lists/${this.enc(listId)}/entries`, {
+      body: req,
+    });
+  issueInviteTokens = (listId: string, req: IssueInviteTokensRequest) =>
+    this.req<IssueInviteTokensResponse>("POST", `/invite-lists/${this.enc(listId)}/tokens`, {
+      body: req,
+    });
+  async deleteInviteList(listId: string): Promise<void> {
+    await this.req<unknown>("DELETE", `/invite-lists/${this.enc(listId)}`);
+  }
+  getReport = (roomId: string, range: { from?: string; to?: string } = {}) =>
+    this.get<RoomReport>(
+      `/rooms/${this.enc(roomId)}/report${qs({ from: range.from, to: range.to })}`,
+    );
+  getReportCsv = (roomId: string) =>
+    this.req<string>("GET", `/rooms/${this.enc(roomId)}/report.csv`, { text: true });
+  listBackendHealth = () => this.get<BackendHealth[]>("/backend-health");
 }
