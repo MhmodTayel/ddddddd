@@ -77,11 +77,15 @@ async function main() {
     targetAllowlist: ["http://localhost:3000/book/"],
     tickMs: 500,
   });
-  // The room draft has no wave 6 columns wired yet: patch the stored snapshot, then re-push it.
+  // publishRoom refuses an invite-only room without invite lists (they are created later in this
+  // suite), so write the invite + cap variant as config version 2 and push that. Snapshots are
+  // immutable per version and the Redis push is a compare-and-set on version (review H14), so
+  // overwriting version 1 in place would (correctly) be ignored.
   await pool.query(
     `UPDATE room_config_version
-        SET snapshot = snapshot || '{"access":"invite","concurrencyCap":2}'::jsonb
-      WHERE room_id = $1`,
+        SET version = 2,
+            snapshot = snapshot || '{"access":"invite","concurrencyCap":2,"version":2}'::jsonb
+      WHERE room_id = $1 AND version = 1`,
     [rid],
   );
   await republishRoom(pool, redis, rid);

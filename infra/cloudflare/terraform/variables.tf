@@ -64,9 +64,9 @@ variable "rate_limits" {
     integration_config = object({ requests = number, period = number, timeout = number })
   })
   default = {
-    challenge = { requests = 10, period = 10, timeout = 10 }
-    enqueue   = { requests = 5, period = 10, timeout = 10 }
-    redeem    = { requests = 10, period = 10, timeout = 10 }
+    challenge          = { requests = 10, period = 10, timeout = 10 }
+    enqueue            = { requests = 5, period = 10, timeout = 10 }
+    redeem             = { requests = 10, period = 10, timeout = 10 }
     integration_config = { requests = 10, period = 10, timeout = 10 }
   }
 }

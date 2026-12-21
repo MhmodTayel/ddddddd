@@ -485,15 +485,48 @@ Confirmed sound by the reviewer: integer keys < 2^53; Redis `TIME` for every que
 | 144 (H2) | The Front API queries PostgreSQL synchronously for integration config (consume, cancel, try-pass), with a 5 s cache and no stale-on-error (ADR-0001) | major | **Fixed** (hardening A): stale-on-error with no expiry, `flowgate_integration_config_stale_total`, single-flight loads; a never-seen iid with PG down is 503 |
 | 145 (H3) | The Tazkarti bearer JWT is not checked for `iss` or `aud` | major | **Fixed** (hardening B): exact `iss`, `aud` containment, required in production (start-up refuses without them); algorithms were already pinned per key type. `values-prod.yaml` has TODO(platform) placeholders that Tazkarti must fill |
 | 146 (H4) | CAPTCHA `risk` mode behaves as `off`, and it is the default for new rooms | major | **Fixed** (hardening B + architect console): 422 `captcha.riskUnavailable`; default `off`; migration 0011 maps existing rows (`always` with a key, else `off`); Front API treats legacy `risk` the same way; `FRONT_CAPTCHA_FAIL_POLICY` (closed default) and `FRONT_CAPTCHA_TIMEOUT_MS`; console hides the option and validates it (EN/AR) |
-| 147 (H5) | State version `sv` restarts after a restore, so clients that require a monotonic `v` freeze | major (DR, native) | Client side **fixed** (C2, `acceptState` in protocol `poll.ts`, mobile guide); server floor in C1 |
-| 148 (H6) | Resume or restore re-opens booking windows that expired before the pause (validity is measured from `lastResumeAt`) | major (fairness) | Hardening C1: validity counts elapsed queue time net of paused time; downtime counts as paused |
-| 149 (H7) | An operator command popped before a fenced tick is dropped after the API has already answered 202 | minor→major | Hardening C1: re-queue on FENCED or ROOM_NOT_FOUND |
-| 150 (H8) | `WAIT` result is ignored; restore floors apply only when state is missing entirely | minor | Hardening C1: metric on short WAIT; floors checked on every lease acquisition |
+| 147 (H5) | State version `sv` restarts after a restore, so clients that require a monotonic `v` freeze | major (DR, native) | **Fixed**: restore floors `sv` at the checkpoint time (C1); clients accept a newer `issuedAt` (C2, `acceptState` in protocol `poll.ts`, mobile guide) |
+| 148 (H6) | Resume or restore re-opens booking windows that expired before the pause (validity is measured from `lastResumeAt`) | major (fairness) | **Fixed** (C1): thetalog members `"<tickMs>:<pausedTotalMs>"`; validity is `(now − tEligible) − pause delta` in `redeem.lua` and `ticket-status.lua`; restore adds the downtime since the checkpoint to `pausedTotalMs`; legacy members keep the old rule |
+| 149 (H7) | An operator command popped before a fenced tick is dropped after the API has already answered 202 | minor→major | **Fixed** (C1): the raw command is `LPUSH`ed back on FENCED, ROOM_NOT_FOUND or a safety-net stop; invalid transitions are logged with the sender |
+| 150 (H8) | `WAIT` result is ignored; restore floors apply only when state is missing entirely | minor | **Fixed** (C1): `flowgate_controller_wait_short_total`; WAIT also after commands and phase changes; on every acquisition Redis is compared with the latest checkpoint and `restore` mode `floor` (atomic) lifts seq, θ and the counters (`flowgate_controller_failover_floors_total`) |
 | 151 (H9) | Linked-room exemption skips room B's identity rule and turns timeout/safetynet sessions into full B sessions | minor | **Fixed** (hardening A): B identity checked, timeout/safetynet sessions refused, B session capped at A's remaining lifetime (1-minute floor) |
 | 152 (H10) | Admin visitor lookup shows exact cohort rank before T0; GET lookups are not audited | minor (ADR-0007) | **Fixed** (hardening B): `usersAhead` null for cohort items before T0; `visitor.lookup` audit rows |
-| 153 (H11) | The outcome outbox is an in-memory buffer per pod; `order.completed` writes no outcome row | minor (ADR-0003) | Hardening C1: redeem `XADD`s to a room stream, drained by the controller |
+| 153 (H11) | The outcome outbox is an in-memory buffer per pod; `order.completed` writes no outcome row | minor (ADR-0003) | **Fixed** (C1): `redeem.lua` / `cancel.lua` `XADD` to `flowgate:{R}:outcomes` (MAXLEN ~100000) in the same Lua call; the leader drains it to `queue_item_outcome` idempotently after each tick; the Front API in-memory outbox is removed; `order.completed` writes an outcome row. Durability now matches Redis replication |
 | 154 (H12) | Unauthenticated config requests hit PostgreSQL, and 1000 distinct iids clear the cache | minor | **Fixed** (hardening A): bounded LRU plus a separate negative LRU (30 s), Cloudflare rule 10/10 s |
 | 155 (H13) | Connectors accept admission tokens signed by any JWKS key (state or snapshot keys too) | minor (ADR-0005) | **Fixed** (hardening A): JWKS tagged; connectors use admission keys for tokens and snapshot keys for config; the queue page and reference client use state keys; an all-untagged JWKS is legacy (accepted, warned) |
 | 156 (H14) | Room config push to Redis is an unordered plain `SET` and unsigned (ADR-0010) | minor | **Fixed** (hardening C2): `config-push.lua` compare-and-set; ADR-0010 amended. `terraform validate` re-run by the architect after C2's `status_code_ttl` change: valid |
-| 157 (H15) | Safety-net deactivation strands visitors who are eligible but have not yet redeemed | minor | Hardening C1: redeem allowed in `dormant` for eligible items still within validity |
+| 157 (H15) | Safety-net deactivation strands visitors who are eligible but have not yet redeemed | minor | **Fixed** (C1): redeem and ticket-status treat `dormant` like `queue` for eligible items; the queue page keeps "your turn" |
 | 158 (H16) | No ETA/2 poll cap, no staleness guard on the web, no 30 s negative cache for unknown rooms | note | **Fixed** (hardening C2): `pollIntervalSec = min(pollAfterSec, max(1, eta/2))` in both clients; web staleness guard; 404 `max-age=30` plus Cloudflare `status_code_ttl` |
+
+## Hardening wave: merge and verification (architect) — 2026-12-21
+
+Merged hardening A, B, C1 and C2, plus the wave 7 admin console (#107 and #109 console side, #130 issue routing, real-API e2e with 51 checks). Architect fixes made during the merges:
+- The console now refuses CAPTCHA `risk` and shows a legacy value (EN/AR); `SelectField` gained an error slot.
+- A protocol test type error caused by A and C2 together.
+- The `IntegrationConfigStore` conflict between A and C1.
+- The handoff e2e now retires its room, and `dev:clean` matches `ho-` rooms.
+- `terraform fmt` on A's `variables.tf`.
+
+Final sweep, run one package at a time. Typecheck is clean in all 16 packages and lint shows 0 errors.
+
+| Package | Tests | Package | Tests |
+|---|---|---|---|
+| protocol | 71 | connector-core | 288 |
+| redis-scripts | 103 | connector-fastify | 26 |
+| db | 53 | connector-nestjs | 378 |
+| flow-controller | 60 | connector-cloudflare | 30 |
+| front-api | 137 | attestation | 40 |
+| event-bridge | 27 | spa-client | 12 |
+| admin-api | 141 | client-reference | 28 |
+| admin | 237 | queue-page | 146 |
+
+- e2e: smoke 15/15, safetynet 13/13, invite 16/16, browser 9/9, handoff 8/8.
+- bundle-smoke: all 200.
+- Queue page first screen: 142.3 KB gzip (budget 150 KB).
+- `helm lint` passes. kubeconform: dev 43/43 and prod 63/63 valid.
+- `terraform validate` and `fmt` pass. actionlint passes.
+
+| # | Finding | Severity | Resolution |
+|---|---------|----------|------------|
+| 159 | The invite e2e overwrote config version 1 in place and pushed it again; the H14 compare-and-set (correctly) ignored it | minor (test) | **Fixed**: the suite writes the invite variant as version 2 |
+| 160 | The flow-controller suite was flaky while other sessions shared the same Valkey and Postgres (`controller.test.ts` deletes `fc-%` rooms in `beforeAll`) | minor (test hygiene) | It passed 60/60 in the architect's run on a quiet stack. Open: scope that delete to the suite's own room ids |
