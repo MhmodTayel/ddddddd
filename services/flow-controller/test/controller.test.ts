@@ -27,12 +27,22 @@ beforeAll(async () => {
   redisPool = makeRedisPool();
   redis = redisPool.get("default");
   pool = await connectPg();
-  // Leftovers of crashed earlier runs would otherwise be discovered and led too.
-  await pool.query("DELETE FROM room_checkpoint WHERE room_id LIKE 'fc-%'");
-  await pool.query("DELETE FROM room_checkpoint_latest WHERE room_id LIKE 'fc-%'");
-  await pool.query("DELETE FROM room_secret WHERE room_id LIKE 'fc-%'");
-  await pool.query("DELETE FROM room_config_version WHERE room_id LIKE 'fc-%'");
-  await pool.query("DELETE FROM room WHERE id LIKE 'fc-%'");
+  // Leftovers of crashed earlier runs would otherwise be discovered and led too. Only rooms idle
+  // for 10+ minutes: suites running in parallel (other files, other sessions) keep theirs (#160).
+  const { rows } = await pool.query<{ id: string }>(
+    "SELECT id FROM room WHERE id LIKE 'fc-%' AND updated_at < now() - interval '10 minutes'",
+  );
+  const stale = rows.map((r) => r.id);
+  if (stale.length > 0) {
+    for (const t of [
+      "room_checkpoint",
+      "room_checkpoint_latest",
+      "room_secret",
+      "room_config_version",
+    ])
+      await pool.query(`DELETE FROM ${t} WHERE room_id = ANY($1)`, [stale]);
+    await pool.query("DELETE FROM room WHERE id = ANY($1)", [stale]);
+  }
 });
 
 afterEach(async () => {

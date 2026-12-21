@@ -529,4 +529,4 @@ Final sweep, run one package at a time. Typecheck is clean in all 16 packages an
 | # | Finding | Severity | Resolution |
 |---|---------|----------|------------|
 | 159 | The invite e2e overwrote config version 1 in place and pushed it again; the H14 compare-and-set (correctly) ignored it | minor (test) | **Fixed**: the suite writes the invite variant as version 2 |
-| 160 | The flow-controller suite was flaky while other sessions shared the same Valkey and Postgres (`controller.test.ts` deletes `fc-%` rooms in `beforeAll`) | minor (test hygiene) | It passed 60/60 in the architect's run on a quiet stack. Open: scope that delete to the suite's own room ids |
+| 160 | The flow-controller suite was flaky while other sessions shared the same Valkey and Postgres (`controller.test.ts` deletes `fc-%` rooms in `beforeAll`) | minor (test hygiene) | **Fixed**: the cleanup removes only `fc-` rooms idle for 10+ minutes; 60/60 |
