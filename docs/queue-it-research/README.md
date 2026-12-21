@@ -67,3 +67,5 @@ This folder holds three things:
 - **Not read:** YouTube video content (no transcript extraction) and the podcast RSS (blocked).
 - Queue-it's back-end source is **not public**. Everything about its internals beyond the connectors is CONFIRMED-DOC at best, and usually INFERRED.
 - The research agents downloaded public SDK packages **for reading only**. Nothing was installed into any project and no application code was written.
+
+- [`95-completion-report.md`](95-completion-report.md): what is built, what was verified, and the go-live gates (2026-12-21).
