@@ -102,7 +102,7 @@ Those gaps are mostly product and operations work, not architecture changes.
 |---|---|---|---|
 | Admission token crypto | HMAC-SHA256, one ~72-char shared secret, no key ID (CONFIRMED-CODE) | Ed25519 JWS, key IDs, 3 key purposes | Asymmetric: connectors cannot mint tokens |
 | Admission token lifetime / replay | Replayable until expiry; optional Verify Action | ≤ 120 s, single-use `jti` | Replay window bounded to one use |
-| Status polling interval | ~30 s, backing off to ~5 min (CONFIRMED-DOC, R4) | `min(pollAfterSec 1–60 s, ETA/2)` | FlowGate updates 5–300× more often |
+| Status polling interval | ~30 s, backing off to ~5 min (CONFIRMED-DOC, R4) | `min(pollAfterSec 1–60 s, ETA/2)` | Configurable per room: at 1 s, 30–300× more often than Queue-it; at 30 s, about the same. Cheap because the CDN absorbs polls |
 | Origin load from polling at 2M waiting | Every poll reaches Queue-it's services (INFERRED) | ~tens of req/s; ~133k req/s served by the CDN (doc 20 §3.2) | > 99.9% offloaded to the CDN (design) |
 | Connector config refresh | 5 min, or 60 s + 60 s SWR (CONFIRMED-CODE) | 30 s pull, signed snapshot, last-known-good | 2–10× fresher |
 | Connector check cost (returning visitor) | Local HMAC, no I/O | Local Ed25519 + HMAC cookie, no I/O; target p99 < 2 ms | Same pattern |
